@@ -346,6 +346,20 @@ class ProposedSettingsOnlyAdd(unittest.TestCase):
         raw = CURRENT_SETTINGS.read_bytes()
         if raw == PROPOSED_SETTINGS.read_bytes():
             return
+        # wtwarn-1127: the live file may also be the proposed file plus exactly this SessionStart block.
+        block = (b'    "SessionStart": [\r\n'
+                 b'      {\r\n'
+                 b'        "hooks": [\r\n'
+                 b'          {\r\n'
+                 b'            "type": "command",\r\n'
+                 b'            "command": "python \\"${CLAUDE_PROJECT_DIR}/.claude/hooks/worktree_base_warn.py\\"",\r\n'
+                 b'            "timeout": 10\r\n'
+                 b'          }\r\n'
+                 b'        ]\r\n'
+                 b'      }\r\n'
+                 b'    ],\r\n')
+        if raw.count(block) == 1 and raw.replace(block, b"") == PROPOSED_SETTINGS.read_bytes():
+            return
         self.assertEqual(json.loads(raw.decode("utf-8")), BASE_SETTINGS)
 
     def test_existing_deny_and_ask_entries_are_kept_in_order(self):
