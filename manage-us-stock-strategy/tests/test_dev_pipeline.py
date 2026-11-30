@@ -1889,9 +1889,20 @@ class StaticScriptTests(unittest.TestCase):
         self.assertTrue(set(permissions["ask"]) >= OLD_ASK | P9_ASK)
         deny = permissions["deny"]
         self.assertEqual(len(deny), len(set(deny)))
-        self.assertIn(set(deny) - (OLD_DENY | P9_DENY), (set(), KIWOOM_BLOCK_DENY))
+        # room-pc-link-1130 (owner card 2026-11-30 14:20 KST): after that merge, exactly these 2 deny lines and this
+        # allow list are added together; otherwise the earlier states hold (no allow).
+        room_deny = {"Read(**/.env*)", "mcp__*__kiwoom_commands"}
+        room_allow = [
+            "WebSearch", "WebFetch(domain:code.claude.com)", "WebFetch(domain:docs.claude.com)",
+            "WebFetch(domain:www.sec.gov)", "WebFetch(domain:fred.stlouisfed.org)", "Edit(/docs/claude/_room-outbox/20*.md)",
+        ]
+        extra_deny = set(deny) - (OLD_DENY | P9_DENY)
+        if "allow" in permissions:
+            self.assertEqual(extra_deny, KIWOOM_BLOCK_DENY | room_deny)
+            self.assertEqual(permissions["allow"], room_allow)
+        else:
+            self.assertIn(extra_deny, (set(), KIWOOM_BLOCK_DENY))
         self.assertEqual(len(permissions["ask"]), len(OLD_ASK | P9_ASK))
-        self.assertNotIn("allow", permissions)
         self.assertEqual(settings["effortLevel"], "medium")
         self.assertEqual(settings["worktree"], {"baseRef": "head"})
 

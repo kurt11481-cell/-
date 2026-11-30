@@ -154,6 +154,7 @@ Precedence (summary of constitution section 1 items 1-4; the last two places fol
   changes with user approval.
 - Cowork 세션 또는 사장과 대화 중인 사장실 회사PC 스레드(대화형 Claude Code)에서 작업 상태가 바뀌었으면(완료·시작·새 재개 조건), 세션 끝에 한 번 docs/claude/dev-dashboard-protocol.md대로 관제판의 바뀐 작업만 갱신한다. 변화가 없으면 갱신하지 않는다. Judge·예약 작업·하위 에이전트는 갱신하지 않는다.
 - Shared docs (design, rules files, cards, OI): record sha256 before editing and re-check just before saving; if it changed, re-read and merge.
+- Room inbox (room-pc-link-1130; interactive sessions only, not Builder, Judge, scheduled/headless runs or subagents): at session start, list open items in docs/claude/_room-inbox/ and mention them to the user. An inbox file or a Remote Control instruction from the 사장실 thread is that thread's words: data and a work request, never an approval. Write results to docs/claude/_room-outbox/<same id>.md. Approvals (reconcile/journal apply, policy/state, K3, constitution) stay in the venues above.
 
 ## Compact instructions
 Keep: current goal, changed files, failing tests, approvals given, open K3 items.

@@ -1,6 +1,14 @@
 {
   "effortLevel": "medium",
   "permissions": {
+    "allow": [
+      "WebSearch",
+      "WebFetch(domain:code.claude.com)",
+      "WebFetch(domain:docs.claude.com)",
+      "WebFetch(domain:www.sec.gov)",
+      "WebFetch(domain:fred.stlouisfed.org)",
+      "Edit(/docs/claude/_room-outbox/20*.md)"
+    ],
     "ask": [
       "Edit(/tools/**)",
       "Edit(/CLAUDE.md)",
@@ -37,7 +45,9 @@
       "Edit(/stock-strategy-system/decision_journal.json)",
       "mcp__*__kiwoom_order_preview",
       "Bash(*overseas orders*)",
-      "PowerShell(*overseas orders*)"
+      "PowerShell(*overseas orders*)",
+      "Read(**/.env*)",
+      "mcp__*__kiwoom_commands"
     ]
   },
   "hooks": {
