@@ -31,7 +31,8 @@ source_decision: "duet-1022 Q1 a (2026-10-22 18:41) = obs-1022b Q1 a ③ (지식
 - 사장 메모·아이디어는 ceo-inbox/ 에(.md만). 개인 메모(일기·좋은 글)는 개인 볼트(E:\사업\##금동한\Obsidian\Obsidian)에.
 
 ## 지금 상태 보기 (휴대폰에서도 열림)
-- 개발 관제판 — 작업 진행·결정함: https://claude.ai/artifact/PM54MdPfrgYt4LfFxQT9Tu
+- 회사 운영 대시보드(사장 보기 — 다가오는 결정·줄기별 진행·끝난 일 결과): https://claude.ai/artifact/CvhWansKL4iexvFsZGskYb · 다시 뽑는 법 [ceo-view-refresh.md](ceo-view-refresh.md)
+- 개발 관제판 — 기계용 장부(작업 진행·재개 조건, 사장은 안 봄 — ceo-view-1201): https://claude.ai/artifact/PM54MdPfrgYt4LfFxQT9Tu
 - 주간 팀장회의(사장 보고): https://claude.ai/artifact/GccBmdQcQopX415T5TRFWN
 - 통합점검(주문표 패널): https://claude.ai/artifact/DuS4d8Fa9qZWceBJWjTU6d
 - 미국주식 현황판(보유): https://claude.ai/artifact/K5HqLvCGfQD9AQNbSHVE3Q
