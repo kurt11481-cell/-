@@ -51,6 +51,7 @@ status=decision 작업은 화면 맨 위 "결정함"에 모인다. 결정 작업
 | `result` | "무엇이 달라졌나"를 쉬운 말 한 문장. 확인 안 된 것은 "확인 필요". 금액·수량·계좌 값은 쓰지 않는다 | done으로 바꿀 때(필수) |
 | `resultTag` | `기대대로` · `다름` · `아직 모름` 중 하나(좋고 나쁨 판정이 아니라 시작할 때 기대와 같았는지) | done으로 바꿀 때(필수) |
 | `recheckDate` · `recheckWhat` | 결과를 다시 볼 날(YYYY-MM-DD, 필요 없으면 `없음`)과 그날 볼 것 한 줄 | done으로 바꿀 때 |
+- 다시 볼 날(`recheckDate`)에 확인을 끝낸 세션은 `result` 끝에 "(MM/DD 다시 봄: <한 줄>)"을 덧붙이고 `recheckDate`를 `없음`으로 바꾼다. 그래야 회사 운영 대시보드 ①에서 빠진다(2026-12-01 ③ 검수 4번).
 - 이 칸만 채우거나 고칠 때는 `updatedAt`·`updatedBy`·status·resume을 바꾸지 않는다(주간 점검 check.py R2·R4·R6이 updatedAt·resume을 읽음, board-ledger-1201).
 - 채우기 범위(2026-12-01): 열린 56건 line, 2026-11-03 이후 끝난 27건 result. 그 앞의 끝난 일은 비워 두고 대시보드가 stream으로 줄기를 추정한다(화면에 "추정" 표시).
 status: active(진행 중) · waiting(조건 대기) · decision(결정 대기) · blocked(막힘) · planned(예정) · paused(보류) · done(완료).

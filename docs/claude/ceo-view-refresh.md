@@ -26,12 +26,13 @@ source: "사장 결정 ceo-view-1201(2026-12-01 09:14:04 KST, active-decisions.m
 1. 빈 폴더 `D` 를 새로 만든다(스크래치 폴더 안, 매번 새 이름).
 2. `ArtifactData` list — url = 관제판, collection `tasks`, `query.limit` 1000, `out_dir` = `D`. 결과에 `next_cursor`가 있으면 이어 받는다.
 3. `ArtifactData` get — url = 관제판, collection `meta`, doc_id `board`, `out_dir` = `D`.
-4. `ArtifactData` get — url = 대시보드, collection `datasets`, doc_id `ops`. `version`과 `source.url`(옛 자산 `/_blob/<옛 id>`)을 적어 둔다.
+4. `ArtifactData` get — url = 대시보드, collection `datasets`, doc_id `ops`. `version`, `source.url`(옛 자산 `/_blob/<옛 id>`), `history`(지난 뽑은 시각 목록, 없으면 빈 목록)를 적어 둔다.
 5. 뽑기: `python3 -I <스크립트> --in D --out <다른 새 폴더>/ceo-view.json --now "$(TZ=Asia/Seoul date -Iseconds)"`
    - 끝 줄이 `OK rows=<n> open=<m>` 이어야 한다. `n`은 2번에서 받은 tasks 파일 수와 같아야 한다. 아니면 멈추고 한 줄 알림.
 6. `Artifact` publish — url = 대시보드, `file_path` = 5번 파일, `asset: true`. 결과의 새 `/_blob/<새 id>`를 받는다.
 7. `ArtifactData` update — url = 대시보드, collection `datasets`, doc_id `ops`, `if_version` = 4번 version,
-   data = `{"source": {"kind": "file", "url": "/_blob/<새 id>", "name": "ceo-view.json", "format": "json"}, "updated": {"at": "<5번 --now 값>", "by": "<누가>"}}`
+   data = `{"source": {"kind": "file", "url": "/_blob/<새 id>", "name": "ceo-view.json", "format": "json"}, "updated": {"at": "<5번 --now 값>", "by": "<누가>"}, "history": [<4번 history에 5번 --now 값을 끝에 더한 목록, 최근 30개만>]}`
+   - `history`는 4주 판정 때 '이틀 넘게 낡은 날'을 세는 기록이다(같은 문서 안, 새 장부 아님 — ③ 검수 7번).
    - title·description·schedule·staleAfterHours는 건드리지 않는다.
    - 7번이 실패하거나 버전이 바뀌었다고 나오면: 방금 6번에서 올린 새 자산을 먼저 지우고(`Artifact` delete, `path` = 새 id) 4번부터 다시 한다. 8번에서 지울 옛 id는 마지막으로 성공한 4번에서 읽은 값만 쓴다.
 8. `Artifact` delete — url = 대시보드, `path` = 옛 자산 id(4번). 새 자산이 7번에서 연결된 뒤에만 지운다.
