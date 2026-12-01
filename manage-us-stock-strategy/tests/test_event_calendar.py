@@ -339,5 +339,65 @@ class HygieneTests(unittest.TestCase):  # J-g
         self.assertFalse({name for name in modules if name and name.startswith("auto_core")})
 
 
+class ScriptDirOnPathTests(unittest.TestCase):  # evcal-path: python -I leaves the script folder off sys.path
+    FOLDER = str(Path(ec.__file__).resolve().parent)
+
+    def without_folder(self) -> list[str]:
+        return [entry for entry in sys.path if entry != self.FOLDER]
+
+    @staticmethod
+    def patched_path(entries: list[str]):  # restores the real sys.path on exit
+        from unittest import mock  # noqa: PLC0415 - kept inside the new class (no change to the module imports)
+
+        return mock.patch.object(sys, "path", list(entries))
+
+    def test_helper_puts_the_script_folder_first_once(self) -> None:
+        stripped = self.without_folder()
+        with self.patched_path(stripped):
+            self.assertNotIn(self.FOLDER, sys.path)
+            ec._script_dir_on_path()
+            self.assertEqual(sys.path[0], self.FOLDER)
+            ec._script_dir_on_path()
+            self.assertEqual(sys.path.count(self.FOLDER), 1)
+            self.assertEqual(sys.path[1:], stripped)
+        self.assertIn(self.FOLDER, sys.path)  # the test module's own insert is restored
+
+    def test_helper_runs_right_before_the_lazy_import_and_never_at_module_level(self) -> None:
+        tree = ast.parse((SKILL_ROOT / "scripts/event_calendar.py").read_text(encoding="utf-8"))
+        loader = next(node for node in tree.body
+                      if isinstance(node, ast.FunctionDef) and node.name == "_default_session_loader")
+        calls = [node.lineno for node in ast.walk(loader) if isinstance(node, ast.Call)
+                 and isinstance(node.func, ast.Name) and node.func.id == "_script_dir_on_path"]
+        imports = [node.lineno for node in ast.walk(loader) if isinstance(node, ast.ImportFrom)
+                   and node.module == "run_portfolio_exposure_review"]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(imports), 1)
+        self.assertLess(calls[0], imports[0])
+
+        def touches_sys_path(node: ast.AST) -> bool:
+            return any(isinstance(child, ast.Attribute) and child.attr == "path" and isinstance(child.value, ast.Name)
+                       and child.value.id == "sys" for child in ast.walk(node))
+
+        top_level = [node for node in tree.body
+                     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+        self.assertFalse([node.lineno for node in top_level if touches_sys_path(node)])
+        functions = {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                     and touches_sys_path(node)}
+        self.assertEqual(functions, {"_script_dir_on_path"})
+
+    def test_an_injected_session_loader_leaves_sys_path_alone(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="event_path_"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        decision = tmp / "decision.json"
+        decision.write_text(json.dumps({"buy_session": "2026-10-28", "tickets": []}), encoding="utf-8")
+        stripped = self.without_folder()
+        with self.patched_path(stripped):
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = ec.main(["--decision", str(decision), "--event-calendar", str(tmp / "none.json"),
+                                "--today-et", "2026-10-28"], session_loader=lambda now: CAL)
+            self.assertEqual(code, 0)
+            self.assertEqual(sys.path, stripped)
+
+
 if __name__ == "__main__":
     unittest.main()

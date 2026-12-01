@@ -323,7 +323,15 @@ def exposure_line(side: str, exp: dict[str, Any], events: list[dict[str, Any]]) 
     return line
 
 
+def _script_dir_on_path() -> None:
+    """Put this script's folder on sys.path once (python -I leaves it off) for the lazy session-calendar import."""
+    folder = str(Path(__file__).resolve().parent)
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+
+
 def _default_session_loader(now: datetime) -> dict[str, Any]:
+    _script_dir_on_path()
     from run_portfolio_exposure_review import load_session_calendar  # noqa: PLC0415 - heavy import only when run
 
     calendar, _authority = load_session_calendar(None, now)
