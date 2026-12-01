@@ -1,7 +1,7 @@
 ---
 id: panw-k3-proposal-2026-11-28
 type: proposal (K3 — 상품 승인 · 상품 등록부)
-status: "수정안 — 착수 전. 이 문서로 정책·등록부·코드·예약·주문은 바뀌지 않는다"
+status: "착수 승인 2026-12-01 09:14:25 KST(6절) — 병합 전. 이 문서로 정책·등록부·코드·예약·주문은 바뀌지 않는다"
 as_of: 2026-11-28 15시대 KST
 trigger: "사장 직접 입력 2026-11-28 15:17:27 KST 'PANW 신규 매수 상품 승인(K3) 진행해, 권한 자리는 cal-2027보다 먼저'(스레드 '사이버 보안 주도주 후보 미리 찾기', cmsg_0137MRzn9nuDvvQmVxm6WeX99ad5Lk4wLbMHAx675fdWpD, from=human trust=principal)"
 authority: "order_authority=false · quantity_authority=none. 숫자·한도 변경 없음"
@@ -72,6 +72,10 @@ Builder(worktree, 수동 경로) → 별도 읽기 전용 Judge
 
 - 2026-11-28 15:17:27 KST 사장 직접 입력(범위 PANW·순번 cal-2027 앞). 착수 확인은 이 수정안 뒤에 따로 받는다(CLAUDE.md 'one approval covers only the immediately preceding proposal').
 - 2026-11-28 15:20:59 KST 사장 결정 카드 'NTSK도 이번 상품 승인(K3)에 함께 넣을까요?' → 'PANW만 (권장)'(cmsg_0137MRzn9nuDvvQmVxm6WeX9Xe7BHTx53gUs7B9UsGtrzL, 누른 계정 user_01KuMGKfZu1SBYxtMmg4vAiH) — NTSK는 12/02 실적 뒤 카드 수락 시 다음 권한 순번에 따로.
+- 2026-11-28 17:15:11 KST 사장 결정 카드 'PANW 상품 승인 개발을 언제 시작할까요?' → '12/1에 하루에 (권장)'(cmsg_0137MRzn9nuDvvQmVxm6WeX9BeLBhC5h9RJeGsBKjSo5xm) — 시점만, 착수 승인 아님.
+- 2026-11-30 11:39:41 KST 사장 결정 카드 'PANW 상품 승인 개발을 12/1에 예정대로 시작할까요?' → '12/1 예정대로 (묶음 A 확인 뒤)'(cmsg_0137MRzn9nuDvvQmVxm6WeX95dn4HBCxzGAT81iE9P5qM7) — 11/29 주간 회의 F-RND-2의 권한 변경 2건(devq-api-1125·policy-bundle-a)은 둘 다 병합된 상태(6ba732a·26d5a79)임을 알린 뒤. 시점만.
+- 2026-12-01 착수 전 확인(09:1x KST): 07:45 코어 result OK·warnings 0·decision OK, S7 WITHIN_BAND(E 1.2932, add 권고 없음 — E > 1.25라 'SOXL 채우기 권고 없음'은 판별 대상 아님, 정책 묶음 A 제안서 116행), 11/28 23:30 문서 커밋(27bfafa·cc37255·c91f654), 이 수정안 sha256 1c88ad1a…(11/28 작성 그대로), 진행 중 권한 변경 0(room-pc-link 7973277 병합 11/30), main HEAD 4e3bdc1.
+- **착수 승인: 2026-12-01 09:14:25 KST 사장 결정 카드 'PANW 상품 승인 수정안(panw-k3-1128)을 오늘 착수할까요?' → '착수 (panw-k3-1128)'**(카드 cmsg_0137MRzn9nuDvvQmVxm6WeX9KVKgC7HUBMyJaG56MZ7RBZ, 수정안 panw-k3-proposal-2026-11-28, 누른 계정 user_01KuMGKfZu1SBYxtMmg4vAiH, 스레드 '사이버 보안 주도주 후보 미리 찾기'). 오늘(12/01) 한 번만 유효: Builder → 별도 Judge → 12/01 한정 병합 스크립트(사장 PowerShell).
 
 ## 검토 기록
 
