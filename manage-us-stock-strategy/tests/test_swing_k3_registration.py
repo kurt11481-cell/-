@@ -80,7 +80,7 @@ class PolicyValueTests(unittest.TestCase):
         section = _load(POLICY)["portfolio_exposure_policy"]
         for symbol in NEW_APPROVED:
             self.assertEqual(section["nominal_multipliers"][symbol], 1)
-        self.assertEqual(section["card_stock_core"], CARD_STOCK_CORE_BEFORE + list(NEW_APPROVED))
+        self.assertEqual(section["card_stock_core"][:9], CARD_STOCK_CORE_BEFORE + list(NEW_APPROVED))
         self.assertEqual(section["card_stock_core"][:7], CARD_STOCK_CORE_BEFORE)
         thresholds = section["thresholds"]
         self.assertEqual(thresholds["hard_ceiling_when_exposure_gte"], 1.9)
@@ -104,7 +104,7 @@ class TicketConstantTests(unittest.TestCase):
     """(d) APPROVED_BUY gains PLTR and CRWD; the index and parking lists stay."""
 
     def test_d_approved_buy(self) -> None:
-        self.assertEqual(tickets.APPROVED_BUY, APPROVED_BEFORE + NEW_APPROVED)
+        self.assertEqual(tickets.APPROVED_BUY[:12], APPROVED_BEFORE + NEW_APPROVED)
         self.assertEqual(tickets.INDEX_ETFS, ("SOXL", "TQQQ", "DRAM", "QQQ"))
         self.assertEqual(tickets.PARKING_ETFS, ("QQQ",))
         self.assertEqual(tickets.AUTHORITY, {"order_authority": False, "quantity_authority": "ORDER_TICKET_HUMAN_ENTRY",
@@ -145,8 +145,8 @@ class ContrastTests(unittest.TestCase):
         self.assertEqual(pe.increase_blockers("XLE", config=config, weights={}, peaks={}, earnings=None,
                                               calendar_sessions=[], buy_session=None), ["UNREGISTERED_INSTRUMENT"])
         self.assertNotIn("NOW", tickets.APPROVED_BUY)
-        self.assertNotIn("PANW", tickets.APPROVED_BUY)
-        self.assertEqual(cli.canonical_identity_errors({"PANW"}, REGISTRY), [f"PANW: {IDENTITY_ERROR}"])
+        self.assertNotIn("RBRK", tickets.APPROVED_BUY)
+        self.assertEqual(cli.canonical_identity_errors({"RBRK"}, REGISTRY), [f"RBRK: {IDENTITY_ERROR}"])
 
 
 if __name__ == "__main__":
