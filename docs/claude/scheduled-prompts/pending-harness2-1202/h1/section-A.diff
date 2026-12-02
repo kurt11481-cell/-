@@ -1,0 +1,9 @@
+40c40,43
+< - 받음 [연구개발] S-RND-2 개발 자동 실행·판단 성적 채점 | 최근 개발 실행 ceo-view MERGED 2026-12-01 · 판단 성적 채점 주간 출력 확인 필요(목록 읽기 실패) | 확인: {{RV:S-RND-2}}
+---
+> - 받음 [연구개발] S-RND-2 개발 자동 실행·판단 성적 채점 | 최근 개발 실행 ceo-view MERGED 2026-12-01 · 이번 주 개발 실행 5건(한 번에 통과 0) · 판단 성적 채점 주간 출력 확인 필요(목록 읽기 실패) | 확인: {{RV:S-RND-2}}
+>   - 이번 주 끝나거나 병합된 개발 실행 5건: 한 번에 통과 0 · 재시도 뒤 통과 2 · 멈춤(BLOCKED) 1 · 실패 1 · 중단(STOP) 0 · 못 읽음 1 · 그중 병합 2
+>   - 확인 필요(목록 어긋남): 최근 병합 ceo-view가 이번 주 목록에 없음
+>   - 같은 시험 새 실패 2건 이상: test_python_core_is_ascii_only(evo-s1/postapply-d4), test_v25_ui_07_core_python_ascii(evo-s1/postapply-d4)
+59a63
+> - F-RND-5 [연구개발] 같은 시험이 이번 주 개발 실행 2건 이상에서 새로 실패 — test_python_core_is_ascii_only, test_v25_ui_07_core_python_ascii (교훈 절 기록 여부는 Cowork·회사PC 스레드가 확인 — 이 회의는 ops-fixes.md를 읽지 않음) ⟨새로⟩
