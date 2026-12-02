@@ -52,3 +52,5 @@ docs/claude/scheduled-prompts/pending-panw-k3-ic-1201/integrated-check-daily-v3.
 - 10:53 KST 사장 직접 입력(10:46) 뒤 비서실이 trig_01YWzNq847nJfNgDUnnukBqP 지시문 교체 — 응답 "prompt re-signed by 금동한"(updated_at 01:53:19Z). 이름·일정·모델·폴더 그대로.
 - 적용 순서 3: 보관본 scheduled-prompts/integrated-check-daily.txt = ec95cacb…(build·finalize·fix1 MATCH), README 행·변경 기록 갱신. 규칙 파일 v3.12.22 LF 해시 2ef53443… 재확인.
 - 확인 필요: 지시문 바이트 대조(응답 본문 눈 대조만; 11:1x 사장실 스레드 get_trigger로 updated_at 01:53:19Z·머리 판 v3.12.22-L+R2·규칙 경로 v3.12.22·1단계 해시 2ef53443 줄 다시 확인) · 12/02 06:40 첫 실행 1단계 MATCH 2ef53443 · PANW 행 ② 상품 승인 칸.
+
+- 첫 실행 확인(2026-12-02 08:0x KST, 사장실 스레드): 06:15 코어 result OK·warnings 0, decision 매수 요건 PANW ② 통과(상품 승인), ① 막힘 EARNINGS_DATE_UNVERIFIED(실적일 별건 — earn-feed-1201 스레드 담당). 06:40 통합 점검 연구 기록 2026-12-02 PANW ② '통과 (상품 승인 PANW 2026-11-28 …)' — 코어와 같음. 그날 로더는 v3.12.23-L+R2(earn-feed-1201, 33f8f81)로 이미 바뀌었고 규칙 파일 v3.12.22는 그대로라, v3.12.22 로더 바이트 대조는 더 하지 않는다.
