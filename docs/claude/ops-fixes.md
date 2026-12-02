@@ -2,9 +2,9 @@
 id: ops-fixes
 type: runbook
 status: current
-as_of: 2026-10-22
+as_of: 2026-12-02
 summary: 막혔다가 푼 방법 모음(방법만 — 규칙·권한·판정 아님). 오류 문구로 검색해서 쓴다. 원본은 저장소 docs/claude/ops-fixes.md, 프로젝트 "투자_V2" 문서 claude/ops-fixes.md는 사본.
-consumer: 모든 Cowork·Claude Code 세션(막혔을 때 먼저 검색), 주간 팀장회의 법률팀(3회 이상 쓰인 항목 → 플레이북·규칙 후보)
+consumer: 사장실 모든 스레드·Claude Code 세션(옛 Cowork 세션 포함, 막혔을 때 먼저 검색), 주간 팀장회의 법률팀(3회 이상 쓰인 항목 → 플레이북·규칙 후보)
 source: 사장 결정 "결정 cs-1022b: 3 a, 5 a"(2026-10-22 14:02), docs/claude/claude-setup-tips-review-2026-10-22.md 6·7절
 ---
 
@@ -16,7 +16,9 @@ source: 사장 결정 "결정 cs-1022b: 3 a, 5 a"(2026-10-22 14:02), docs/claude
 - 저장소 판을 고치면 프로젝트 문서 사본(claude/ops-fixes.md)도 같이 고친다.
 - 60일 동안 확인이 없거나 도구가 바뀐 항목은 제목 앞에 "(옛것)". 확인 3회 이상 항목은 주간 팀장회의 법률팀이 플레이북·규칙 후보로 올린다.
 - 금지: 권한·정책·판정을 바꾸는 문장, 비밀 값·계좌 값. 이 파일은 방법만 — 규칙과 부딪히면 규칙이 이긴다.
+- 장애 대응 정본(2026-12-02 llm-wiki-1202, 사장 결정 카드 'A 있는 자리에서 줄이기'): 막힘 푸는 방법은 이 파일 한 곳에 둔다. 스레드 기억(실수 방지 메모)에만 있던 방법도 두 번 이상 쓰였으면 여기에 1항목으로 옮긴다. 개발 큐 run 원인은 아래 '개발 큐 교훈' 절.
 - 함께 지키는 일(cs-1022b 5 a): 문서를 바꾼 Cowork 세션 끝(_pending 쓸 때)에 `python3 docs/claude/make-index.py` 실행 → docs/claude/INDEX-auto.md·INDEX-outputs-auto.md 갱신(_pending 목록에 두 파일 포함). workspace/outputs 아래 새 폴더를 만들면 README.md 1개(개요·상태·다음 할 일·관제판 작업 id).
+  - 확인(2026-12-02, llm-wiki-1202): Cowork 세션이 사장실 스레드로 옮겨진 뒤 make-index.py를 돌리는 세션이 없다 — INDEX-auto.md 마지막 생성 2026-11-01(c8f3fe0). 전체 목록으로 믿지 말고 직접 검색한다(검토 문서 llm-wiki-review-2026-12-02.md 한계 줄).
 
 ## 항목 (증상 · 원인 · 해결 · 하지 말 것 · 근거 · 확인)
 
@@ -118,3 +120,47 @@ source: 사장 결정 "결정 cs-1022b: 3 a, 5 a"(2026-10-22 14:02), docs/claude
 - 해결(대신 쓰는 길): Desktop Commander(allowedDirectories 빈 배열 = 전체)로 PC 파일·PowerShell을 쓴다. 연결 폴더가 꼭 필요한 일(device_stage_files·device_commit_files, 예약 작업 폴더)은 기존 연결 폴더 안에서 한다.
 - 하지 말 것: 같은 추가를 반복 요청(사장 손만 늘어남).
 - 근거: cs-pc-setup(2026-10-22 14:44·14:47 두 번, get_device_info 변화 없음). 확인: 2026-10-22
+
+### F20 `device_commit_files`가 "written"인데 기기에는 앞 판이 들어감
+- 원인: 커밋 도구는 세션 저장 파일에서 읽어, /mnt/project-files의 같은 경로를 방금 다시 쓴 내용이 몇 초 늦게 반영된다.
+- 해결: 고친 판은 **새 파일 이름**으로 /mnt/project-files에 쓰고 그 경로로 커밋한다. 커밋 뒤 device_bash로 sha256·크기·grep(내 줄과 남의 최근 줄 둘 다)을 다시 읽는다. 공유 문서(active-decisions.md 등)는 저장 직전에 다시 stage해 해시가 그대로인지 본다.
+- 하지 말 것: "written"만 믿기.
+- 근거: 원장 반영 스레드(2026-10-27 13:2x·19:1x·21:1x KST), '사장 전용 회사 운영 대시보드 만들기' 스레드(2026-12-01 09:21~09:23 KST, 240,960→242,017 B), llm-wiki-1202(2026-12-02, 10,463→11,901 B). 확인: 2026-10-27, 2026-12-01, 2026-12-02
+
+### F21 문서 자동 커밋 로그 `STOP … git commit failed (exit 1)`
+- 원인: 같은 실행의 앞 커밋에 그 파일이 이미 담겨 커밋할 차이가 없음('no changes added to commit'). 내용 손실 아님.
+- 해결: 로그에서 'no changes added' 줄을 찾고 `git show HEAD:<파일>`로 내용이 들어갔는지 본다. 들어갔으면 사장 조치로 올리지 않는다.
+- 근거: workspace/outputs/docs-commit/2026-11-30.log 126·265·361행(obs-shrink-1130·video-ideas-1130·wtwarn-1127-merged-1130). 확인: 2026-12-01
+
+### F22 device_bash가 120초 시간 초과(저장소 전체 검색)
+- 원인: 회사PC 저장소는 네트워크 마운트라 `find .`·폴더 전체 grep이 느리다.
+- 해결: `git grep`, `git log -- <경로>`, 좁힌 폴더(`docs/claude/`)와 파일 이름으로만 찾는다. 경로 끝에 `/`를 붙인다.
+- 근거: llm-wiki-1202 조사(2026-12-02, `find .` 시간 초과 → 좁힌 경로·git 명령으로 풀림). 확인: 2026-12-02
+
+## 개발 큐 교훈 (2026-12-02 추가, harness2-rules-1202)
+개발 큐 run이 재시도·BLOCKED·STOP·Judge FAIL로 끝났을 때 원인을 꼬리표 하나로 남기는 장부. 방법만 적는다(규칙·권한·판정 아님).
+- 적는 때: 개발 큐 결과를 읽은 스레드가 그 원인이 처음이면 새 항목, 이미 있으면 그 항목 '실행 id'·'확인'에 덧붙인다(쓰인 횟수 = 실행 id 수).
+- 같은 꼬리표가 3회가 되면 tools/dev_pipeline/builder-rules.md(Builder용) 또는 README.md '## 지시문'(작성자용) 줄 후보로 올린다. tools/는 보호 경로라 사장 직접 입력 → 수동 경로로만 바뀐다.
+- 새 지시문을 쓸 때 이 절을 먼저 읽고, 맞는 항목을 지시문 '## 지켜야 할 것'과 '## Judge 확인 항목'에 옮겨 적는다.
+- 형식: `### Dnn <원인 꼬리표>` — 언제 → 이렇게 · 실행 id · 원문 · 확인 날짜.
+
+### D01 report-marker-literal (보고·주석에 권한 표지 이름을 글자 그대로 씀)
+- 언제: 보고 머리말에 "권한 표지는 바뀌지 않음"을 쓰면서 표지 이름을 그대로 적음 → 추가된 줄로 잡혀 class가 authority로 올라가고 Judge FAIL.
+- 이렇게: 보고에는 '권한 표지 줄 변경 없음'처럼 풀어 쓴다. 표지 이름 목록은 tools/dev_pipeline/README.md '권한 경로' 절.
+- 실행 id: d10-spy, state-fixture2, first-collect, bar-isolate
+- 원문: workspace/outputs/dev-runs/<id>/judge-1.json(min_fixes·G8 FAIL 근거)
+- 승격: 3회 넘음 → builder-rules.md 줄 후보(harness2-rules-1202). 확인: 2026-12-02
+
+### D02 core-ascii (scripts/ 파이썬에 한글)
+- 언제: manage-us-stock-strategy/scripts/ 바로 아래 .py에 한글 주석·문자열을 넣음 → 전체 시험 새 실패(test_python_core_is_ascii_only, test_v25_ui_07_core_python_ascii).
+- 이렇게: 그 폴더 .py는 주석·문자열까지 ASCII만. 한글 문구가 필요하면 문서·보고·자산 파일에 둔다.
+- 실행 id: evo-s1, postapply-d4, llm-iccheck
+- 원문: workspace/outputs/dev-runs/<id>/checks-1.json reasons
+- 승격: 3회 → builder-rules.md 줄 후보(harness2-rules-1202). 확인: 2026-12-02
+
+### D03 pinned-test-outside-scope (기대값·골든·해시 고정 파일이 allowed_paths 밖)
+- 언제: 바꿀 값의 기대값·골든 해시·sha256을 가진 기존 테스트·점검 파일이 allowed_paths에 없음 → Builder BLOCKED.
+- 이렇게: 지시문 쓰기 전에 바꿀 값·함수 이름으로 `git grep` 해 그런 파일을 찾고, 정확한 경로로 allowed_paths에 넣거나(보호·권한 경로면 못 넣음) 범위를 줄인다.
+- 실행 id: dst-label, enter-window, enter-window2, recon-cap, t2rc-corefix, t2rc-eq-none
+- 원문: workspace/outputs/dev-runs/<id>/result.json reasons
+- 승격: 3회 넘음 → README.md '## 지시문' 줄 후보(harness2-rules-1202). 확인: 2026-12-02
