@@ -16,6 +16,7 @@
 - `<id>`: `^[a-z0-9][a-z0-9-]{1,47}$`. 한 번만 쓴다(같은 id의 run 폴더·worktree·브랜치가 있으면 preflight에서 멈춤).
 - id는 **14자 이하 권장**(지금 저장소·경로 기준). preflight가 정확히 검사한다: `.claude/worktrees/<id>`와 기준선 임시 이름 `_base-<sha8>` 아래 최장 추적 파일 경로가 259, 폴더 경로가 247(UTF-16 단위)을 넘으면 `STOP_PREFLIGHT reason=PATH_TOO_LONG:<필요>>259:max_id=<허용 최대 id 길이>`.
 - 본문: 목표, 바꿀 내용, 테스트, 보고 위치, `## 연결표`(새 산출이 있을 때 — docs/claude/analysis-linkage-map-2026-10-05.md 1절 8번 6칸, Judge가 G9로 본다), 그리고 `## Judge 확인 항목`(Judge가 G8로 하나씩 본다).
+- 지시문을 쓰기 전에, 바꿀 값·출력(키 추가 포함)을 기대값·dict 전체 비교·골든 해시·sha256 고정으로 붙잡은 기존 테스트·점검 파일을 `git grep`으로 찾는다. 찾은 파일마다 지시문에 '바꿔도 됨 + 새 기대값(또는 구하는 법)'을 적고 allowed_paths에 정확한 경로로 넣거나, '바꾸지 않음'이면 그 값이 움직이지 않게 범위를 줄인다. 권한 경로(authority-paths.txt, 예: tests/test_auto_core*.py) 파일을 넣으면 class가 authority가 되므로 사장 결정 기록 뒤에만 큐에 넣고, 보호 경로면 큐가 아니라 수동 경로다. 빠뜨리면 Builder가 BLOCKED로 멈춘다.
 - 지시문 안에 ```` ```dev-run ```` 펜스 **정확히 1개**, 안은 JSON 한 개, **ASCII만**:
 
 ```dev-run-example
