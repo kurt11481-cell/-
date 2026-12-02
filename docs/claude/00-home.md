@@ -2,9 +2,9 @@
 id: 00-home
 type: home
 status: current
-as_of: 2026-11-25
+as_of: 2026-12-02
 summary: "Obsidian으로 docs/claude를 열 때 첫 화면 — 고치면 안 되는 파일, 지금 상태 보는 곳, 찾는 곳. 입구일 뿐 원본이 아님(원본은 각 파일·관제판)."
-consumers: "사장(Obsidian PC 창) · Cowork 세션·사장실 회사PC 스레드(재개·찾기 입구). 비서·팀장회의·자동 코어는 읽지 않음"
+consumers: "사장(Obsidian PC 창) · 사장실 스레드(옛 Cowork 세션 포함, 재개·찾기 입구). 비서·팀장회의·자동 코어는 읽지 않음"
 source_decision: "duet-1022 Q1 a (2026-10-22 18:41) = obs-1022b Q1 a ③ (지식 문서 사본 제외)"
 ---
 
@@ -25,7 +25,7 @@ source_decision: "duet-1022 Q1 a (2026-10-22 18:41) = obs-1022b Q1 a ③ (지식
 | external-claims-ledger.md | "### EXT" 머리를 바꾸면 주간 보고에서 빠짐 |
 
 - 2026-11-01 21:34 KST coreinput2 병합(db56303)으로, m6·R-REC1·관심 명단·대조 설명이 커밋 없이 바뀌면 자동 코어가 알아챈다: 그날 매수 주문표를 막고 "자동 코어 입력 문서 미커밋" 알림을 보낸다. 막힌 날은 재배치 후보도 빠져 그날 매도 주문표가 안 나올 수 있다. **커밋된 편집은 못 막으므로 굵은 글씨 규칙은 그대로 지킨다**(근거 coreinput-proposal-2026-11-01.md, coreinput2-report.md).
-- 볼트는 **읽기 보기**로 쓴다. 고칠 일은 Cowork에 말로 한다.
+- 볼트는 **읽기 보기**로 쓴다. 고칠 일은 사장실(옛 Cowork)에 말로 한다.
 - Obsidian은 저장할 때 Windows 줄바꿈(CRLF)을 LF로 바꾼다(2026-10-22 22:11 시험: CRLF 4줄 → LF 4줄). 이 저장소의 CRLF 파일이나 해시로 고정된 파일을 Obsidian에서 고치면 해시가 깨진다 — 편집은 ceo-inbox/ 새 노트만.
 - **계좌·주문 화면 캡처, 보유 종목·수량·금액은 여기 두지 않는다** — 이 폴더는 GitHub로 올라간다.
 - 사장 메모·아이디어는 ceo-inbox/ 에(.md만). 개인 메모(일기·좋은 글)는 개인 볼트(E:\사업\##금동한\Obsidian\Obsidian)에.
@@ -44,8 +44,8 @@ source_decision: "duet-1022 Q1 a (2026-10-22 18:41) = obs-1022b Q1 a ③ (지식
 - [로드맵](roadmap.md) — 개발·운영이 어디까지 왔고 다음이 무엇인지
 - [라이브러리](library.md) — 문서·자료 목록의 입구
 - [막혔다 푼 방법](ops-fixes.md) — 오류 문구로 검색
-- [현행 결정 색인](active-decisions.md) — 지금 유효한 사장 결정. 변경 제안 전에 먼저 검색
-- 결정 문서 찾기: [자동 목록](INDEX-auto.md)에서 결정 id(예: duet-1022)로 검색
+- [현행 결정 색인](active-decisions.md) — 지금 유효한 사장 결정. 변경 제안 전에 먼저 검색. 2026-12-02에 긴 줄을 요지로 줄였고, 줄이기 전 원래 줄은 [보관본](active-decisions-history-2026-12-02.md)
+- 결정 문서 찾기: [자동 목록](INDEX-auto.md)에서 결정 id(예: duet-1022)로 검색 — **2026-11-01 기준**이라 그 뒤 문서는 없다. 새 문서는 위 결정 색인이나 Ctrl+Shift+F로 찾는다
 - 검색 요령(Ctrl+Shift+F): 종목 `/\bNBIS\b/` · 결정 id `"duet-1022"` · 폴더 `path:scheduled-prompts` (예약 지시문 .txt는 Obsidian 목록에 안 나옴 — 원본은 claude.ai 예약 작업)
 - 문서 아래 "언급한 문서" 목록 = 이 문서 이름을 적은 다른 문서("링크되지 않은 언급"을 눌러 펼침). **언급 줄에 마우스를 올리면 나오는 "링크" 버튼은 누르지 않는다** — 누르면 그 원본 문서가 고쳐진다(줄바꿈·해시가 깨짐).
 
@@ -62,4 +62,4 @@ source_decision: "duet-1022 Q1 a (2026-10-22 18:41) = obs-1022b Q1 a ③ (지식
 ## 원칙
 - 원본은 제자리에 있다. 이 노트·로드맵·라이브러리는 입구라서 판단 근거가 아니다.
 - 결정은 사장 원문으로 한다. 어디서 유효한지는 CLAUDE.md Hard safety·Change classes 절이 원본이다 — Cowork 대화 외에 사장실 회사PC 스레드 예외(결정 일지 S7b·L4·L5·고점 검토, 계좌 대조 `확인 <code>`, 권한·한도 승인)가 있다. 한 장 안내는 승인 입력 장소 표(정정 2026-11-25).
-- 이 노트의 경로는 T4(docs/claude → archive/ 이동) 때 다시 확인한다.
+- docs/claude → archive/ 이동은 하지 않는다(llm-wiki-1202, 2026-12-02 사장 결정 카드 'A 있는 자리에서 줄이기'). 이 노트의 경로는 그대로다.
