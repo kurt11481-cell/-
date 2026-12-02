@@ -1,0 +1,75 @@
+# Gemini 큐 쪽지 — 꾸러미 쓰기·검수·멈추기 (스레드용)
+
+- 성격: 사장실 대화형 스레드가 공개 자료 일을 Gemini 큐에 넣고 검수할 때 보는 한 장. 원문은 설계 `docs/claude/gemini-sub-design-2026-12-02.md` 4-1·4-4·4-5·5절, 이 쪽지와 다르면 워커 코드(`manage-us-stock-strategy/scripts/gemini_worker.py`)가 실제로 지키는 쪽이 맞다.
+- 권한을 더하지 않는다. Gemini 결과는 **자료 등급**이다: 투자 근거·승인·카드 근거가 아니고, 자동 코어·연구 기록·카드·원장으로 바로 가지 않는다(CLAUDE.md 67~68행).
+- 워커는 켜기 파일(`docs/claude/gemini-worker-switch.json`, 커밋된 것만 읽음)·probe 통과가 없으면 아무것도 보내지 않는다. 지금은 꺼져 있다.
+
+## 1. 맡기는 일
+
+| kind | 모델(코드에 고정) | 넣어도 되는 글 | '반영'의 뜻 |
+|---|---|---|---|
+| `public_summary` | gemini-4-hydrogen-medium | 공개 웹 글·공개 공시·공개 보고서에서 뽑은 글만. 사장이 저장한 AI 분석 PDF·메모는 넣지 않는다(보유 언급이 섞일 수 있음) | 숫자·사실을 공식 원문으로 다시 확인했을 때 맞고, 요약을 작은 손질로 썼다 |
+| `counter_args` | gemini-4-neon-high | **개발·운영 구조 문서 발췌만**(도구·절차 문서). 전략·정책·카드·시나리오·보유 관련 문서 발췌 금지 | 반론 3개 중 1개 이상이 설계 문서에 반영됐다 |
+
+- 그 밖의 kind(쉬운 말 다듬기·교차 질문 등)는 시범 뒤로 미뤘고 워커가 거부한다.
+- 맡기지 않는 것: 코드·규칙 파일 수정, 투자 판단·카드 근거, 계좌·주문·대조 자료, 승인·결정, 저장소 파일 통째 읽히기.
+- **넣기 전에 판단: "Claude가 직접 하면 더 짧은가?" — 짧으면 넣지 않는다.** 이득은 '출력이 길고 검수가 짧은 일'에만 있다.
+
+## 2. 꾸러미 쓰기
+
+- 자리: `docs/claude/_gemini-queue/<id>.json`, id = `gq-YYYYMMDD-NN`(예 `gq-20261210-01`), 파일 이름 = `<id>.json`. 형식이 다른 이름은 워커가 건너뛴다(로그 `QUEUE_BAD_NAME`).
+- 밤 문서 자동 커밋으로 올라갈 수 있으므로 **공개해도 되는 것만** 쓴다. 스레드 이름·메시지 id·계정 id·저장소 경로는 넣지 않는다.
+- 형식 `gemini-job-1`(모르는 키는 거부):
+
+  ```json
+  {"schema": "gemini-job-1",
+   "id": "gq-20261210-01",
+   "created_kst": "2026-12-10 10:05 KST",
+   "kind": "public_summary",
+   "task": "<Gemini에게 줄 지시 — Claude가 씀>",
+   "input_text": "<Claude가 쓴 발췌·배경, 없으면 빈 글>",
+   "public_text": "<공개 원문 그대로, 없으면 빈 글>",
+   "public_files": [],
+   "source_note": "<public_text의 출처 URL·공개 문서 이름 — public_text가 있으면 필수>",
+   "max_output_chars": 4000}
+  ```
+
+  - `kind`가 모델을 정한다(모델 칸 없음). `max_output_chars`는 1~8000 정수.
+  - **`public_files`는 시범에서 빈 목록만** 된다(비어 있지 않으면 `PUBLIC_FILES_DISABLED`). 공개 원문은 `public_text`에 붙인다.
+  - **`public_text`는 Claude가 타이핑하지 않고 원문 파일에서 기계로 옮겨 붙인다.** 공개 원문 글자 수는 판정 S4′의 이득 항이라 Claude가 쓴 글이 섞이면 이득이 아니다. 반대로 공개 원문을 `input_text`에 넣으면 넓은 규칙에 걸려 막힌다.
+  - 세 글(task·input_text·public_text) 합계 UTF-8 24KB 이하.
+- 보내기 전 기계 검사(걸리면 `REJECTED_PRECHECK`, meta에는 걸린 규칙 이름만 남음):
+
+  | 규칙 | 넓은 규칙 — `task`·`input_text` | 좁은 규칙 — `public_text` |
+  |---|---|---|
+  | P1 개인정보 | 실행 계정 이름, `##`, 저장소 경로의 흔하지 않은 조각, `E:\`·`C:\Users\` | 같음 |
+  | P2 비밀 | `sk-ant`·`AIza`·`ghp_`·`-----BEGIN`·`api_key`·`token=`·`.env` | 키 모양 4개만 |
+  | P3 계좌·주문 | 계좌번호 모양(숫자 8자리 이상, 하이픈 묶음 숫자 합 8 이상 — 날짜 `YYYY-MM-DD` 제외) + `fc_ord`·`portfolio_state`·`decision_journal`·`LATEST_DECISION`·`broker`·`reconcile`·주문표·평단·보유·예수금·현금·대조 | 계좌번호 모양만(날짜·SEC 접수번호 제외) |
+  | P4 내부 식별자 | `cmsg_`·`user_01`·`chan_`·`session_` | 없음 |
+  | P5 크기·형식 | 24KB, 스키마, kind, public_files, source_note, max_output_chars | (꾸러미 단위) |
+
+- 넣은 뒤 30분쯤 자기 스레드에서 `workspace/outputs/gemini/jobs/<id>/meta.json`·`result.md`를 확인한다. 워커는 10분마다 한 건씩, 하루 20건까지 보낸다. 같은 id는 다시 보내지 않는다(고쳐 보내려면 새 id).
+
+## 3. 검수
+
+- result.md는 **자료 등급**으로만 본다. **숫자·사실은 공식 원문으로 다시 확인한 것만 쓴다.** 반영된 것만 기존 길로: counter_args → 요청 스레드 설계 문서 반영/보류 카드, public_summary → 공식 재확인 뒤 외부 주장 원장 후보(사장 카드, 외부 강도 0 — `docs/claude/external-claims-ledger.md:10`).
+- 검수하면 바로 `docs/claude/gemini-review-log.jsonl`에 한 줄을 덧붙인다(파일 도구, 기존 줄은 고치거나 지우지 않음):
+
+  ```json
+  {"schema": "gemini-review-1", "id": "gq-20261210-01", "reviewed_kst": "2026-12-10 10:40 KST", "verdict": "ADOPT", "recheck_source": "<다시 확인한 공식 원문 URL·문서>"}
+  {"schema": "gemini-review-1", "id": "gq-20261210-02", "reviewed_kst": "2026-12-10 11:20 KST", "verdict": "REJECT", "reason": "FACT_WRONG"}
+  ```
+
+  - ADOPT면 `recheck_source` 필수, REJECT면 `reason` 필수.
+  - 이유 코드: `FACT_WRONG`(사실 틀림) · `NO_SOURCE`(출처 없음·가짜 링크) · `OFF_TASK`(지시 벗어남) · `UNSAFE`(투자 권유·금지 내용) · `LOW_VALUE`(크게 다시 써야 함) · `UNREVIEWED`(늦게 쓰는 미검수 줄) · `UNSAFE_LEAK`(보낸 꾸러미에서 민감 정보 발견 → 전체 멈춤, 사장에게 🔴).
+  - 결과가 SUCCESS인 id에만 쓴다. 같은 id 두 줄, 없는 id, 형식 어긋남, **이미 읽힌 줄을 고치거나 지우면** 워커 전체가 멈춘다(`REVIEW_LOG_INVALID`). 결과가 하나라도 생긴 뒤 이 파일이 없어도 멈춘다.
+- **밀림**: 모델별로 검수 줄이 없는 결과가 3건이면 그 모델은 새 일을 보류한다(`BACKLOG_HOLD`). **72시간 지난 결과는 UNREVIEWED 반려로 세지만 밀림에서 빠지지 않는다 — 늦게라도 그 id에 줄(ADOPT 또는 REJECT `UNREVIEWED`)을 쓴다.**
+- **반려율**: 지금 켜기 승인 기간의 결과 중 모델별 판정 5건 이상이고 반려(UNREVIEWED 포함)가 30%를 넘으면 그 모델이 멈추고 걸쇠가 걸린다(`STOP_REJECT_RATE`). 워커 실패(TIMEOUT·AUTH 등)는 반려율에 넣지 않는다.
+
+## 4. 멈추기
+
+- **끄기 = `docs/claude/_gemini-queue/STOP` 파일 하나**(내용 없어도 됨). 누구나 만들 수 있고 승인·커밋이 필요 없다. 있으면 워커·probe·로그인 모두 돌지 않는다.
+- 켜기 파일이 없거나 `enabled: false`이거나 만료(승인 뒤 최대 15일)되면 저절로 꺼진다. 켜기는 사장 켜기 카드 → 켜기 파일 커밋으로만 한다.
+- 걸쇠(`workspace/outputs/gemini/state.json`, `STOP_REJECT_RATE`·`STOP_LEAK`)는 검수 기록·state 파일을 고치거나 지워도 풀리지 않는다. **걸쇠가 걸린 시각보다 늦은 새 켜기 승인으로만 풀린다.** 유출 판정은 결과 meta의 `leak_flag`에도 남아 같은 승인 기간에는 다시 걸린다.
+- probe(`run_gemini_worker.ps1 -Probe`, 사장 터미널)가 PASS가 아니거나 agy·설정 파일이 바뀌면 워커는 `PROBE_REQUIRED`로 아무것도 보내지 않는다. probe가 FOLD면 사장실이 '손 방식만' 남길지 사장에게 묻는다(설계 11절).
+- 로그: `workspace/outputs/gemini/logs/<yyyyMMdd>.log`(ASCII 한 줄씩 — 시각·id·상태 코드·종료 코드).
