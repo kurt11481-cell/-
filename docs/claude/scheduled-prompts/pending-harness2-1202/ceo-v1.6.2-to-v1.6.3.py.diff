@@ -1,0 +1,42 @@
+77a78
+> def DEVW(w):return [str(i) for i in (w or []) if re.fullmatch(r'[a-z0-9][a-z0-9-]{1,47}',str(i))][:40]
+157a159
+>     P+=[f'workspace/outputs/dev-runs/{i}/{f}' for i in DEVW(H.get('dev_week')) for f in('result.json','checks-1.json')]
+277a280,308
+>     dw=HV.get('dev_week')
+>     dwi=[]
+>     if not isinstance(dw,list):dws='이번 주 개발 실행 확인 필요(목록 읽기 실패)'
+>     else:
+>         dn={'ok1':0,'re':0,'blk':0,'fail':0,'stop':0,'etc':0,'miss':0,'mg':0};nf={}
+>         for i in DEVW(dw):
+>             r=L(f'workspace/outputs/dev-runs/{i}/result.json')
+>             if not isinstance(r,dict):dn['miss']+=1;continue
+>             s_=str(r.get('status') or '')
+>             try:rt=int(r.get('retries') or 0)
+>             except Exception:rt=0
+>             if s_.startswith('BLOCKED'):dn['blk']+=1
+>             elif s_=='FAIL':dn['fail']+=1
+>             elif s_.startswith('STOP'):dn['stop']+=1
+>             elif s_ not in('NEEDS_APPROVAL','READY_TO_MERGE'):dn['etc']+=1
+>             elif rt>0:dn['re']+=1
+>             else:dn['ok1']+=1
+>             if r.get('merged_at'):dn['mg']+=1
+>             ck=L(f'workspace/outputs/dev-runs/{i}/checks-1.json');rs=[]
+>             for src in(r.get('reasons'),(ck or {}).get('reasons') if isinstance(ck,dict) else None):rs+=src if isinstance(src,list) else []
+>             for z in set(re.findall(r'NEW_FAILURE:(\w+)',' '.join(map(str,rs)))):nf.setdefault(z,[]).append(i)
+>         rep=sorted(k for k,v in nf.items() if len(v)>=2)
+>         dws=f"이번 주 개발 실행 {len(DEVW(dw))}건(한 번에 통과 {dn['ok1']})"
+>         dwi=[f"이번 주 끝나거나 병합된 개발 실행 {len(DEVW(dw))}건: 한 번에 통과 {dn['ok1']} · 재시도 뒤 통과 {dn['re']} · 멈춤(BLOCKED) {dn['blk']} · 실패 {dn['fail']} · 중단(STOP) {dn['stop']}"+(f" · 기타 {dn['etc']}" if dn['etc'] else '')+(f" · 못 읽음 {dn['miss']}" if dn['miss'] else '')+f" · 그중 병합 {dn['mg']}"+(f" · 목록 {len(dw)}건 중 40건만 셈" if len(DEVW(dw))<len(dw) else '')]
+>         lm=str(dv.get('merged_at') or '')
+>         if lm and inp(kd(lm)) and str(dv.get('id')) not in map(str,dw):dwi.append(f"확인 필요(목록 어긋남): 최근 병합 {dv.get('id')}가 이번 주 목록에 없음")
+>         if rep:
+>             dwi.append('같은 시험 새 실패 2건 이상: '+', '.join(f"{k}({'/'.join(nf[k][:4])})" for k in rep[:4]))
+>             fd('F-RND-5','연구개발','같은 시험이 이번 주 개발 실행 2건 이상에서 새로 실패 — '+', '.join(rep[:4])+' (교훈 절 기록 여부는 Cowork·회사PC 스레드가 확인 — 이 회의는 ops-fixes.md를 읽지 않음)')
+495c526
+<     ib('S-RND-2','연구개발','개발 자동 실행·판단 성적 채점',f'최근 개발 실행 {dvs} · 판단 성적 채점 주간 출력 {sc}')
+---
+>     ib('S-RND-2','연구개발','개발 자동 실행·판단 성적 채점',f'최근 개발 실행 {dvs} · {dws} · 판단 성적 채점 주간 출력 {sc}',dwi)
+673c704
+<            'F-RND-4':'최근 개발 자동 실행이 실패하거나 멈췄습니다.','F-LEG-2':'승인된 정책 파일이 이번 주에 수정됐습니다 — 승인 기록과 맞는지 확인 대상입니다.',
+---
+>            'F-RND-4':'최근 개발 자동 실행이 실패하거나 멈췄습니다.','F-RND-5':'같은 실수가 이번 주 개발 실행 2건 이상에서 되풀이됐습니다.','F-LEG-2':'승인된 정책 파일이 이번 주에 수정됐습니다 — 승인 기록과 맞는지 확인 대상입니다.',

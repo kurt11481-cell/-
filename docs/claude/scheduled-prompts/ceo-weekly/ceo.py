@@ -75,6 +75,7 @@ def CRONPREV(expr,now):
                 if c<=loc:return c
     return None
 PRSYM=('QQQ','SOXL','SOXX')
+def DEVW(w):return [str(i) for i in (w or []) if re.fullmatch(r'[a-z0-9][a-z0-9-]{1,47}',str(i))][:40]
 def PRQ0(sat):return dt.date(sat.year,3*((sat.month-1)//3)+1,1)
 def PRDAYS(sat,cd):a=(PRQ0(sat-dt.timedelta(days=6))-dt.timedelta(days=10)).isoformat();return [d for d in sorted(cd or []) if re.fullmatch(r'\d{4}-\d{2}-\d{2}',str(d)) and a<=d<=sat.isoformat()]
 def PERF(L,sat,cd):
@@ -155,6 +156,7 @@ if mode=='plan':
         if d in (H.get('core_dirs') or []):P+=[f'workspace/outputs/auto-core/{d}/{f}' for f in('result.json','decision.json','t2rc-check.json')]
         if d in (H.get('rr_dirs') or []):P.append(f'workspace/outputs/research-records/{d}/research-record.json')
     P+=['docs/claude/'+n for n in (I.get('judge_files') or [])[:20]]
+    P+=[f'workspace/outputs/dev-runs/{i}/{f}' for i in DEVW(H.get('dev_week')) for f in('result.json','checks-1.json')]
     P+=['docs/claude/external-claims-ledger.md','workspace/outputs/save-daily-offline-replay/LATEST_MARKET_ENV_MEMO.md']
     ns=NSD(I.get('nsd_files'))
     if ns:P.append('docs/claude/'+ns)
@@ -275,6 +277,35 @@ if mode=='run':
     dv=L('workspace/outputs/dev-runs/LATEST.json') or {}
     dvs=f"{dv.get('id','없음')} {'MERGED '+kd(dv.get('merged_at')) if dv.get('merged_at') else dv.get('status','')}".strip()
     if dv and not dv.get('merged_at') and re.search(r'FAIL|STOP|ERROR',str(dv.get('status'))):fd('F-RND-4','연구개발','최근 개발 실행 '+dvs)
+    dw=HV.get('dev_week')
+    dwi=[]
+    if not isinstance(dw,list):dws='이번 주 개발 실행 확인 필요(목록 읽기 실패)'
+    else:
+        dn={'ok1':0,'re':0,'blk':0,'fail':0,'stop':0,'etc':0,'miss':0,'mg':0};nf={}
+        for i in DEVW(dw):
+            r=L(f'workspace/outputs/dev-runs/{i}/result.json')
+            if not isinstance(r,dict):dn['miss']+=1;continue
+            s_=str(r.get('status') or '')
+            try:rt=int(r.get('retries') or 0)
+            except Exception:rt=0
+            if s_.startswith('BLOCKED'):dn['blk']+=1
+            elif s_=='FAIL':dn['fail']+=1
+            elif s_.startswith('STOP'):dn['stop']+=1
+            elif s_ not in('NEEDS_APPROVAL','READY_TO_MERGE'):dn['etc']+=1
+            elif rt>0:dn['re']+=1
+            else:dn['ok1']+=1
+            if r.get('merged_at'):dn['mg']+=1
+            ck=L(f'workspace/outputs/dev-runs/{i}/checks-1.json');rs=[]
+            for src in(r.get('reasons'),(ck or {}).get('reasons') if isinstance(ck,dict) else None):rs+=src if isinstance(src,list) else []
+            for z in set(re.findall(r'NEW_FAILURE:(\w+)',' '.join(map(str,rs)))):nf.setdefault(z,[]).append(i)
+        rep=sorted(k for k,v in nf.items() if len(v)>=2)
+        dws=f"이번 주 개발 실행 {len(DEVW(dw))}건(한 번에 통과 {dn['ok1']})"
+        dwi=[f"이번 주 끝나거나 병합된 개발 실행 {len(DEVW(dw))}건: 한 번에 통과 {dn['ok1']} · 재시도 뒤 통과 {dn['re']} · 멈춤(BLOCKED) {dn['blk']} · 실패 {dn['fail']} · 중단(STOP) {dn['stop']}"+(f" · 기타 {dn['etc']}" if dn['etc'] else '')+(f" · 못 읽음 {dn['miss']}" if dn['miss'] else '')+f" · 그중 병합 {dn['mg']}"+(f" · 목록 {len(dw)}건 중 40건만 셈" if len(DEVW(dw))<len(dw) else '')]
+        lm=str(dv.get('merged_at') or '')
+        if lm and inp(kd(lm)) and str(dv.get('id')) not in map(str,dw):dwi.append(f"확인 필요(목록 어긋남): 최근 병합 {dv.get('id')}가 이번 주 목록에 없음")
+        if rep:
+            dwi.append('같은 시험 새 실패 2건 이상: '+', '.join(f"{k}({'/'.join(nf[k][:4])})" for k in rep[:4]))
+            fd('F-RND-5','연구개발','같은 시험이 이번 주 개발 실행 2건 이상에서 새로 실패 — '+', '.join(rep[:4])+' (교훈 절 기록 여부는 Cowork·회사PC 스레드가 확인 — 이 회의는 ops-fixes.md를 읽지 않음)')
     wk=L('workspace/outputs/journal-scores/WEEKLY_LATEST.json');wd=kd((wk or {}).get('generated_at') or (wk or {}).get('written_at') or (wk or {}).get('finished_at'))
     if HV.get('weekly_latest') is None and not wk:sc='확인 필요(목록 읽기 실패)'
     elif not wk:sc='없음';fd('F-RND-3','연구개발','판단 성적 채점 주간 출력 없음')
@@ -492,7 +523,7 @@ if mode=='run':
     soon=[f"{k}(기한 {v.get('deadline')})" for k,v in T.items() if v.get('status') in('waiting','planned','paused') and ti<=str(v.get('deadline') or '')[:10]<=te]
     ib('S-RND-1','연구개발','개발 관제판 작업',f"진행 {len(STC.get('active',[]))} · 대기 {len(STC.get('waiting',[]))} · 계획 {len(STC.get('planned',[]))} · 멈춤 {len(STC.get('paused',[]))} · 결정함 {len(dec)} · 이번 주 끝냄 {len(done)}"+(' (일부만 읽음)' if C.get('tasks') is False else ''),
        (['진행: '+', '.join(f"{k}({CLN((T[k].get('plain') or T[k].get('title')),30)})" for k in STC.get('active',[]))] if STC.get('active') else [])+(['결정함: '+', '.join(dec)] if dec else [])+(['다음 7일 기한: '+', '.join(soon[:6])] if soon else [])+(['이번 주 끝냄 '+str(len(done))+'건: '+', '.join(sorted(done)[:10])+(f' 외 {len(done)-10}건' if len(done)>10 else '')] if done else []))
-    ib('S-RND-2','연구개발','개발 자동 실행·판단 성적 채점',f'최근 개발 실행 {dvs} · 판단 성적 채점 주간 출력 {sc}')
+    ib('S-RND-2','연구개발','개발 자동 실행·판단 성적 채점',f'최근 개발 실행 {dvs} · {dws} · 판단 성적 채점 주간 출력 {sc}',dwi)
     ib('S-LEG-1','법률','규칙·정책·예약 지시문 변경',f"{' · '.join(lg)} · 정책 파일 수정 {pcs} · 예약 지시문·설정 수정 {tus}",(['예약 작업 변경: '+', '.join(CLN(z,40) for z in tu[:8])] if tu else [])+(['정책 파일: '+', '.join(pc[:6])] if pc else []))
     WDm=I.get('week_docs')
     if not isinstance(WDm,dict):ib('S-OPS-D','운영관리','이번 주 점검·검토 문서','문서 목록을 읽지 못함 — 이번 주 검토 문서를 팀에 나누지 못함(확인 필요)')
@@ -670,7 +701,7 @@ if mode=='dash':
            'F-OPS-3':'자동 운영이 사람 손을 요청했습니다(주문 입력 제외).','F-OPS-4':('개발 관제판 자동 점검을 끝내지 못했습니다.' if '불완전' in t else f"개발 관제판 자동 점검에서 고칠 곳 {n}건이 나왔습니다(아래 '관제판 점검')."),
            'F-OPS-5':'개발 관제판 점검 일부를 확인하지 못했습니다.','F-RND-0':'개발 일 목록을 끝까지 읽지 못했습니다.','F-RND-1':'동시에 진행 중인 개발이 한도(3개)를 넘었습니다.',
            'F-RND-2':'권한·한도 변경이 동시에 2개 이상 진행 중입니다(한 번에 1개).','F-RND-3':'판단 성적 채점(주간) 결과가 없거나 오래됐거나 정상이 아닙니다.',
-           'F-RND-4':'최근 개발 자동 실행이 실패하거나 멈췄습니다.','F-LEG-2':'승인된 정책 파일이 이번 주에 수정됐습니다 — 승인 기록과 맞는지 확인 대상입니다.',
+           'F-RND-4':'최근 개발 자동 실행이 실패하거나 멈췄습니다.','F-RND-5':'같은 실수가 이번 주 개발 실행 2건 이상에서 되풀이됐습니다.','F-LEG-2':'승인된 정책 파일이 이번 주에 수정됐습니다 — 승인 기록과 맞는지 확인 대상입니다.',
            'F-LEG-3':f'예약 작업의 지시문·설정이 {n}건 바뀌었습니다(기록용).'}
         return T.get(fid,t)
     def sevf(fid,t):
