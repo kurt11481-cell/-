@@ -1,0 +1,639 @@
+{
+ "id": "plain-glossary",
+ "version": "v1.2",
+ "as_of": "2026-12-02",
+ "decision": "plain-view-1202 (2026-12-02 13:11 KST 사장 직접 입력, docs/claude/reality-view-design-2026-12-02.md 11절)",
+ "authority": "표시 전용 · order_authority=false · quantity_authority=none · 값·금액·수량은 적지 않는다(두 번째 원본 금지)",
+ "rules": [
+  "T1 기계 말 1개 = 사장 말 1개. 사장 말(plain)은 사전 안에서 겹치지 않는다.",
+  "T2 상태 말은 status 표의 7개만 쓴다.",
+  "T3 권유 말(forbidden)을 번역 문장에 쓰지 않는다.",
+  "T4 숫자는 기록된 값만 옮긴다({n}은 기록의 숫자 그대로).",
+  "T6 사전에 없는 말은 원문 그대로 두고 '번역 없음'으로 센다.",
+  "re는 한 칸 안에서 ' · '로 나눈 조각 하나 전체와 맞아야 한다(^…$).",
+  "T7 기계 말 꼬리(코드·자유 문장)는 사장 말에 끼워 넣지 않고 rest로 떼어 원문 표시하고 번역 없음으로 센다."
+ ],
+ "forbidden": [
+  "사라",
+  "사세요",
+  "사십시오",
+  "팔아라",
+  "파세요",
+  "파십시오",
+  "추천",
+  "유망",
+  "매수하세요",
+  "매도하세요",
+  "강력 매수",
+  "놓치지"
+ ],
+ "status": {
+  "ok": {
+   "plain": "통과",
+   "mark": "✓"
+  },
+  "no": {
+   "plain": "막힘",
+   "mark": "✕"
+  },
+  "unk": {
+   "plain": "확인 필요",
+   "mark": "?"
+  },
+  "wait": {
+   "plain": "기다림",
+   "mark": "…"
+  },
+  "hit": {
+   "plain": "켜짐",
+   "mark": "●"
+  },
+  "near": {
+   "plain": "곧",
+   "mark": "◐"
+  },
+  "review": {
+   "plain": "검토 중",
+   "mark": "◐"
+  }
+ },
+ "buyColumns": [
+  {
+   "col": 0,
+   "plain": "실적 일정",
+   "meaning": "실적 발표 전후 매수 금지 기간인지",
+   "src": "manage-us-stock-strategy/scripts/portfolio_exposure.py:1117-1154"
+  },
+  {
+   "col": 1,
+   "plain": "배수·현금·상품",
+   "meaning": "투자 배수·현금·승인 상품인지",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:238-268"
+  },
+  {
+   "col": 2,
+   "plain": "살 근거",
+   "meaning": "종목 카드 근거와 오늘 새 신호가 기준을 채우는지",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:115-155, 269-275"
+  },
+  {
+   "col": 3,
+   "plain": "종목 비교",
+   "meaning": "7종목 상대 비교 문서에 들어 있는지",
+   "src": "manage-us-stock-strategy/scripts/auto_core_rules.py:996-1003"
+  },
+  {
+   "col": 4,
+   "plain": "회복 관문",
+   "meaning": "급락 사건 뒤 회복 신호 4개가 켜졌는지",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:277-290 · CLAUDE.md:135"
+  },
+  {
+   "col": 5,
+   "plain": "주문 입력",
+   "meaning": "주문표가 나오면 키움 입력은 사장(항상 기다림)",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:291"
+  }
+ ],
+ "terms": [
+  {
+   "id": "earn-not-announced",
+   "col": 0,
+   "re": "^EARNINGS_NOT_ANNOUNCED_CHECKED$",
+   "plain": "실적일 미공지 확인됨",
+   "meaning": "회사가 다음 실적일을 아직 공지하지 않은 것을 그날 공식 자료로 확인 — 금지 기간 아님",
+   "src": "manage-us-stock-strategy/scripts/portfolio_exposure.py:1090-1114"
+  },
+  {
+   "id": "earn-outside",
+   "col": 0,
+   "re": "^OUTSIDE_EARNINGS_BLACKOUT$",
+   "plain": "실적 금지 기간 밖",
+   "meaning": "공지된 실적일 2거래일 전~발표 다음 거래일 밖",
+   "src": "manage-us-stock-strategy/scripts/portfolio_exposure.py:1117-1154"
+  },
+  {
+   "id": "earn-blackout",
+   "col": 0,
+   "re": "^EARNINGS_BLACKOUT$",
+   "plain": "실적 발표 전후 금지 기간",
+   "meaning": "공지된 실적일 2거래일 전~발표 다음 거래일 안",
+   "unblock": "금지 기간이 지나면 통과",
+   "src": "manage-us-stock-strategy/scripts/portfolio_exposure.py:1143-1154"
+  },
+  {
+   "id": "earn-unverified",
+   "col": 0,
+   "re": "^EARNINGS_DATE_UNVERIFIED$",
+   "plain": "실적일 확인 전",
+   "meaning": "실적일을 회사 공식 자료로 확인한 기록이 없음(모르면 막음)",
+   "unblock": "실적일이 공식 자료로 확인(또는 미공지 확인)되고 금지 기간 밖이면 통과",
+   "src": "manage-us-stock-strategy/scripts/portfolio_exposure.py:1131-1137"
+  },
+  {
+   "id": "earn-stale",
+   "col": 0,
+   "re": "^EARNINGS_DATE_STALE$",
+   "plain": "확인한 실적일이 지나 다음 날짜 모름",
+   "meaning": "확인된 실적일이 이미 지나 다음 실적일을 모름",
+   "unblock": "다음 실적일이 공식 확인되면",
+   "src": "manage-us-stock-strategy/scripts/portfolio_exposure.py:1150-1152"
+  },
+  {
+   "id": "earn-window",
+   "col": 0,
+   "re": "^EARNINGS_WINDOW_NOT_CHECKABLE$",
+   "plain": "실적 금지 기간을 셀 수 없음",
+   "meaning": "거래일 달력이나 날짜 자료가 모자라 금지 기간을 셀 수 없음",
+   "unblock": "달력·날짜 자료가 채워지면",
+   "src": "manage-us-stock-strategy/scripts/portfolio_exposure.py:1092-1099, 1139-1149"
+  },
+  {
+   "id": "earn-contra",
+   "col": 0,
+   "re": "^EARNINGS_RECORD_CONTRADICTORY$",
+   "plain": "실적일 기록이 서로 맞지 않음",
+   "meaning": "미공지라면서 날짜가 함께 적힌 기록",
+   "unblock": "실적일 기록이 바로잡히면",
+   "src": "manage-us-stock-strategy/scripts/portfolio_exposure.py:1099-1100"
+  },
+  {
+   "id": "earn-src-bad",
+   "col": 0,
+   "re": "^EARNINGS_CHECK_SOURCE_INVALID$",
+   "plain": "실적일 확인 출처가 올바르지 않음",
+   "meaning": "공식 출처 종류·주소·확인 시각 중 빠진 것이 있음",
+   "unblock": "공식 출처로 다시 확인되면",
+   "src": "manage-us-stock-strategy/scripts/portfolio_exposure.py:1101-1104"
+  },
+  {
+   "id": "earn-gen-bad",
+   "col": 0,
+   "re": "^EARNINGS_CHECK_GENERATED_AT_INVALID$",
+   "plain": "실적일 확인 기록 시각 오류",
+   "meaning": "점검 기록 시각을 읽을 수 없음",
+   "unblock": "다음 점검 기록이 정상이면",
+   "src": "manage-us-stock-strategy/scripts/portfolio_exposure.py:1105-1107"
+  },
+  {
+   "id": "earn-future",
+   "col": 0,
+   "re": "^EARNINGS_CHECK_FUTURE_TIMESTAMP$",
+   "plain": "실적일 확인 시각이 미래",
+   "meaning": "확인 시각이 점검 기록 시각보다 늦음",
+   "unblock": "다음 점검 기록이 정상이면",
+   "src": "manage-us-stock-strategy/scripts/portfolio_exposure.py:1108-1109"
+  },
+  {
+   "id": "earn-check-stale",
+   "col": 0,
+   "re": "^EARNINGS_CHECK_STALE$",
+   "plain": "실적일 미공지 확인이 낡음",
+   "meaning": "미공지 확인이 그날 기준 시각보다 이름",
+   "unblock": "그날 다시 확인되면",
+   "src": "manage-us-stock-strategy/scripts/portfolio_exposure.py:1110-1113"
+  },
+  {
+   "id": "earn-index",
+   "col": 0,
+   "re": "^\\(지수 ETF — 해당 없음\\)$",
+   "plain": "지수 상품이라 실적일 없음",
+   "meaning": "지수 ETF는 실적일 검사 대상이 아님",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:232-233"
+  },
+  {
+   "id": "research-not-ok",
+   "col": 0,
+   "re": "^RESEARCH_RECORD_NOT_OK:(.+)$",
+   "plain": "아침 점검 기록 이상",
+   "meaning": "06:40 통합 점검 기록이 없거나 올바르지 않아 모든 매수를 막음",
+   "unblock": "다음 아침 점검 기록이 정상이면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:230-231 · CLAUDE.md:67-70",
+   "rest": 1
+  },
+  {
+   "id": "e-value",
+   "col": 1,
+   "re": "^\\(?E ([0-9.]+)$",
+   "plain": "투자 배수 {1}배",
+   "meaning": "자동 판단이 센 투자 배수(S7 유효 노출 E). 1배 = 계좌 돈만큼 투자, 3배 상품은 3배로 셈",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:268 · stock-strategy-system/alert_policy.json:684"
+  },
+  {
+   "id": "cash-ok",
+   "col": 1,
+   "re": "^현금 \\$[0-9.,]+\\)?$",
+   "plain": "현금 1주 값 이상",
+   "meaning": "주문 가능 현금이 1주 값 이상(금액은 화면에 적지 않음)",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:261-268"
+  },
+  {
+   "id": "e-over",
+   "col": 1,
+   "re": "^E ([0-9.]+) ≥ 1\\.85$",
+   "plain": "투자 배수 {1}배 — 1.85배 이상이라 새로 사기 멈춤",
+   "meaning": "투자 배수가 1.85배 이상이면 늘리는 매수를 하지 않음",
+   "unblock": "투자 배수가 1.85배 아래로 내려오면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:246-248 · stock-strategy-system/alert_policy.json:687"
+  },
+  {
+   "id": "e-none",
+   "col": 1,
+   "re": "^E (없음|None)$",
+   "plain": "투자 배수 계산 못 함",
+   "meaning": "투자 배수(E)를 계산할 자료가 없음(모르면 막음)",
+   "unblock": "투자 배수가 다시 계산되면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:247-248"
+  },
+  {
+   "id": "n-over",
+   "col": 1,
+   "re": "^N ([0-9.]+) ≥ 1\\.85$",
+   "plain": "명목 배수 {1}배 — 1.85배 이상이라 새로 사기 멈춤",
+   "meaning": "상품 배수만으로 센 명목 배수(N)가 1.85배 이상",
+   "unblock": "명목 배수가 1.85배 아래로 내려오면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:242-244"
+  },
+  {
+   "id": "n-unk",
+   "col": 1,
+   "re": "^N ([A-Z_]+|None)$",
+   "plain": "명목 배수 계산 못 함",
+   "meaning": "명목 배수(N)를 계산하지 못함",
+   "unblock": "명목 배수가 다시 계산되면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:241-242",
+   "rest": 1
+  },
+  {
+   "id": "s7-stale",
+   "col": 1,
+   "re": "^S7 검토 없음/오래됨$",
+   "plain": "투자 배수 점검 기록 없음·낡음",
+   "meaning": "그날 투자 배수 점검(S7) 기록이 없거나 오래됨",
+   "unblock": "그날 투자 배수 점검이 새로 돌면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:245-246"
+  },
+  {
+   "id": "s7-newbuy",
+   "col": 1,
+   "re": "^S7 신규 매수 멈춤$",
+   "plain": "투자 배수 점검이 새로 사기를 멈춤",
+   "meaning": "투자 배수 점검(S7)이 새 종목 매수를 멈춘 상태",
+   "unblock": "투자 배수 점검이 멈춤을 풀면(보통 투자 배수가 내려오면)",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:249-250 · manage-us-stock-strategy/scripts/portfolio_exposure.py:1497"
+  },
+  {
+   "id": "s7-add",
+   "col": 1,
+   "re": "^S7 추가 멈춤$",
+   "plain": "투자 배수 점검이 더 사기를 멈춤",
+   "meaning": "가진 종목을 더 사는 것을 투자 배수 점검(S7)이 멈춘 상태",
+   "unblock": "투자 배수 점검이 멈춤을 풀면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:251-253"
+  },
+  {
+   "id": "single-cap",
+   "col": 1,
+   "re": "^종목 상한$",
+   "plain": "한 종목 한도(40%) 넘음",
+   "meaning": "한 종목 명목 비중이 계좌의 40%를 넘음",
+   "unblock": "그 종목 비중이 40% 아래로 내려오면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:59, 254-256"
+  },
+  {
+   "id": "r5-review",
+   "col": 1,
+   "re": "^R5 검토$",
+   "plain": "고점 −30% 검토 열림",
+   "meaning": "가진 종목이 고점에서 30% 넘게 내려와 검토가 열렸고, 끝나기 전에는 더 사지 않음",
+   "unblock": "그 종목의 고점 검토가 끝났다고 기록되면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:257-258 · manage-us-stock-strategy/scripts/auto_core_rules.py:723-729"
+  },
+  {
+   "id": "cash-short",
+   "col": 1,
+   "re": "^현금 \\$[0-9.,]+ < 1주$",
+   "plain": "현금이 1주 값보다 적음",
+   "meaning": "주문 가능 현금이 그 종목 1주 값보다 적음(금액은 화면에 적지 않음)",
+   "unblock": "현금이 1주 값 이상이 되면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:262-263"
+  },
+  {
+   "id": "cash-unk",
+   "col": 1,
+   "re": "^현금 확인 필요$",
+   "plain": "현금 기록 없음",
+   "meaning": "주문 가능 현금 값을 읽지 못함",
+   "unblock": "현금이 다시 읽히면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:259-261"
+  },
+  {
+   "id": "not-approved",
+   "col": 1,
+   "re": "^상품 승인 없음$",
+   "plain": "사장 승인 상품 아님",
+   "meaning": "사장이 매수를 승인한 상품 목록에 없음",
+   "unblock": "사장이 이 상품의 매수를 승인하면(권한·한도 절차)",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:61, 264-265"
+  },
+  {
+   "id": "evidence-count",
+   "col": 2,
+   "re": "^카드 표 ([0-9]+) \\+ 새 ([0-9]+)$",
+   "plain": "종목 카드 근거 {1} + 새 신호 {2}",
+   "meaning": "강한 근거 1개 또는 약한 근거 2종류 이상이면 기준 충족",
+   "unblock": "카드 근거나 공식 사실이 더해져 기준을 채우면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:115-155"
+  },
+  {
+   "id": "evidence-c-only",
+   "col": 2,
+   "re": "^C 단독$",
+   "plain": "공통 가격 신호뿐",
+   "meaning": "종목 카드에 없는 공통 가격 신호만 켜짐(통과해도 한 번에 사는 몫은 1/3까지)",
+   "unblock": "종목 카드에 적힌 근거나 공식 사실이 더해지면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:38, 133-135, 142"
+  },
+  {
+   "id": "card-unaccepted",
+   "col": 2,
+   "re": "^확인 필요\\(카드 미수락/등록부 없음\\)$",
+   "plain": "종목 카드 미수락 — 근거를 셀 수 없음",
+   "meaning": "관심 종목 카드가 수락되지 않았거나 등록부에 없음",
+   "unblock": "사장이 그 종목 카드를 수락하면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:269-272"
+  },
+  {
+   "id": "m6-listed",
+   "col": 3,
+   "re": "^\\(m6-relative-comparison-[0-9a-z-]+\\.md\\)$",
+   "plain": "비교 문서에 있음",
+   "meaning": "7종목 상대 비교 문서에 이 종목이 들어 있음",
+   "src": "manage-us-stock-strategy/scripts/auto_core_rules.py:996-1003"
+  },
+  {
+   "id": "m6-no-doc",
+   "col": 3,
+   "re": "^— 비교 카드 없음$",
+   "plain": "비교 문서 없음",
+   "meaning": "7종목 상대 비교 문서를 찾지 못함",
+   "unblock": "비교 문서가 다시 있으면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_rules.py:999"
+  },
+  {
+   "id": "m6-not-listed",
+   "col": 3,
+   "re": "^— 비교 카드에 없음$",
+   "plain": "비교 문서에 없음",
+   "meaning": "7종목 상대 비교 문서에 이 종목이 없음",
+   "unblock": "비교 문서에 이 종목이 들어가면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_rules.py:1003"
+  },
+  {
+   "id": "rg1",
+   "col": 4,
+   "re": "^RG1$",
+   "plain": "회복 신호 1번(2거래일 경과·근거 유지)",
+   "meaning": "급락 사건 뒤 2거래일이 지났고 60거래일 안에 공식 근거 훼손이 없음",
+   "unblock": "사건 뒤 2거래일이 지나고 근거 훼손이 없으면 켜짐",
+   "src": "CLAUDE.md:135 · manage-us-stock-strategy/scripts/auto_core_rules.py:58, 796-830"
+  },
+  {
+   "id": "rg2",
+   "col": 4,
+   "re": "^RG2$",
+   "plain": "회복 신호 2번(추세 회복)",
+   "meaning": "기준 지수(SOXX, 전력 업종 종목은 GRID)와 종목 종가가 50일 지수평균선(EMA50) 위",
+   "unblock": "기준 지수와 종목 종가가 50일 평균선 위로 마감하면 켜짐",
+   "src": "CLAUDE.md:135 · manage-us-stock-strategy/scripts/auto_core_rules.py:64-65, 991-993"
+  },
+  {
+   "id": "rg3",
+   "col": 4,
+   "re": "^RG3$",
+   "plain": "회복 신호 3번(충격 흡수)",
+   "meaning": "사건일 종가 위로 2번 마감하고 사건일 저가 아래 새 저점이 없음",
+   "unblock": "사건일 종가 위 2번 마감 + 새 저점 없음이면 켜짐",
+   "src": "CLAUDE.md:135"
+  },
+  {
+   "id": "rg4",
+   "col": 4,
+   "re": "^RG4$",
+   "plain": "회복 신호 4번(변동성 정상)",
+   "meaning": "가격 움직임 폭이 평소 범위로 돌아옴",
+   "unblock": "변동성이 평소 범위로 내려오면 켜짐",
+   "src": "CLAUDE.md:135"
+  },
+  {
+   "id": "rg-all",
+   "col": 4,
+   "re": "^RG1~RG4$",
+   "plain": "회복 신호 4개 모두 켜짐",
+   "meaning": "급락 사건이 열려 있어도 회복 신호 4개가 모두 켜짐",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:286-288"
+  },
+  {
+   "id": "rg-no-event",
+   "col": 4,
+   "re": "^\\(열린 이벤트 없음\\)$",
+   "plain": "열린 급락 사건 없음",
+   "meaning": "급락 뒤 회복 확인이 필요 없는 상태",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:289-290"
+  },
+  {
+   "id": "rg1-damage",
+   "col": 4,
+   "re": "^RG1 공식 테제 훼손\\(카드 재수락 전\\)$",
+   "plain": "공식 근거 훼손 — 카드 다시 수락 전",
+   "meaning": "60거래일 안 공식 근거 훼손 사실이 있어 카드를 다시 수락하기 전까지 막음",
+   "unblock": "사장이 그 종목 카드를 다시 수락하면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:280-282 · CLAUDE.md:135"
+  },
+  {
+   "id": "rg-unk",
+   "col": 4,
+   "re": "^확인 필요\\(막힘\\)(.*)$",
+   "plain": "회복 관문 자료 확인 필요",
+   "meaning": "회복 신호를 판정할 자료가 모자라 막음",
+   "unblock": "자료가 채워져 신호를 판정할 수 있으면",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:278-279",
+   "rest": 1
+  },
+  {
+   "id": "user-entry",
+   "col": 5,
+   "re": "^사용자 주문 입력$",
+   "plain": "키움 입력은 사장",
+   "meaning": "주문표가 나오면 사장이 키움에 직접 입력",
+   "src": "manage-us-stock-strategy/scripts/auto_core_tickets.py:291 · CLAUDE.md:3-7"
+  }
+ ],
+ "meta": {
+  "status": {
+   "OK": "정상",
+   "HOLD": "보류",
+   "FAIL": "실패"
+  },
+  "mode": {
+   "apply": "기록 모드(주문표가 입력 대상)",
+   "compare": "비교 모드 — 이 판단의 주문표는 입력하지 않음"
+  },
+  "reasons": {
+   "G1_RECONCILE_NOT_OK": "키움 잔고 대조가 맞지 않음",
+   "G1_STATE_NOT_EQUAL_BROKER": "기록 상태와 키움 잔고가 다름",
+   "G1_S7_FAIL_CLOSED": "투자 배수 계산 자료가 빠짐",
+   "G0_OPEN_ORDERS": "키움에 끝나지 않은 주문이 있음",
+   "T1_NOT_OK": "계좌 대조 단계 실패",
+   "T1_RESULT_MISSING": "계좌 대조 결과 없음"
+  },
+  "src": "manage-us-stock-strategy/scripts/auto_core_decide.py:470, 587, 595, 703, 1126"
+ },
+ "band": {
+  "HARD_CEILING": {
+   "plain": "투자 배수 상한 1.9배 이상 — 새로 사기 모두 막힘",
+   "tone": "no"
+  },
+  "ABOVE_BAND": {
+   "plain": "투자 배수 1.85배 이상 — 새로 사기 멈춤",
+   "tone": "no"
+  },
+  "WITHIN_BAND": {
+   "plain": "투자 배수 목표 범위 안",
+   "tone": "ok"
+  },
+  "ADD_ZONE": {
+   "plain": "투자 배수 낮음(1.25배 이하)",
+   "tone": "ok"
+  },
+  "UNAVAILABLE": {
+   "plain": "투자 배수 구역 판정 못 함(자료 없음)",
+   "tone": "unk"
+  },
+  "src": "manage-us-stock-strategy/scripts/portfolio_exposure.py:385-394 · stock-strategy-system/alert_policy.json:684-690",
+  "lines": {
+   "add": 1.25,
+   "target": 1.55,
+   "reduce": 1.85,
+   "hard": 1.9
+  },
+  "names": {
+   "target": "목표(사장 승인 위험 예산)",
+   "reduce": "새로 사기 멈춤 선",
+   "hard": "상한"
+  }
+ },
+ "account": {
+  "review": {
+   "plain": "1차 경고선(최고점 −10%) 아래",
+   "tone": "wait"
+  },
+  "near": {
+   "plain": "1차 경고선 가까움",
+   "tone": "wait"
+  },
+  "none": {
+   "plain": "1차 경고선 위",
+   "tone": "ok"
+  },
+  "unk": {
+   "plain": "계좌 총액 확인 필요",
+   "tone": "unk"
+  },
+  "src": "manage-us-stock-strategy/scripts/auto_core_rules.py:712-720"
+ },
+ "peak": {
+  "review": {
+   "plain": "고점 −30% 검토 열림(더 사기 멈춤)",
+   "tone": "no"
+  },
+  "near": {
+   "plain": "고점 대비 −25% 아래(검토 전)",
+   "tone": "wait"
+  },
+  "none": {
+   "plain": "고점 검토 없음",
+   "tone": "ok"
+  },
+  "unk": {
+   "plain": "고점 자료 확인 필요",
+   "tone": "unk"
+  },
+  "src": "manage-us-stock-strategy/scripts/auto_core_rules.py:52, 723-729"
+ },
+ "shock": {
+  "open": "급락 사건 열림",
+  "closed": "열린 급락 사건 없음",
+  "kinds": {
+   "EV1": "반도체 지수 하루 급락",
+   "EV2": "20거래일 고점 대비 큰 하락",
+   "EV3a": "사장 지정 근거 충격일",
+   "EV3b": "근거 충격 + 지수 하락",
+   "EV5": "종목 자체 급락"
+  },
+  "src": "manage-us-stock-strategy/scripts/auto_core_rules.py:54-56, 796-830 · CLAUDE.md:135"
+ },
+ "signals": {
+  "note": "카드 고유 번호(BE5·PL6 등)는 그날 기록에 적힌 이름을 쓴다. 이름이 번호와 같으면 번역 없음으로 센다.",
+  "common": {
+   "C1+": "약세 과매도",
+   "C1-": "강세 과열",
+   "C2+": "과매도 뒤 반등",
+   "C2-": "과열 뒤 밀림",
+   "C3+": "추세 회복",
+   "C3-": "추세선 이탈",
+   "C4+": "가짜 붕괴",
+   "C4-": "가짜 돌파",
+   "C5+": "신고가 돌파",
+   "C5-": "신저가 이탈",
+   "C6+": "눌림 반등",
+   "C6-": "반등 실패",
+   "C7+": "악재 뒤 상승",
+   "C7-": "호재 뒤 하락",
+   "C8+": "급등 경보",
+   "C8-": "급락 경보"
+  },
+  "groups": {
+   "hot": {
+    "plain": "과열·급등",
+    "names": [
+     "강세 과열",
+     "급등 경보"
+    ]
+   },
+   "trend": {
+    "plain": "추세 이탈",
+    "names": [
+     "추세선 이탈",
+     "신저가 이탈"
+    ]
+   },
+   "fall": {
+    "plain": "급락·실패",
+    "names": [
+     "급락 경보",
+     "반등 실패",
+     "가짜 돌파",
+     "호재 뒤 하락",
+     "과열 뒤 밀림"
+    ]
+   },
+   "stop": {
+    "plain": "손절 참고",
+    "names": [
+     "손절 참고선"
+    ]
+   }
+  },
+  "up": [
+   "추세 회복",
+   "신고가 돌파",
+   "눌림 반등",
+   "약세 과매도",
+   "과매도 뒤 반등",
+   "가짜 붕괴",
+   "악재 뒤 상승"
+  ],
+  "src": "통합점검 저장소 runs/<날짜>.core.triggers(30일치 이름) · 통합점검 화면 판 1794040966-dd3a SAME_KIND·UP_KIND"
+ }
+}
