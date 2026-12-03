@@ -112,8 +112,10 @@ docs/claude/gemini-review-log.jsonl 한 줄  →  워커가 매 실행 밀림·�
   - 10분마다 1회, 한 번에 1건, 하루 최대 20건, 보내는 글 합계 24KB 이하.
   - 실행 파일: `shutil.which`가 아니라 ② 지시문에 적은 **고정 절대 경로의 `agy.exe`** 하나만 부른다. 확장자가 `.exe`가 아니거나(`.cmd`·`.bat`·`.ps1` 껍데기) 파일이 없으면 FAIL_SANDBOX로 보내지 않는다. `subprocess`는 `shell=False`, 인자는 목록으로.
   - 글 넘기는 법: **1순위 표준입력** — `agy -p --input-format stream-json --output-format stream-json --model <4-1 고정표> --print-timeout 10m`에 `user` 이벤트 1개(JSON 한 줄, UTF-8)로 task·input_text·public_text를 넣는다. 그러면 글이 명령 줄을 지나지 않아 cmd 해석·명령 줄 길이 한도와 무관하다. 이 방식에서 `-p`에 프롬프트 글을 같이 주면 버려지므로 주지 않는다(2절). 10절 6번 시험에서 표준입력이 안 되면 **보내지 않고** 11절 중단 조건으로 본다(인자 방식으로 내려가지 않음 — .exe여도 인자 길이·인코딩 검증이 따로 필요해 v3 설계 거리).
+  - **정정(2026-12-03, M1·M3)**: 공식 형태는 `-p` 없이 `agy --input-format stream-json --output-format stream-json`이다(/docs/cli/headless). 거부 목록은 CLI 표 6개, `mcpServers` 키 없음 — 후속 고침 `gemini-sub2-builder-prompt.md` 1·2절.
   - 바깥에서 15분이 지나면 프로세스 트리 강제 종료(#318).
   - 실패로 세는 것(S5): status가 SUCCESS가 아님, `num_turns > 1`(도구를 쓰려 한 흔적), stderr soft-deny 알림(`tool_denied: true`), 종료 코드 0 아님, 시간 초과.
+     - **정정(2026-12-03, M2)**: `num_turns`는 '사용자 턴 수, 세션 누적'이라 도구 흔적이 아니다(/docs/cli/headless). 도구 흔적은 tool 단계·`tool_info.error`·stderr 거부 알림으로 본다 — 병합 검수 `gemini-sub-merge-review-2026-12-03.md` 2-2절 M2, 후속 고침 `gemini-sub2-builder-prompt.md` 3·4절, S5 정의는 사전 등록 초안 `gemini-sub-prereg-2026-12-03.md` 4절.
   - 저장소 git 명령은 켜기 파일 읽기(`git show HEAD:docs/claude/gemini-worker-switch.json`)만. 코어·키움·정책·상태 파일은 열지 않는다.
   - 시험(가짜 실행 파일로): `& calc`·`| whoami`·`%PATH%`·`^`·`"`가 든 꾸러미를 넣어도 가짜 agy가 받은 표준입력 글이 그대로이고 다른 프로세스가 뜨지 않음을 단언. `.cmd` 경로를 주면 FAIL_SANDBOX 단언.
 - 켜기 파일 검사(v2 F3, llm_runner 검사에 더함): `enabled`·`approved_ref`·`approved_kst`·`expires_kst` 4칸 필수, 그리고
@@ -254,7 +256,7 @@ B. 켜기 승인: 카드 버튼 → 켜기 파일(만료 14일) 커밋 → 판�
 ## 9. 되돌리는 법
 
 - 즉시: `docs/claude/_gemini-queue/STOP` 파일 만들기(커밋 불필요), 또는 사장이 Windows 작업을 직접 끔. 아무것도 안 해도 14일 뒤 만료로 꺼짐.
-- 완전: 작업 등록 해제 + `C:\gemini-work\` 삭제 + `agy` 로그아웃(`/logout`). 저장소 코드·코어는 이 작업에 기대지 않아 영향 없음.
+- 완전: 작업 등록 해제 + `C:\gemini-work\` 삭제. `agy` 로그아웃(`/logout`)은 **사장이 원할 때만** — 로그인은 로컬 전체가 함께 써서 사장이 따로 쓰는 Antigravity 로그인도 함께 풀릴 수 있다(/docs/install, 정정 2026-12-03 R8 — 병합 검수 2-3절). 저장소 코드·코어는 이 작업에 기대지 않아 영향 없음.
 
 ## 10. 확인 필요 목록 (② 구현 Builder가 PC에서 확인, 결과를 보고서에)
 
