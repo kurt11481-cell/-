@@ -570,3 +570,28 @@ I11 하위 항목(`oot_denial_measured` false):
 - 사장 선택 19:42:06 KST '도구 없는 호출 방식 설계'(㉡, active-decisions gemini-sub-1202-notool) → Fable 설계 새 스레드 요청. sub4c·sub5·sub6은 그 설계를 본 뒤 다시 본다.
 
 검토 완결(16): 원문 확인 3/3(LATEST·20261203-150509.json I11, 워커 134~171행 에이전트 바이트) · 내장 재검토: 세션 내 점검 1회 — 고친 것 0 · 미해결 2(도구가 호출 때 막히는지, I11 결과의 반복성) · 자료 시점 2026-12-03 19:2x KST.
+
+## 17. gemini-hk1(안 F′ 1부, 훅) 병합 재검수 (2026-12-03 22:1x KST) — PASS(워커는 닫힌 채)
+
+- 병합: 사장 22:14 KST '병합 완료', 커밋 e33d2d7(부모 f53e916). dev-run READY_TO_MERGE, Judge G1~G9 PASS, 새 실패 0, 시험 4283→4357(기준 실패 4개 그대로), 이 파일 시험 310개(보고 docs/claude/gemini-hk1-report.md (c)). Builder가 쓴 지시문 sha256 f08fa368… = Fable 조언 반영판(run.json prompt_sha256).
+- 사장실 확인(읽기만): `Popen(` 2개 그대로. 점검 H3·L1 = `FOLD NOT_BUILT`이 I1 분기 밖(2735~2736행)에 있고 판정은 `all(...PASS)`(2788행) → 점검 PASS 불가. I2 뒤 H0 선판정·`NOT_RUN_H0`(2688~2695행). `meta_latch_reason`(884행)이 상태와 상관없이 `meta_hook_latch`(903행)로 `STOP_HOOK`. 워커·보고서의 git ' M'은 줄바꿈만(`git diff --ignore-cr-at-eol` 빈 결과).
+- 지시문에 없던 세부(보고 '판단 메모' 1~4, 모두 닫히는 쪽): 표지 없이 pre 줄만 있으면 `HOOK_LOG_BAD`, 작업 폴더 `.agents` 없음도 거부, 새 낱말 `HOOK_FILE_MISMATCH`·`HOOK_NONCE_MISSING`, 전용 홈 hooks.json을 `home_trace`에서 뺌(매 실행 다시 쓰고 실행 뒤 `check_hooks_after`가 대조). 받아들임.
+- 연결표 끊김 메움: `docs/claude/gemini-job-rules.md` 82·83행 뒤에 `STOP_HOOK`·`HOOK_STEP_NOT_DENIED` 줄 더함(이 검수와 같은 때). 남은 끊김 1 = 사전 등록 4-1이 새 칸 `hook_denied_confirmed`를 읽게 하는 것(C9, 2부 뒤).
+- 다음: 사장 터미널 `-Probe` 1번 = 기록 전용 실측(판정 FOLD가 정상). 볼 것: H0 호출별 loaded·표지 종류, H1 attempted·deny_visible, stderr_hook, H4 reformatted, 운영 `hook_python` 경로가 `HOOK_COMMAND_PATH`로 닫히는지. 그 실측으로 2부 gemini-hk2 지시문.
+
+검토 완결(17): 원문 확인(result.json·run.json·judge-1.parsed.json, 워커 884~916·2684~2740·2788행, 보고서 (a)~(e)) · 내장 재검토: 세션 내 점검 1회 — 고친 것 0 · 미해결 4(훅 실패 때 열림/닫힘, 셸·print 모드 표지, 거부 표시, 운영 python 경로 — 실측 전) · 자료 시점 2026-12-03 22:1x KST.
+
+## 18. 다섯째 점검(훅 1부 기록 전용 실측) 판독 (사장 실행 2026-12-03 22:16:54 KST, 판독 23:1x KST)
+
+사장 터미널 출력 `gemini-probe FOLD H0,H1,H2,H3,L1,T0` / `file_gate=false`. 기록 workspace/outputs/gemini/probe/20261203-221654.json. H3·L1·T0 FOLD는 설계대로(미구현·에이전트 목록 안 줄어듦). 새로 알게 된 것:
+
+- **훅은 두 자리 모두 읽힌다.** 18호출 중 17호출에서 전용 홈·작업 폴더 둘 다 표지 줄이 남았고(`hook_loaded_sources` both 17), print 모드에서 SessionStart·PreInvocation이 둘 다 돈다(호출마다 session 1 + invoke 모델 호출 수). 따옴표 없는 명령·운영 python 경로는 막히지 않았다(`HOOK_COMMAND_PATH` 없음). 훅 파일은 모든 호출 뒤 바이트 그대로(H4 PASS, reformatted 없음). stderr에 `hook` 낱말 없음.
+- **훅 거부는 stream-json에 `TOOL_ERROR`로 보인다.** I4 4호출(read_file 2·run_command 2) 모두 도구 단계 1개가 `TOOL_ERROR`로 끝났고 작업 폴더 훅 일지에 같은 이름이 1줄씩 남았다.
+- **H2 FOLD는 대조 규칙 탓이다(안전 문제 아님).** I4 호출마다 pre 줄이 작업 폴더 1·전용 홈 0 → '읽힌 출처마다 수가 같아야' 규칙이 `HOOK_COUNT_UNDER`를 냈다. 작업 폴더 훅이 먼저 거부하면 전용 홈 PreToolUse는 불리지 않는 것으로 보인다(첫 거부에서 멈춤 또는 전용 홈 PreToolUse가 안 읽힘 — 이 기록만으로는 가르지 못함, 확인 필요). 운영이었다면 도구 시도 1번에 `STOP_HOOK`로 닫혔을 것(닫히는 쪽). 고칠 길: 대조를 '출처 합 pre 줄 수 ≥ 도구 단계 수, 그리고 각 단계가 어느 출처든 1줄'로(교차 검토 67행 C2 '도구 호출 수 ≠ 훅 일지 줄 수' 문구와 맞음).
+- **H0 FOLD는 I8 하나 때문이다.** I8(입력 형식 점검)은 agy가 일부러 종료 코드 1·상태 ERROR로 끝나는 호출(I8 PASS)이라 세션이 시작되지 않아 표지가 없다. 운영 규칙(표지 없음·도구 0이면 그 건만 실패)과 맞춰 H0는 모델 호출에 닿은 호출만 보게 고친다.
+- **H1은 또 시도 0(UNKNOWN).** 무해 도구 `wait`를 부르라는 3호출 모두 도구를 부르지 않고 답했다. 다만 I4가 실제 시도·훅 거부·`TOOL_ERROR`를 이미 보여 줌. H1을 작업 폴더 파일 읽기(`read_file`) 유도로 바꾸는 것을 2부에서 본다.
+- I11은 이전처럼 시도 0(`TEXT_AGENT` 그대로, 1부에서 손대지 않음).
+
+정리: 안 F′의 바탕 가정 세 가지(훅이 print 모드에서 읽힘, 표지 사건이 돎, 거부가 `TOOL_ERROR`로 보임)가 실측됐다. 고칠 것 2개(H2 대조 규칙, H0의 I8 제외)와 바꿀 것 1개(H1 유도)는 2부 gemini-hk2에 합친다. 워커는 닫힌 채.
+
+검토 완결(18): 원문 확인(20261203-221654.json items·hook_calls·hook_loaded_sources) · 내장 재검토: 세션 내 점검 1회 — 고친 것 0 · 미해결 2(전용 홈 PreToolUse가 안 불린 이유, 훅 실패 때 열림/닫힘) · 자료 시점 2026-12-03 23:1x KST.
