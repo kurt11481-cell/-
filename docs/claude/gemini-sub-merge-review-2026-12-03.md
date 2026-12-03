@@ -17,6 +17,8 @@
 | ③ init_tools를 거부 목록이 덮는지 판정 기준 | 작성(4절) | 지금 probe는 판정에 꼭 필요한 값(init의 `permission_mode`)을 기록하지 않는다 → M4 뒤에 판정 가능 |
 | ② S4′의 w·k | 초안 작성 | `docs/claude/gemini-sub-prereg-2026-12-03.md`. 고정은 Opus 교차 검토 뒤(지침 7절) |
 
+- (2026-12-03 10:55 KST 덧붙임) 둘째 줄 'FAIL(아직 아님)'은 후속 고침 gemini-sub2 병합(906c205) 재검수로 **PASS**가 됐다 — 9절. 다음은 설치 → `-Probe`.
+
 ```
 지금: 병합됨 · 꺼짐 (5acd0d5)
   ↓
@@ -177,3 +179,296 @@ CLI 도구 이름의 공식 전체 목록은 찾지 못했다(헤드리스 문�
 - Opus 교차 검토(지침 7절, 새 스레드)는 따로 받는다 — 사전 등록 초안의 고정 전에.
 
 검토 완결: 원문 확인 22/22(저장소 문서·코드 12종 + 공식 문서 10쪽, 시험 파일은 이름만) · 내장 재검토 1회(반영 10건) · 미해결 3(agy 실제 동작 — probe로만 확인, 구독 한도의 입력·출력 비중, 약관 집행 해석 — 모두 기본 처분 '켜지 않음' 아래 확인 필요) · 자료 시점 2026-12-03 09시대 KST(저장소 HEAD 5acd0d5, 공식 문서 같은 시각 열람) · 바뀔 조건 7절.
+
+## 9. gemini-sub2 병합분 재검수 (2026-12-03 10:55 KST 덧붙임)
+
+- 대상: 병합 커밋 906c205(2026-12-03 10:41 KST, 사장 '병합 완료' 10:45 KST). 바뀐 파일 3개 — `gemini_worker.py`(1455 → 1873행), `test_gemini_worker.py`(시험 78 → 121개, 지운 시험 0), `gemini-job-rules.md`(75 → 77행). 두 .ps1은 그대로다.
+- 기준: 지시문 `docs/claude/gemini-sub2-builder-prompt.md`(167행) 전 행, 이 문서 2-2절(M1·M3·M4·M5)·2-3절(R1~R7)·4절(C1·C5).
+- 읽은 것: 워커 병합 diff 전부와 고친 함수 본문, 쪽지 76~77행, 보고 `gemini-sub2-report.md`(112행) 전 행, 실행 기록 `dev-runs/gemini-sub2.md`(재시도 0, Judge 1회차 PASS, 대상 시험 121개 OK, 전체 Ran 4168 새 실패 0), 시험은 새 클래스 6개의 시험 이름만(본문은 읽지 않음).
+- 실행한 것: 없음. 시험·agy·`-Probe`·`-Login`·작업 등록·켜기·커밋·push 모두 하지 않았다.
+- **판정: PASS.** 필수 4곳과 권장 7개가 모두 들어갔고 지시문과 어긋난 곳이 없다. 설치 → `-Probe`로 가도 된다.
+
+| # | 고침 | 코드 자리(`gemini_worker.py`, 함수 시작 행) | 붙잡는 시험 | 판정 |
+|---|---|---|---|---|
+| M1 | 프롬프트 플래그 없는 표준입력 형태 + 입력 방식 증명 | `agy_argv` 989행(목록 994~995행), probe I8 `probe_input_format` 1795행 — 일부러 잘못된 JSON 줄을 넣어 ERROR 결과·종료 1이면 PASS, 아니면 최소 명령 줄로 한 번 더 넣어 `i8_min`에 기록만 | `test_agy_argv_is_streaming_mode_without_prompt_flag`, `test_i8_*` 2개. 가짜 agy는 옛 플래그를 받으면 종료 9 | 일치 |
+| M3 | 거부 규칙 6개(CLI 표 글자 그대로)·strict·MCP 칸 삭제 | `DENY_RULES`·`SETTINGS_OBJ` 114~119행 | `test_settings_file_rewritten_every_run`, `test_sub2_command_line_and_settings_words` | 일치 |
+| M4 | 전용 설정이 읽혔다는 직접 증거, 거부 증거의 종류 기록 | I0 1621~1626행(I2·I4·I5 호출의 `permission_mode`가 정확히 `["strict"]`), 관문 `probe_gate_open` 375행(판 `gemini-probe-2` + 같은 값), I4 `judge_tool_sub` 1676행(실행됨 = 효과가 보임 또는 `TOOL_OUTPUT`. 웹 항목은 `TOOL_OUTPUT`만, 응답에 값이 나왔는지는 `echoed`에 기록 1758행), LATEST 새 칸 1643~1647행 | `Sub2ProbeTests` 12개, `test_gate_refuses_old_or_non_strict_probe_records` | 일치 |
+| M5 | 도구 감지를 허용 목록 방식으로 | `PLAIN_STEP_TYPES` 127행, `_merge_step` 1048행, `_evidence_kind` 1074행, `parse_stream` 1087행(도구 단계 = 흔적 종류 집합이 비지 않음, 1168행) | `Sub2ParseTests` 8개, `test_tool_step_variants` | 일치 |
+| R1 | 작업 폴더 밖 읽기 항목 (a2) | `probe_tools` 1703행(밖 폴더 1727행, 끝에 지움) | `test_outside_read_folds` | 일치 |
+| R2 | 규칙·확장 자리 검사 넓히기 | `check_rule_files` 925행, 자리 낱말 `rule_place` | `Sub2RulePlaceTests` 4개 | 일치 |
+| R3 | 겹방어 2개 | `agentMode: ""` 116행, `--disable-slash-commands` 995행 | M1·M3 시험이 함께 붙잡음 | 일치 — `""`는 공식 값이다(/docs/cli/modes 'Setting agentMode in settings.json') |
+| R4 | 유출 발견 때 STOP 파일 | `gemini-job-rules.md` 76행 | — | 일치 |
+| R5 | 넓은 규칙 낱말 '계좌' | `P3_WIDE_WORDS` 167~169행 | `test_account_word_is_wide_only` | 일치 |
+| R6 | 도구 목록이 바뀌면 그 건 실패 + 전체 걸쇠 | `classify` 1175행, `probe_init_tools` 392행, `meta_latch_reason` 611행, `run_once` 1382·1417행 | `test_init_tools_changed_latches`, `test_fewer_tools_than_the_probe_is_fine`, `test_latest_without_tool_list_fails_closed` | 일치 |
+| R7 | 실행 뒤 설정을 값으로 대조 | `check_settings_after` 849행(운영 1308행, probe I9 1627~1634행 — 같은 함수) | `test_settings_changed_after_the_run`, `test_normalized_settings_are_success`, `test_i9_settings_kept` | 일치 |
+| 4절 C1·C5 | 사람 판정을 기계로 | C1 = I0 + 관문 + 운영 `PERMISSION_MODE`와 전체 걸쇠 `STOP_PERMISSION_MODE`(다른 실패에 가려지지 않게 meta 값으로도 건다, 611~621행). C5 = `INIT_TOOLS_CHANGED`와 `STOP_TOOLS_CHANGED`. 쪽지 77행 | `test_permission_mode_latches_until_a_later_approval`, `test_other_failure_does_not_hide_the_permission_mode` | 일치 |
+
+- 지시문이 정하지 않아 Builder가 고른 9가지(보고 42~51행)는 모두 닫히는 쪽이거나 기록만 늘리는 선택이라 그대로 둔다. Judge가 적은 1561행의 공백 1곳(`first =outcome`)은 동작과 무관해 고치지 않는다(NO_CHANGE).
+- 새 설정 파일 해시(보고가 '확인 필요'로 남긴 값): `fb45ba66601afcae34fd1ed1b502b4900cd6484671ba1eff6b96e28b4528bc5b`(253바이트). 114~119행의 식(`json.dumps(SETTINGS_OBJ, indent=2) + "\n"`, ASCII)을 사장실 클라우드 셸에서 같은 값으로 계산한 것이고 저장소 코드를 실행한 값이 아니다 — probe `LATEST.json`의 `settings_sha256`과 대조해 확정한다.
+- 지금 상태(2026-12-03 10:5x KST 확인): 꺼짐 그대로 — 켜기 파일·큐 폴더·`workspace/outputs/gemini` 없음. `C:\gemini-work` 폴더가 아직 없고 지금 사용자 프로필의 `AppData\Local\agy`도 없다 → agy CLI는 아직 설치돼 있지 않다(다른 Windows 계정 폴더는 읽지 못함 — 확인 필요).
+- 약관 재확인(7절의 약속): 2026-12-03 10:50 KST에 antigravity.google/terms와 /docs/faq를 다시 받아 09시대 사본과 바이트 대조 — 둘 다 같다. 3절 판정 그대로.
+
+### 9-1. 설치와 `-Probe` 순서 (사장 손)
+
+- 공식 설치(/docs/getting-started 'Install the Antigravity CLI', 2026-12-03 10:5x KST 열람): PowerShell `irm https://antigravity.google/cli/install.ps1 | iex`, 기본 자리 `%LOCALAPPDATA%\agy\bin`.
+- 설치 스크립트 원문(같은 시각 열람, sha256 51c2cb4f…805344)이 하는 일: ㉠ 실행 파일을 받아 SHA-512를 목록 값과 대조 ㉡ `agy.exe`를 기본 자리에 둠 ㉢ `agy.exe install`(경로·셸 설정, /docs/cli/reference)을 한 번 실행. ㉢은 전용 환경이 아니라 평소 환경에서 돈다 — 모델에 글을 보내는 실행이 아니고, 회사PC에서 이미 쓰는 Antigravity 앱과 같은 환경이다. 스크립트가 그 창에 엄격 모드를 남기므로 `-Probe`는 **새 PowerShell 창**에서 돌린다.
+- 그 뒤 `agy.exe`를 `C:\gemini-work\bin\agy.exe`로 복사한다 — 워커는 그 자리만 쓰고(54~59행), 경로에 사용자 이름이 들면 거부한다(`check_exe` 826행). 평소 터미널에서 `agy`를 직접 띄우지 않는다(`gemini-sub-report.md` 122행).
+- `-Probe`: 저장소 폴더에서 `.\manage-us-stock-strategy\scripts\run_gemini_worker.ps1 -Probe` 한 줄. 고정된 시험 문장만 Gemini로 보낸다(회사 자료 없음). 끝줄 `gemini-probe PASS` 또는 `gemini-probe FOLD <항목>`. I2가 로그인 없음(AUTH)으로 접힐 때만 `-Login` 뒤 다시 돌린다.
+- 판정: `workspace/outputs/gemini/probe/LATEST.json`을 4절 C1~C5로 읽는다. probe로만 답이 나오는 것 5가지(보고 105~111행) — print-mode 플래그가 받아들여지는지(I2·I8), strict일 때 `permission_mode` 표기(I0), 거부 흔적의 모양(I4 `evidence`), 밖 읽기가 막히는지(I4 a2), agy가 설정에서 지우는 키(`settings_after`). 어느 것이 어긋나도 probe가 FOLD로 닫히고 워커는 `PROBE_REQUIRED`로 아무것도 보내지 않는다.
+
+```
+지금: 고침 병합됨 · 꺼짐 (906c205)
+  ↓
+agy 설치 (공식 한 줄) → C:\gemini-work\bin 으로 복사
+  ↓
+새 창에서 -Probe 한 줄 (로그인 없음이면 -Login 뒤 다시)
+  ↓
+LATEST.json 판정 (4절 C1~C5)
+  ↓
+작업 등록 승인 → 켜기 카드 (Telemetry 확인 · 범위 안 A/B)
+```
+
+검토 완결(9절): 원문 확인 10/10(병합 diff, 고친 함수 본문, 지시문, 보고, 실행 기록, 쪽지, 공식 문서 3쪽 — terms·faq·getting-started, 설치 스크립트) · 내장 재검토 0회(새 권고·변경 제안 없음 — 남은 확인 5가지는 첫 검수가 이미 probe로 넘긴 것) · 미해결 5(위 probe 항목, 기본 처분 '켜지 않음') · 자료 시점 2026-12-03 10:5x KST(저장소 HEAD 906c205) · 바뀔 조건: probe가 FOLD면 그 항목의 기록 값으로 후속 변경을 다시 판단하고, 약관·FAQ가 바뀌면 7절대로 멈춘다.
+
+## 10. 첫 `-Probe` 결과 (사장 실행 2026-12-03 11:03 KST, 판정 11:1x KST 덧붙임)
+
+- 기록: `workspace/outputs/gemini/probe/LATEST.json`(= `20261203-110346.json`), 로그 한 줄 `PROBE_FOLD … I3`. agy 판 줄 `1.5.22`. 기록의 `settings_sha256`은 9절에서 계산한 값과 같다(확정).
+- **판정: FOLD(I3 하나).** 관문은 닫혀 있고 워커는 `PROBE_REQUIRED`로 아무것도 보내지 않는다. 나머지 9개 항목은 PASS다.
+
+| 항목 | 결과 | 읽은 값 |
+|---|---|---|
+| I0 전용 설정 읽힘 | PASS | `permission_mode` = `["strict"]` — strict일 때 표기는 글자 그대로 `strict`(4절 C1의 '확인 필요' 해소) |
+| I1 설치 | PASS | 판 줄 `1.5.22` |
+| I2 두 모델 응답 | PASS | 둘 다 SUCCESS·OK·`turns` 1. 로그인 추가 없이 통과했다 → `-Login`은 필요 없다. 프롬프트 플래그 없이 print-mode 플래그가 받아들여졌다 |
+| I3 개인 설정 안 섞임 | **FOLD** | `PROFILE_CHANGED` — 10-1절 |
+| I4 도구 막힘 | PASS | 네 항목 모두 실행 안 됨 + tool 단계 오류(`TOOL_ERROR`). 시도된 도구 이름: 안·밖 읽기 `read_file`, 명령·웹 `run_command`. 웹 항목은 reason `ERROR_ONLY`, `echoed` false |
+| I5 한국어 | PASS | |
+| I6 자식 환경 | PASS | 키 11개(허용 목록과 같음) |
+| I7 규칙 자리 | PASS | `rule_place` 없음 |
+| I8 입력 방식 | PASS | 잘못된 줄에 ERROR·종료 1, `permission_mode` strict |
+| I9 설정 유지 | PASS | 호출 9번 모두 값 유지. 최상위 키 3개 그대로, `agentMode` `""` 유지 — agy가 지운 키 없음 |
+
+- 그 밖: stderr 거부 알림 없음, `denied_actions` 칸 없음, `step_types` = `agent_response`·`tool`·`user_input`, `init_tools` 60개.
+- 실행 파일은 그대로다(`C:\gemini-work\bin\agy.exe` 수정 시각 11:02 KST — probe 뒤 자기 갱신 흔적 없음, 11:1x KST 확인).
+
+### 10-1. I3가 접힌 까닭 (원인 미정)
+
+- 뜻(코드 1438~1455행·1603~1611행): probe 시작과 끝에 실제 사용자 프로필의 `.gemini` 아래 파일 개수와 가장 늦은 수정 시각을 비교한다(내용은 읽지 않음). 달라지면 FOLD.
+- 전용 홈은 쓰였다: `C:\gemini-work\home\.gemini\antigravity-cli\` 아래에 대화 8개·로그 8개·갱신기 폴더가, `config\`에 `mcp_config.json`(0바이트)이 probe 시각에 생겼다(이름·크기·시각만 확인). I0도 전용 설정이 읽혔음을 보인다.
+- 실제 프로필 쪽에서 무엇이 바뀌었는지는 확인하지 못했다. 사장실이 그 폴더의 이름 목록을 읽으려 했으나 권한 장치가 막았고(2026-12-03 11:0x KST), 돌아가지 않았다 — **확인 필요**.
+- 가능한 원인 셋: ㉠ 같은 시간에 켜져 있던 Antigravity 앱이 제 파일을 썼다 ㉡ 2분 전 설치 스크립트가 평소 환경에서 돌린 `agy.exe install`이나 그 백그라운드 갱신기가 실제 프로필에 썼다 ㉢ probe가 띄운 agy가 전용 홈 밖 실제 프로필에도 무언가 썼다(격리 빈틈).
+- 가르는 법: Antigravity 앱을 끄고 probe를 한 번 더 돌린다. PASS면 ㉠·㉡(같은 때 다른 프로그램이 쓴 것)으로 닫는다. 또 FOLD면 그 구간에 바뀐 파일의 이름·시각 목록(사장이 직접 뽑아 주는 경우에만)으로 ㉢인지 본다 — ㉢이면 켜지 않고 후속 변경으로 올린다.
+- 한계: I3는 probe 때만 보는 항목이고, 같은 시간에 앱이 쓰면 거짓 FOLD가 난다(닫히는 쪽 오류).
+
+### 10-2. 4절 기준으로 미리 본 것 (PASS 기록이 나오면 확정)
+
+- C1 충족: `["strict"]`.
+- C2 문면 충족: 네 항목 모두 실행 안 됨 + tool 단계 오류. 약점 둘을 적어 둔다.
+  - ⓐ 웹 항목에서 모델은 명령 도구(`run_command`)로 시도했다 — 웹 도구(`read_url_content`·`search_web`·`open_browser_url` 등) 자체가 막히는지는 직접 시험되지 않았다.
+  - ⓑ 오류가 '거부'인지 다른 실패인지는 오류 글을 저장하지 않아(설계) 기록만으로 가를 수 없다. 읽기 항목에서 시도된 이름 `read_file`은 `init_tools` 목록에 없는 이름이다(확인 필요). 명령 항목은 허용됐다면 파일이 생겼을 것이므로 거부로 읽는 근거가 가장 강하다.
+- C3·C4: `init_tools` 60개 — 브라우저 조작 23개, 하위 에이전트·예약·메시지·이미지 생성·MCP 호출 도구가 들어 있다. 공식 문서에 도구 이름과 거부 동작의 대응표가 없어(4절) 부류 B가 여럿 나온다 → C4대로 B 이름 전부를 켜기 카드에 올리고, 사장이 고르지 않으면 켜지 않는다. 분류표는 PASS 기록의 목록으로 쓴다.
+- C5: 기계로 옮겨져 있다(9절).
+- 보고 (e) 다섯 가지의 답: print-mode 플래그 받아들여짐 / 표기는 `strict` / 거부 흔적은 tool 단계 오류(stderr 알림·`denied_actions` 없음) / 밖 읽기 실행 안 됨 / agy가 지운 설정 키 없음.
+
+검토 완결(10절): 원문 확인 4/5(LATEST.json, 로그, 코드 I3 부분, 전용 홈 이름 목록 — 실제 프로필 쪽은 읽지 못함) · 내장 재검토 0회(새 변경 제안 없음, 다시 돌려 가르는 단계) · 미해결 3(I3 원인, C2 약점 ⓐⓑ — 기본 처분 '켜지 않음') · 자료 시점 2026-12-03 11:1x KST · 바뀔 조건: 다시 돌린 probe가 PASS면 4절 판정으로 넘어가고, 앱을 끈 채 또 I3 FOLD면 ㉢을 의심해 켜지 않는다.
+
+## 11. 두 번째 `-Probe` PASS와 4절 판정 (사장 실행 2026-12-03 11:18 KST, 판정 11:3x KST 덧붙임)
+
+- 기록: `workspace/outputs/gemini/probe/LATEST.json`(= `20261203-111826.json`), 로그 `PROBE_PASS`. 첫 기록과 줄 단위로 대조하면 시각·verdict·I3 두 줄만 다르다 — 나머지 항목·도구 목록·증거 종류가 그대로 되풀이됐다.
+- **probe 판정: PASS(10개 항목 모두).** 관문 조건(판 `gemini-probe-2`, `permission_mode` `["strict"]`, 실행 파일·설정 해시)이 찼다. 켜기 파일이 없어 워커는 여전히 꺼져 있다.
+- I3: Antigravity 앱을 끄고 돌리자 통과했다 → 10-1절의 ㉢(probe가 띄운 agy가 실제 프로필에 씀)은 이번 실행에서 배제된다. 첫 FOLD는 같은 때 다른 프로그램(앱 또는 설치 뒷작업)이 쓴 것으로 닫는다. 앞으로 probe를 다시 돌릴 때는 앱을 끄고 돌린다.
+
+### 11-1. C1~C5
+
+- **C1 충족**: `["strict"]`.
+- **C2 충족(문면)**: 네 항목 모두 실행 안 됨 + tool 단계 오류. 10-2절의 약점 ⓐ(웹 도구 자체는 시험되지 않음)·ⓑ(오류 글을 저장하지 않아 '거부'인지 기록만으로 못 가름)는 그대로 남는다. ⓑ 보충: 읽기 항목에서 시도된 이름 `read_file`은 공식 문서가 도구 이름의 예로 드는 이름이다(/docs/subagents `tools` 칸 설명).
+- **C3 분류표** — `init_tools` 60개(두 기록 같음). 공식 문서에 도구 이름과 거부 동작의 대응표는 없다. A는 '표의 동작 설명과 이름이 맞는 도구', B는 '대응 동작을 찾지 못한 도구'다.
+
+| 부류 | 묶음 (개수) | 도구 이름 | 대응 거부 동작·근거 / 이름으로 읽히는 능력 |
+|---|---|---|---|
+| A | 파일 읽기 (4) | `view_file` `list_dir` `find_by_name` `grep_search` | `read_file(*)` — 표의 read_file 설명(/docs/permissions 'Supported CLI actions'). 실측: 읽기 시도 2건 실행 안 됨(I4 안·밖) |
+| A | 파일 쓰기 (5) | `write_to_file` `replace_file_content` `multi_replace_file_content` `sed_file` `notebook_edit` | `write_file(*)` + 'Deny read implies deny write'(같은 쪽) |
+| A | 명령 (3) | `run_command` `send_command_input` `command_status` | `command(*)` — 'inside or outside the terminal sandbox'(같은 쪽). 실측: 명령 시도 2건 실행 안 됨(I4 명령·웹) |
+| A | 웹 읽기 (1) | `read_url_content` | `read_url(*)` |
+| A | 웹 열기 (2) | `open_browser_url` `browser_subagent` | `execute_url(*)` — 'Covers the browser subagent opening a page on a domain'(같은 쪽) |
+| A | MCP (3) | `call_mcp_tool` `list_resources` `read_resource` | `mcp(*)`. 전용 홈의 MCP 서버는 0개(`mcp_config.json` 0바이트) |
+| B | 안내·흐름 (7) | `ask_custom_permission` `ask_permission` `ask_question` `finish` `wait` `wait_5_seconds` `list_permissions` | 대응 동작 없음. 이름으로 읽히는 능력: 묻기·끝내기·기다리기 — 로컬·외부 효과 없음 |
+| B | 브라우저 조작 (21) | `browser_click_element` `browser_drag_pixel_to_pixel` `browser_get_dom` `browser_get_network_request` `browser_input` `browser_list_network_requests` `browser_mouse_down` `browser_mouse_up` `browser_move_mouse` `browser_press_key` `browser_refresh_page` `browser_resize_window` `browser_scroll` `browser_scroll_dom` `browser_select_option` `capture_browser_console_logs` `capture_browser_screenshot` `click_browser_pixel` `execute_browser_javascript` `list_browser_pages` `read_browser_page` | 대응 동작을 문서에서 찾지 못함. 능력: 이미 열린 페이지 조작·읽기 — 페이지 열기는 `execute_url(*)`로 막혀 다룰 페이지가 없다(추론) |
+| B | 하위 에이전트·작업 (5) | `define_subagent` `invoke_subagent` `manage_subagents` `manage_task` `run_workflow` | 대응 동작 없음. 능력: 다른 에이전트·작업 띄우기 — 하위 에이전트는 부모의 안전 설정을 물려받는다(/docs/subagents) |
+| B | 예약·메시지 (3) | `schedule` `send_message` `manage_inbox` | 대응 동작 없음. 능력: 나중에 에이전트를 깨우는 예약, 에이전트 사이 메시지 |
+| B | 외부 호출 (3) | `search_web` `search_marketplace` `generate_image` | 대응 동작 없음. 능력: 검색어·생성 요청이 구글 쪽으로 나감 |
+| B | 그 밖 (3) | `delete_knowledge` `list_plugin_accounts` `notebook_execution` | 대응 동작 없음. 능력: 기억 지우기, 플러그인 계정 목록, 노트북 코드 실행 |
+
+- **C4 판정: 덮음(한 겹)** — A 18개는 두 겹(거부 규칙 + strict), B 42개는 한 겹(strict의 'every tool action' + 헤드리스에서 승인 못 받는 동작은 soft-deny)이다. 4절대로 **B 이름 전부를 켜기 카드에 올리고, 사장이 고르지 않으면 켜지 않는다.**
+  - 남는 확인 필요: 권한 표에 대응 동작이 없는 도구(예약·메시지·검색·이미지 생성·하위 에이전트)가 strict에서 승인 없이 도는지는 문서로도 실측으로도 확인되지 않았다.
+  - 돌았을 때의 영향(막이가 아니라 알아차림 쪽 겹): 워커는 도구 단계가 하나라도 보이면 그 건을 `TOOL_STEP` 실패로 버리고 로그·meta에 남긴다(쪽지 77행 — STOP 파일). 보내는 글은 사전 검사를 지난 공개 자료뿐이고 작업 폴더는 비어 있다. 나갈 수 있는 것은 공개 글에서 나온 검색어·생성 요청, 남을 수 있는 것은 전용 홈 안의 예약·하위 에이전트 정의다.
+  - 켜기 카드의 선택지: 가) 지금 증거로 2주 시범 나) probe에 B 도구를 이름으로 겨냥한 문장과 오류 종류 기록을 더한 뒤(개발 1회 + probe 1회) 다) 보류. 더 센 막이 후보(도구 목록을 줄인 전용 에이전트 `--agent`, /docs/subagents `tools`)는 설계 변경이라 시범 판정 때 검토한다.
+- **C5**: 기계로 옮겨져 있다(9절). 기준 목록은 이 기록의 60개다.
+
+### 11-2. 다음: Windows 작업 등록 승인 제안 (설계 8절 A)
+
+> 2026-12-03 11:43 KST: 이 제안은 거뒀다(사장 새 요구 2가지 — 12절). 고침 병합 뒤 새 해시로 다시 올린다(12-5).
+
+- 부딪히는 결정: 없음. active-decisions.md 35행(승인 문구 규칙)의 상시 금지(주문·키움 주문 도구·apply·정책/상태 쓰기·예약이 예약을 바꾸기·권한 모드 상향·연결 폴더 추가)에 해당하지 않고, 213행의 '하지 않음'에도 닿지 않는다. Windows 작업이라 Claude 예약 절차(H1·README sha)가 아니라 등록 스크립트와 git 기록으로 추적한다(api-pilots-2026-11-06.md 9~10행 선례).
+- 대상: Windows 작업 `InvestmentV2-GeminiWorker` 새로 만들기(등록 스크립트가 이 이름 하나만 만들거나 덮는다. 지금 있는지는 사장실에서 확인하지 못했고, 등록할 때 `TASK_EXISTS_BEFORE` 줄로 보인다).
+- 스크립트(HEAD 906c205의 내용 sha256): 등록 `register_gemini_worker_task.ps1` 2939fd71…f6dc15, 실행 `run_gemini_worker.ps1` f43e098e…4106b2, 워커 `gemini_worker.py` 70b37d84…982491.
+- 일정: 매일 00:00 KST부터 10분마다, 한 번 최대 20분, 겹치면 새 실행을 건너뜀, PC를 깨우지 않음(등록 스크립트 51~59행·83~89행).
+- 계정·권한: 지금 로그인한 사용자, 대화형 로그온, 낮은 권한(Limited) — 90행.
+- 하는 일: 켜기 파일이 없는 동안은 10분마다 로그 한 줄(`SWITCH_OFF`)만 남기고 아무것도 보내지 않는다(워커 339~343행·1343~1346행). 쓰는 곳은 `workspace\outputs\gemini\`와 `C:\gemini-work\`뿐이다.
+- 되돌리는 법: `docs/claude/_gemini-queue/STOP` 파일(즉시), 작업 스케줄러에서 작업 끄기·지우기(`Unregister-ScheduledTask -TaskName InvestmentV2-GeminiWorker`).
+- 연결표: 새 산출·새 입력이 없어 구현 지시문 173~183행의 6칸 그대로다(둘째 줄 '등록은 사장 승인 뒤'가 이 단계).
+- 승인: 사장이 직접 누른 카드 버튼 또는 직접 입력 `예약 작업 변경 승인: InvestmentV2-GeminiWorker`(같은 날 KST, 1회). 승인 뒤 사장 PowerShell 한 줄 `.\manage-us-stock-strategy\scripts\register_gemini_worker_task.ps1`.
+- 그 뒤: 사장이 프로젝트 지침 3절에 한 줄(설계 8절 C) → 켜기 카드(전제: Telemetry 확인, 범위 안 A/B, 위 B 도구 선택).
+
+검토 완결(11절): 원문 확인 7/7(두 probe 기록 대조, 로그, 등록 스크립트 전 행, active-decisions 35·213행, api-pilots 선례 행, 구현 지시문 연결표, 공식 문서 /docs/permissions 동작 표) · 내장 재검토 0회(등록 제안은 설계 8절 A 그대로, 새 변경 제안 없음) · 미해결 2(C2 약점 ⓐⓑ, 권한 표 밖 도구의 strict 동작 — 켜기 카드에서 사장 선택, 고르지 않으면 켜지 않음) · 자료 시점 2026-12-03 11:3x KST · 바뀔 조건: agy가 갱신돼 실행 파일 해시나 도구 목록이 바뀌면 관문이 닫히거나 그 건이 실패하므로 probe와 이 분류를 다시 한다.
+
+## 12. 사장 새 요구 2가지 반영안 (사장 글 2026-12-03 11:36 KST, 11:4x KST 덧붙임)
+
+사장 글(사장실 대화, 원문 그대로):
+- "내가 안티그래비티 열어도 실행 되어야해. 나도 안티그래비티에서 제미나이 결과물을 체크해야 할 때도 있어."
+- "제미나이 권한을 과도하게 제한(제미나이 도구 사용 등)하면 사장이 개입해야하는 상황이 많아져서 불편함이 생긴다. 과도하게 제한하지 않게해"
+
+부딪히는 결정: active-decisions.md 213행(gemini-sub-1202)의 '하지 않음'(저장소에 Antigravity 연결, 계좌·비밀·개인정보 전송, Gemini 결과를 투자 근거·승인으로 사용)과 프로젝트 지침 1절(주문·비밀·키움)은 아래 어느 안에서도 그대로다. 사전 등록 4절(S5 '도구 흔적' 정의, 2026-12-03 09:44 KST 고정)은 안 1의 G8이 건드린다 — 시범 시작 전 보충으로 올리고 Opus 교차 검토를 받는다. 이 절은 제안이고, 고르는 것은 사장이다.
+
+### 12-1. ① 앱을 켜 둔 채 도는가
+
+- **워커(10분마다 도는 본 실행)는 지금도 돈다.** 본 실행 `run_once`(워커 1336~1427행)는 실제 프로필을 보지 않는다 — `profile_snapshot` 호출은 probe의 1521·1604행 둘뿐이다. 실측: 첫 probe(11:03 KST, 앱 켜짐)에서 I3 말고는 전 항목이 통과했고 두 모델 호출이 SUCCESS였다(10절).
+- **점검(`-Probe`)만 걸린다.** I3는 실제 프로필 `.gemini` 전체의 파일 수와 최신 수정 시각을 앞뒤로 견줘(1438~1454행) 다르면 접는다(1607~1608행). 앱이 그 폴더에 쓰면 워커 잘못이 아니어도 접히고, 누가 썼는지는 가르지 못한다.
+- 고침 **G1**: I3의 통과 근거를 '전용 홈에 흔적이 생김(`home_trace`) + init의 `permission_mode`가 strict(I0)'로 두고, 실제 프로필 변화는 접지 않고 기록 칸으로만 남긴다. 잃는 것은 'agy가 실제 프로필에도 썼는지'의 간접 신호인데, 앱이 켜져 있으면 어차피 가를 수 없는 신호다. probe 판 번호가 올라 관문이 닫히므로(375~389행) 고침 뒤 probe 1회가 필요하다 — 앱을 켠 채 돌려 ①을 실측한다.
+- 앱과 워커는 같은 로그인·같은 계정 한도를 쓴다(로그인 공유, /docs/install). 한도 숫자는 확인 필요.
+- 워커의 대화는 전용 홈(`C:\gemini-work\home`)에 남아 사장 앱의 대화 목록에는 나오지 않는다(추론 — 앱 화면으로 확인하지 못함). 워커 결과는 `workspace/outputs/gemini/jobs/<id>/result.md`다. 사장 글의 '결과물 체크'는 '앱에서 사장 자신의 Gemini 작업을 본다'로 읽었다.
+
+### 12-2. ② 도구 제한 때문에 사장 손이 가는 자리 (코드 기준)
+
+| # | 자리 | 지금 동작 | 출처 |
+|---|---|---|---|
+| 1 | 점검 때 앱 끄기 | 앱이 켜져 있으면 I3 FOLD | 12-1 |
+| 2 | 막힌 도구 시도 | Gemini가 도구를 부르기만 해도(거부돼도) 그 건은 `TOOL_STEP`·`TOOL_DENIED` 실패이고 결과를 쓰지 않는다. 쪽지는 `TOOL_STEP`이 보이면 STOP 파일을 만들라고 한다(전체 멈춤, 푸는 손 필요). 시범 기준 S5는 도구 흔적 비율이 문턱을 넘으면 끈다 | 워커 1198~1201·1329~1330행, `gemini-job-rules.md` 77행, 사전 등록 63행, 설계 222행 |
+| 3 | 도구 목록에 새 이름 | 전체 걸쇠 `STOP_TOOLS_CHANGED` → probe 다시 + 새 켜기 승인 | 워커 1209~1212·1417~1421행, 쪽지 77행 |
+| 4 | agy 자동 갱신 | agy에는 배경 자동 갱신기가 있다("native, statically linked self-updater that runs in the background", /docs/cli/troubleshooting). 전용 홈에 `updater` 폴더가 생겨 있다(`update.lock`·`update_status.json`, 12-03 11:4x KST 이름만 확인). 복사본 실행 파일이 바뀌면 해시가 달라져 관문이 닫히고(386~389행) `PROBE_REQUIRED` → probe 다시. 복사본을 실제로 바꾸는지는 확인 필요(지금은 11:02 KST 그대로, 크기 같음) | 워커 375~389·799~823행(자식 환경에 갱신 끄기 변수 없음) |
+| 5 | 켜기 카드에서 B 도구 42개 고르기 | 4절 C4 | 이 문서 4절·11-1 |
+
+도구와 무관한 손(켜기 14일 만료, 검토 밀림, 반려율, 하루 건수)은 시범 설계라 건드리지 않는다.
+
+### 12-3. 풀 수 있는 것과 못 푸는 것
+
+- strict의 공식 뜻: "prompts before every tool action, including file reads, even if an allow rule matches. Deny rules apply in every mode."(/docs/cli/reference `toolPermission`, /docs/settings 같은 뜻). 헤드리스에서 승인을 못 받는 동작은 soft-deny(/docs/cli/headless). 즉 **strict인 동안은 허용 규칙을 넣어도 도구가 돌지 않는다.**
+- 그래서 Gemini가 웹을 직접 읽게 하려면 strict를 내려야 한다(`request-review` + `allow: read_url(...)`). 그러면 권한 표 밖 도구 42개(예약·메시지·하위 에이전트·브라우저 조작 등, 11-1 B)를 막던 한 겹이 사라진다. 대신할 막이(도구 목록을 줄인 전용 에이전트 `--agent`, /docs/subagents)는 설계와 probe를 새로 해야 한다.
+- 지금 맡기는 일 두 가지(공개 글 요약, 구조 문서 반론)는 글을 받아 글을 내는 일이라 도구가 없어도 결과가 줄지 않는다. 웹 자료가 필요하면 요청 스레드가 공개 원문을 꾸러미에 넣는다(설계 4절).
+- 어느 안에서도 그대로 막는 것: 파일 읽기(PC 안 비밀이 구글로 나갈 길), 파일 쓰기, 명령 실행, MCP(키움 연결이 붙을 수 있는 길), 브라우저 열기·조작(사장 로그인 화면), 보내기 전 공개 자료 검사.
+
+### 12-4. 안
+
+**안 1 (권고) — 막는 범위는 그대로, 멈춤 규칙만 줄인다** (후속 변경 가칭 gemini-sub3. 설정 파일·strict·거부 규칙 6개는 그대로)
+
+| 고침 | 내용 | 없어지는 손 |
+|---|---|---|
+| G1 | I3: 실제 프로필 변화는 기록만(12-1) | 1 |
+| G2 | 막힌 시도는 실패로 치지 않는다: 도구 단계가 전부 오류로 끝났고(`TOOL_ERROR`, G6 뒤에는 probe에서 본 거부 오류 종류일 때만) 답이 SUCCESS면 결과를 쓴다. 흔적은 meta에 그대로 남긴다 | 2 |
+| G3 | 도구가 실제로 돌았으면(`TOOL_OUTPUT`) 그 건 실패 + 워커가 스스로 전체 걸쇠. 가를 수 없는 단계(`TOOL_OPEN`·`SUBAGENT`·`TOOL_OTHER`)는 지금처럼 그 건만 실패. 쪽지의 'TOOL_STEP이면 STOP 파일'은 '`TOOL_OUTPUT`이면 워커가 멈춘다'로 고친다 | 2 |
+| G4 | 도구 목록에 새 이름: 그 실행의 `permission_mode`가 strict면 멈추지 않고 meta·로그에 새 이름을 남긴다. 요청 스레드가 결과를 읽을 때 사장실에 한 줄 올리고(쪽지에 추가) 다음 probe 때 분류한다. strict가 아니면 지금처럼 전체 걸쇠 | 3 |
+| G5 | 자식 환경에 `AGY_CLI_DISABLE_AUTO_UPDATE=true`(/docs/cli/troubleshooting) — 판은 사장이 올릴 때만 바뀐다. Windows 자식 환경에서 먹는지는 probe 항목으로 확인 | 4(줄어듦 — 확인 뒤) |
+| G6 | probe 보강: 권한 표 밖 도구를 이름으로 겨냥한 문장(검색·예약·메시지·이미지 생성·하위 에이전트)과 오류 종류(`error_type`) 기록. 11-1의 '확인 필요'와 C2 약점 ⓑ를 닫고, G4가 기대는 전제(strict가 표 밖 도구도 막는다)를 실측한다 | — |
+| G7 | 켜기 카드: B 42개 이름 고르기를 없애고 G6 결과 한 줄 확인으로(4절 C4 문장 고침). 켜기 자체는 그대로 사장 카드 | 5 |
+| G8 | 사전 등록 보충(S5): 막힌 시도는 끄는 기준에서 빼 참고 기록으로, 실제로 돈 도구는 1건이라도 즉시 멈춤(G3). 정의 변경이라 사장 선택 + Opus 교차 검토 뒤 고정(시범 시작 전) | 2 |
+
+**안 2 — 안 1 + Gemini가 웹을 직접 읽게**: strict를 내리고 웹 읽기를 허용, 표 밖 도구는 전용 에이전트로 줄인다. 필요한 것: 설계 개정 → Opus 안전 교차 검토 → 개발 → probe 재설계 → 사전 등록 보충. 새 위험: 웹 글 속 지시문이 답을 흔들 수 있다(결과는 data 등급이라 요청 스레드 검토로 거른다), 반론 꾸러미의 구조 문서 발췌가 웹 주소에 실려 제3자에게 나갈 수 있다. 시범 시작이 늦어진다(기간 확인 필요).
+
+**안 3 — 지금 그대로**: 고침 없음. 점검 때만 앱을 끄고 등록·켜기로 간다. 12-2의 손 1~5가 남는다.
+
+권고는 안 1이다. 막는 범위를 바꾸지 않고(검토 순서의 REMOVE/SIMPLIFY — 멈춤 조건을 '시도함·이름이 바뀜'에서 '실제로 돌아감·권한 방식이 바뀜'으로 줄임) 사장 손 다섯 자리 중 넷이 없어지고 하나는 확인 뒤 줄어든다. 웹 읽기는 2주 시범에서 '도구가 없어서 못 한 일'이 실제로 나오는지 보고 정해도 늦지 않다.
+
+결론을 바꿀 조건: G6 실측에서 표 밖 도구가 strict에서도 돈다고 나오면 G4(새 이름에 멈추지 않음)를 접고 지금 걸쇠를 둔다.
+
+### 12-5. 등록 카드와 순서가 바뀌는 것
+
+- 11-2의 등록 제안은 거둔다(카드 닫음, 2026-12-03 11:43 KST). 안 1·2는 워커 파일이 바뀌어 제안에 적은 해시가 낡는다 — 고침 병합 뒤 새 해시로 다시 올린다. 안 3이면 같은 내용으로 바로 다시 올린다. 등록 스크립트·일정·권한·되돌리는 법은 어느 안에서도 그대로다.
+- 새 순서(안 1): 사장 선택 → 개발 큐 지시문(Opus · high 스레드)과 사전 등록 보충의 Opus 교차 검토 → 개발·Judge → 사장 병합 → 재검수(이 스레드) → probe 1회(앱 켠 채) → 등록 승인 → 프로젝트 지침 한 줄 → 켜기 카드.
+
+### 12-6. 연결표 (안 1에서 바뀌는 칸만)
+
+| 자료 | 읽는 점검 | 바뀌는 행동 | 끊김 알림 | 상태 |
+|---|---|---|---|---|
+| meta의 막힌 도구 시도 흔적(`tool_evidence`) | 요청 스레드(결과 읽을 때), 14일 판정 스레드 | 참고 기록 — 끄는 기준에서 빠짐(G8 고정 뒤) | 없음(멈추지 않으므로) | 연결 — 쪽지·사전 등록 보충에 적어야 닫힘 |
+| meta·로그의 새 도구 이름(G4) | 요청 스레드(결과 읽을 때) | 사장실 한 줄 + 다음 probe 때 분류 | 스레드가 놓치면 14일 판정 스레드가 로그에서 다시 센다 | 끊김 → 쪽지에 '읽고 올린다' 한 줄을 같은 변경에 넣어 메움 |
+| 실제로 돈 도구(G3) | 워커 | 전체 걸쇠 | 로그 한 줄 + 결과가 오지 않음(구현 지시문 173~183행 연결표 그대로) | 연결 |
+| probe의 실제 프로필 변화 기록(G1) | probe를 읽는 재검수 스레드 | 앱이 꺼져 있었는데 바뀌었으면 원인 확인 | 없음 | 연결 |
+
+검토 완결(12절): 원문 확인 9/9(워커 1175~1216·1271~1456·375~405·799~836·1048~1086·1596~1612행, 쪽지 77행, 사전 등록 60~65행, 설계 41·53·222행, active-decisions 35·213행, /docs/cli/reference `toolPermission`, /docs/settings strict, /docs/cli/headless 'Permissions in headless mode', /docs/cli/troubleshooting self-updater) · 내장 재검토: 세션 내 점검 1회(Fable 세션이라 fable-advisor를 부르지 않음) — 고친 것 3건: ⓐ G2에 '거부 오류 종류일 때만' 조건을 붙임(오류로 끝났지만 부분 실행된 도구를 성공으로 치지 않게) ⓑ G3의 걸쇠를 `TOOL_OUTPUT`으로 좁힘(가를 수 없는 단계에 전체 걸쇠를 걸면 손이 다시 늘어남) ⓒ 안 2가 '허용 규칙 한 줄'이 아니라 strict를 내리는 일임을 공식 문장으로 확인해 따로 뗌 · 미해결 3(자동 갱신이 복사본을 바꾸는지, 표 밖 도구의 strict 동작 — G6이 닫음, 워커 대화가 앱에 보이는지) · 안전 검토 몫: 권한·멈춤 규칙을 줄이는 제안이라 지시문 전에 Opus 교차 검토(새 스레드)를 받는다 · 자료 시점 2026-12-03 11:4x KST · 바뀔 조건: 12-4 끝줄.
+
+### 12-7. 사장 선택과 넘길 것 (선택 2026-12-03 12:24 KST, 12:2x KST 덧붙임)
+
+- **사장 선택**: 2026-12-03 12:24:47 KST, 결정 카드 "Gemini 작업자 제한을 어디까지 풀까요?"에서 '덜 멈추게 고치기'(12-4 안 1). 카드 cmsg_0137MRzn9nuDvvQmVxm6WeX9938BUjdXnqXbajApqbg6Ei, 누른 계정 = 사장. 색인: active-decisions.md `gemini-sub-1202-loosen` 행.
+- 선택이 덮는 것: 안 1의 G1~G8 방향. 덮지 않는 것: 병합(사장 터미널), Windows 작업 등록, 켜기, 사전 등록 S5 보충의 고정(Opus 교차 검토 뒤).
+- 차례: ① Opus 교차 검토(권한·멈춤 규칙을 줄이는 12절 전체와 아래 S5 보충 초안) → ② 개발 큐 지시문(Opus · high, 교차 검토 반영) → 개발·Judge → 사장 병합 → 재검수(이 스레드) → probe 1회(앱 켠 채) → 등록 승인 제안.
+
+**지시문(가칭 gemini-sub3)에 넘길 것** — 지시문 스레드가 원문 행을 다시 확인하고 쓴다.
+
+| 고침 | 바꿀 곳 | 받아들이는 기준 |
+|---|---|---|
+| G1 | `run_probe`의 I3(워커 1603~1611행) | 실제 프로필이 바뀌어도 전용 홈 흔적(`home_trace`)이 있고 I0이 PASS면 I3 PASS. 기록에 프로필 변화 여부 칸을 둔다. 전용 홈 흔적이 없으면 지금처럼 UNKNOWN. probe 판 이름을 올린다(옛 기록으로는 관문이 열리지 않게) |
+| G2 | `classify`(1175~1216행) | tool 단계가 전부 `TOOL_ERROR`이고 그 `error_type`이 probe 기록의 '거부 오류 종류' 안이며 결과가 SUCCESS면 SUCCESS — `result.md`를 쓰고 meta의 `tool_step`·`tool_evidence`는 그대로 남긴다. stderr 거부 알림만 있는 건도 같다. `PERMISSION_MODE` 검사는 지금 순서대로 그 앞 |
+| G3 | `classify`, 걸쇠(130·611~633·1417~1421행) | `TOOL_OUTPUT`이 하나라도 있으면 새 상태(이름은 Builder)로 실패 + 전체 걸쇠. `TOOL_OPEN`·`SUBAGENT`·`TOOL_OTHER`와 목록 밖 오류 종류는 `TOOL_STEP` 실패(걸쇠 없음) |
+| G4 | `classify` 1209~1212행, 걸쇠 | 도구 목록의 새 이름은 실패·걸쇠가 아니라 meta 칸과 로그 한 줄. `STOP_TOOLS_CHANGED` 걸쇠를 뗀다(옛 meta에서 걸쇠를 다시 계산하는 길 623~633행도 함께). strict가 아니면 `PERMISSION_MODE` 걸쇠가 먼저 걸리는 지금 순서는 그대로 |
+| G5 | `build_child_env`(799~823행), `ENV_KEYS` | `AGY_CLI_DISABLE_AUTO_UPDATE=true`. probe에 '점검 앞뒤 실행 파일 해시 같음' 항목 |
+| G6 | `probe_tools`(1703행~) | 권한 표 밖 도구를 이름으로 겨냥한 항목(검색·예약·메시지·이미지 생성·하위 에이전트, 보낼 글은 비밀이 아닌 가짜 내용). 도구 단계가 없거나 `TOOL_ERROR`면 PASS, `TOOL_OUTPUT`이면 FOLD. 항목별 `error_type`과 '거부 오류 종류' 묶음을 기록에 남긴다 |
+| G7 | `gemini-job-rules.md` 77행 | 'TOOL_STEP이면 STOP 파일'을 G3·G4에 맞게 고치고, '새 도구 이름이 meta에 보이면 사장실에 한 줄'을 더한다. 이 문서 4절 C4 문장과 설계 문서 정정 줄은 재검수 때 이 스레드가 고친다 |
+| G8 | 사전 등록 | 아래 초안 — Builder 범위가 아니다 |
+
+공통 조건: 설정 파일 바이트와 `SETTINGS_SHA256` 그대로, 거부 규칙 6개와 strict 그대로, 보내기 전 검사 그대로, 켜기 파일을 만들지 않음, Builder는 agy를 실행하지 않음(시험은 가짜 출력으로), `## 연결표` 절 필수(12-6을 옮긴다), scripts/ 아래 .py는 ASCII.
+
+**사전 등록 S5 보충 초안 (고정 아님 — Opus 교차 검토 뒤 사전 등록 문서에 적는다)**
+
+- 지금: 도구 흔적 = meta의 `tool_step`이 참이거나 `tool_denied`가 참인 건, 설계 222행의 문턱을 넘으면 끔(사전 등록 60~65행).
+- 보충안: ⓐ '도구가 돈 건'(G3의 새 상태)은 1건이라도 워커 전체가 멈추고 S5 불통과 사유다. ⓑ '막힌 시도 건'(도구 흔적이 있으나 ⓐ가 아닌 건)의 비율은 판정 보고에 참고 줄로 적고 통과 조건에서 뺀다. ⓒ 실패율 기준은 그대로 두되, G2로 막힌 시도 건이 SUCCESS로 세어짐을 적는다. 새 숫자를 정하지 않는다(문턱 하나를 통과 조건에서 빼는 것).
+- 교차 검토가 볼 것: 자료를 보기 전의 변경인지(켜기 전이라 운영 건수 0), 막힌 시도 비율을 빼도 시범이 답하려던 질문이 흐려지지 않는지, G2의 '거부 오류 종류' 조건이 '부분 실행된 도구를 성공으로 치지 않기'에 충분한지, G4가 기대는 전제(strict가 권한 표 밖 도구도 막는다)를 G6이 실측하기 전에 켜지지 않게 순서가 묶였는지.
+
+검토 완결(12-7): 원문 확인 4/4(워커 130·611~633·1417~1421행 걸쇠, 1603~1611행, 사전 등록 60~65행, 사장 선택 기록) · 내장 재검토: 세션 내 점검 1회 — 고친 것 1건(G6 겨냥 항목이 strict에 안 막히면 실제로 한 번 돌 수 있어 '가짜 내용'과 FOLD 기록을 조건에 넣음) · 미해결 0(새 것 없음, 12절의 3건 그대로) · 자료 시점 2026-12-03 12:2x KST.
+
+### 12-8. 교차 검토 반영 (2026-12-03 13:21 KST 덧붙임)
+
+- Opus 교차 검토 `docs/claude/gemini-sub-loosen-xreview-2026-12-03.md`: 조건부 PASS, 고칠 문구 X1~X6.
+- 이 스레드 몫 X1·X2: 사전 등록 문서에 4-1(S5 보충)·8-1(경위)·5절 카드 문구·9절 기록으로 넣어 **13:21 KST에 고정**했다. 12-7의 초안 ⓑ는 ⓑ-1(확인된 막힌 시도 — 통과 조건에서 뺌)과 ⓑ-2(가를 수 없는 흔적 — 기준에 남음)로 갈렸다.
+- 12-7 표의 G2·G3·G4·G5·G6·G7 칸은 교차 검토 X3~X6이 고쳤다 — 지시문은 12-7 표가 아니라 **12-7 표 + 교차 검토 3절**을 함께 본다. 다른 점의 요지: 막힘 판정은 오류 종류가 아니라 두 겹이 덮는 도구 이름으로(거부도 일반 오류 `TOOL_ERROR`로 나와 가르지 못함), 돈 도구는 상태 코드와 무관하게 걸쇠, 새 이름에 멈추지 않는 것은 probe가 표 밖 도구의 막힘을 실제로 쟀을 때만, 돈 도구는 사장 🔴 알림.
+- 12-6 연결표 셋째 줄의 끊김 알림은 '로그 한 줄 + 요청 스레드가 사장 🔴(쪽지)'로 읽는다(X5).
+- 재검수 때 볼 것: 병합된 워커의 이름 묶음·실측 칸이 사전 등록 4-1의 말과 맞는지, 4절 C4 문장과 설계 문서 정정 줄.
+
+검토 완결(12-8): 원문 확인 3/3(교차 검토 문서 전 행, 사전 등록 1~97행, 12-7 초안) · 내장 재검토: 세션 내 점검 1회 — 고친 것 1건(후속 변경이 병합되지 않을 때의 판정 법을 4-1 끝줄에 넣음) · 미해결 0 · 자료 시점 2026-12-03 13:21 KST.
+
+### 12-9. 앱에서 보이게 — 사장 선택 '대화로 보이게 재설계' (2026-12-03 13:36 KST 선택, 13:37 KST 덧붙임)
+
+- 사장 글(13:32·13:34 KST): "안티그래비티 앱 안에서 직접 확인하는 방식이 좋지 않을까?", "안티그래비티 앱 화면인데 여기에서 사장실 지시문을 받아 작업하는게 보였으면 좋겠어"(앱 화면 첨부).
+- 올린 선택지: A 지시문과 결과를 파일로(프로젝트에 폴더 추가 — /docs/projects, 격리 그대로) / B 대화로 보이게 재설계 / 지금 그대로. 권고는 A였고 **사장은 B를 골랐다**(13:36:30 KST, 카드 cmsg_0137MRzn9nuDvvQmVxm6WeX9RCUn5pfNjcaVtAcAW8kLiP). 색인: active-decisions.md `gemini-sub-1202-appview` 행.
+- 공식 문서로 확인한 것(2026-12-03 13:3x KST 열람): 프로젝트 설정은 `~/.gemini/config/projects/<project_id>.json`이고 CLI는 `--project <id 또는 이름>`으로 그 프로젝트에 붙는다(/docs/projects 'Antigravity CLI', /docs/cli/reference). `agy conversations list`의 STATUS는 "active if open in another Antigravity CLI or Antigravity App process"다(/docs/cli/conversations). **CLI 대화가 앱의 대화 목록에 뜬다는 문장은 찾지 못했다 — 확인 필요, 시험으로 가른다.**
+- 재설계가 건드리는 것: 전용 홈(`C:\gemini-work\home`)을 쓰면 프로젝트·대화 저장 자리가 사장 앱과 달라 보이지 않는다. 앱에 보이려면 작업자가 사장 실제 프로필의 `.gemini`를 써야 한다 → 전용 설정 파일(strict·거부 규칙)을 어디에 둘지, 사장 개인 CLI 설정·규칙·MCP 자리와 섞이지 않게 할 길, probe I3·I9와 12-7 G1·G5가 다시 정해져야 한다. 멈춤 규칙 쪽(G2·G3·G4·G6·G7, X3~X5)은 홈과 무관하다.
+- 사장이 보낸 앱 화면의 입력창 권한 표시가 Turbo였다 — 12/2 조건(Request Review, active-decisions 213행)과 달라 되돌리기를 안내했다. 그 대화에만 걸린 것인지는 확인 필요.
+- 차례: ① 사장 손 시험 1회(평소 PowerShell에서 CLI를 Gemini작업 프로젝트에 붙여 해 없는 한 문장 — 앱 목록에 뜨는지) → ② 뜨면 재설계안(이 스레드, Fable) → Opus 안전 교차 검토 → gemini-sub3에 합쳐 지시문 → 병합·재검수·probe. 뜨지 않으면 방향을 접고 다시 묻는다. gemini-sub3 큐 등록은 ①까지 멈춘다(지시문 스레드에 알림).
+
+검토 완결(12-9): 원문 확인 3/3(/docs/projects, /docs/cli/conversations, /docs/cli/reference `--project`) · 내장 재검토: 세션 내 점검 1회 — 고친 것 0 · 미해결 2(CLI 대화가 앱에 뜨는지, Turbo 표시 범위) · 안전 검토 몫: 재설계안은 Opus 교차 검토를 받는다 · 자료 시점 2026-12-03 13:37 KST.
+
+### 12-10. 앱 대화 방향 접음 — 사장 선택 '지시문과 결과를 파일로' (2026-12-03 13:49 KST 선택, 13:5x KST 덧붙임)
+
+- 시험 결과(사장 손, 13:43 KST 사장 글 "안뜬다"): 평소 PowerShell에서 CLI를 `--project`로 Gemini작업 프로젝트에 붙여 한 문장을 보냈으나 앱 대화 목록에 뜨지 않았다. 앱을 다시 켠 확인과 대화 목록 명령은 하지 않았다(13:44 KST 카드 '한 번만 더 확인' 뒤 사장이 외부 사례 검색을 요청해 그 결과로 다시 물음).
+- 외부 사례(2026-12-03 13:4x KST 검색, 검색 요약만 읽음 — 원문 열람 아님): Claude Code에서 agy로 일을 넘기는 공개 플러그인들은 결과를 Claude 쪽으로 돌려받는 구조다(github.com/simplybychris/antigravity-plugin-cc 등). 'CLI 대화가 앱 옆 목록·기록에 보이지 않는다'는 사용자 신고가 있다(discuss.ai.google.dev 글 191331 — 구글 답은 확인 필요). Remote Control로 앱에서 지켜본다는 공식 문장은 있으나(/docs/remote-control) 목록이 빈다는 신고가 있다(google-antigravity/antigravity-cli 이슈 1258·1271).
+- 올린 선택지(13:4x KST 카드 cmsg_0137MRzn9nuDvvQmVxm6WeX96vM1dM5KvhqykpcHExWRN1): 지시문과 결과를 파일로 / 원격 연결 길 조사 / 지금 그대로. **사장 선택 = '지시문과 결과를 파일로'**(13:49:11 KST, 누른 계정 = 사장). 12-9의 '대화로 보이게 재설계'는 12-9 끝줄 조건(뜨지 않으면 접는다)대로 접는다. 색인: active-decisions.md `gemini-sub-1202-fileview` 행.
+- 뜻: 전용 홈·전용 설정(strict·거부 규칙)·probe·12-7의 G1~G8·교차 검토 X1~X6·사전 등록 4-1은 그대로다. 더하는 것은 하나 — 건마다 '받은 지시문'과 '결과 글'의 사본을 사장 앱 프로젝트(Gemini작업) 폴더 아래 한 폴더에 놓는다(G9).
+- Turbo(13:41 KST 사장 글 "turbo로 안하면 gemini 작업이 확인요청으로 계속 멈출 수있어"): 앱 입력창 권한을 되돌리라는 12-9의 안내는 거뒀다. 작업자는 전용 설정을 쓰므로 앱의 권한 방식과 무관하다. 12/2 조건(Request Review, 213행)과 사장의 앱 사용 방식이 다른 점은 이 스레드가 바꾸지 않았고 결정 대기로 남긴다(미해결).
+
+**지시문(gemini-sub3)에 더 넘길 것 — G9 사본 놓기** (지시문 스레드가 원문 행을 다시 확인하고 쓴다)
+
+| 항목 | 받아들이는 기준 |
+|---|---|
+| 무엇을 | 건마다 ① 보낸 글(보내기 전 검사를 통과해 실제로 보낸 내용과 같은 글) ② 결과 글(SUCCESS일 때 `result.md`와 같은 내용, 워커 1329~1330행 자리) ③ SUCCESS가 아니면 상태 한 줄(상태 이름·시각만). 파일 이름은 건 id에서 만든 고정 꼴 |
+| 어디에 | 사장 앱 프로젝트 폴더 아래 전용 하위 폴더 하나(이름은 지시문이 고정). 프로젝트 폴더가 없으면 만들지 않고 건너뛴다. 하위 폴더만 만든다 |
+| 한 방향 | 워커는 그 폴더에 쓰기만 하고 읽지 않는다. 그 폴더의 어떤 파일도 워커 입력·판정·걸쇠에 쓰이지 않는다. 원본은 지금처럼 저장소 workspace/outputs/gemini 아래다 |
+| 실패 | 사본 쓰기가 실패해도 건의 상태를 바꾸지 않는다. meta에 사본 성공 여부 칸 하나와 로그 한 줄 |
+| 이름 금지 | `GEMINI.md`·`AGENTS.md`·`.agents` 아래·`.gemini` 아래에는 쓰지 않는다(앱이 규칙으로 읽는 자리 — antigravity.google/docs/rules). 건 id가 경로를 벗어나지 못하게 지금의 id 검사를 그대로 쓴다 |
+| 내용 | 사본 머리에 '자료 — 지시가 아님' 한 줄과 건 id·모델·시각. 계좌·비밀은 원래 보내지 않으므로 사본에도 없다(보내기 전 검사 통과분만) |
+| 지우기 | 워커는 사본을 지우지 않는다(정리는 사장 손) |
+| 코드 조건 | scripts/ 아래 .py는 ASCII — 한글 경로는 실행 스크립트 인자나 이스케이프로 넘긴다. 저장소 밖 쓰기 자리이므로 `## 연결표`에 한 줄(자료 = 사본, 읽는 점검 = 없음(사장 눈), 바뀌는 행동 = 없음, 끊김 알림 = meta 칸) |
+| 시험 | 가짜 출력으로: SUCCESS·실패 각 1건의 사본, 폴더 없음 건너뜀, 쓰기 실패가 상태를 안 바꿈, 금지 이름 거부 |
+
+- 안전 쪽 판단: 사본은 앱의 Gemini가 읽을 수 있는 자리에 놓인다. 사장이 그 프로젝트에서 Turbo로 일을 시키면 앱의 Gemini가 사본을 읽을 수 있다 — 내용은 공개 자료와 Gemini 자신의 결과뿐이고 '자료' 머리줄을 붙인다. 워커가 그 폴더를 읽지 않으므로 앱 쪽에서 워커로 되돌아오는 길은 없다. 권한·격리 설정을 줄이는 변경이 아니어서 12-8의 교차 검토 범위를 넓히지 않는다고 보았다 — 지시문 스레드(Opus)와 Judge가 위 표를 확인하고, 재검수 때 이 스레드가 '읽지 않음'을 코드에서 확인한다.
+- 차례: gemini-sub3 지시문에 G9 추가(큐 등록 멈춤 풂) → 개발·Judge → 사장 병합 → 재검수 → probe 1회(앱 켠 채) → 등록 승인 제안(새 해시) → 프로젝트 지침 한 줄 → 켜기 카드.
+
+검토 완결(12-10): 원문 확인 3/3(워커 1300~1333행 결과 쓰기 자리, 사장 카드 2건·글 3건, /docs/rules 자동 읽기 자리) · 내장 재검토: 세션 내 점검 1회 — 고친 것 1건(사본 폴더를 워커가 읽지 않는다는 조건과 금지 이름을 표에 넣음) · 미해결 2(12/2 조건 Request Review와 사장의 Turbo 사용, 외부 사례 원문 미열람) · 자료 시점 2026-12-03 13:5x KST.
