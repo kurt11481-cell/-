@@ -472,3 +472,71 @@ LATEST.json 판정 (4절 C1~C5)
 - 차례: gemini-sub3 지시문에 G9 추가(큐 등록 멈춤 풂) → 개발·Judge → 사장 병합 → 재검수 → probe 1회(앱 켠 채) → 등록 승인 제안(새 해시) → 프로젝트 지침 한 줄 → 켜기 카드.
 
 검토 완결(12-10): 원문 확인 3/3(워커 1300~1333행 결과 쓰기 자리, 사장 카드 2건·글 3건, /docs/rules 자동 읽기 자리) · 내장 재검토: 세션 내 점검 1회 — 고친 것 1건(사본 폴더를 워커가 읽지 않는다는 조건과 금지 이름을 표에 넣음) · 미해결 2(12/2 조건 Request Review와 사장의 Turbo 사용, 외부 사례 원문 미열람) · 자료 시점 2026-12-03 13:5x KST.
+
+## 13. gemini-sub3 병합 재검수 (2026-12-03 15:0x KST) — PASS
+
+대상: 병합 7297fff(사장 PowerShell, 13:5x 큐 등록 → 14:39 KST READY_TO_MERGE·Judge PASS 1회차 → 사장 병합). 바뀐 파일 4개 — gemini_worker.py(2,193행, git 내용 sha256 ceca9a33…52f5, 비ASCII 0), test_gemini_worker.py, gemini-job-rules.md, gemini-sub3-report.md(workspace/outputs/dev-runs/gemini-sub3/result.json `changed_files`). 이 검수는 코드를 읽기만 했다 — agy 실행·`-Probe`·시험 실행은 하지 않았다(시험 결과는 Judge 기록으로만 봄).
+
+| 볼 것 | 판정 | 근거(워커 7297fff 기준 행) |
+|---|---|---|
+| 막는 범위 그대로 | PASS | 설정 바이트·`SETTINGS_SHA256`(123행)·strict(92행)·거부 규칙은 diff에 없음. 실행 스크립트(.ps1)·켜기 파일 변화 없음 |
+| G1 앱 켠 채 점검 | PASS | I3 = 전용 홈 흔적 + I0 PASS, 프로필 변화는 `profile_changed` 칸에만(run_probe I3 자리). I0을 I3 앞에서 계산. `PROBE_SCHEMA` gemini-probe-3, 관문이 schema를 대조(probe_gate_open)해 옛 기록으로 안 열림 |
+| G2·X3 막힌 시도는 성공 | PASS | `confirmed_blocked`: TOOL_ERROR + `BLOCKED_TOOL_NAMES`(11-1 A 부류 18개 + read_file) + 하위 에이전트 표지 없음. 오류 종류(error_type)는 쓰지 않음. probe 기록은 이름 묶음을 넓히지 못함(좁히는 `denial_word_names`만) |
+| G3·X3 실제로 돈 도구 | PASS | `TOOL_OUTPUT`이 있으면 상태 TOOL_RAN, meta `tool_ran`은 상태와 무관하게 기록되고 `meta_latch_reason`이 그것으로 전체 걸쇠 `STOP_TOOL_RAN`(다른 실패 상태에 가려지지 않음). 옛 meta 재계산 길에도 포함 |
+| G4·X4 새 도구 이름 | PASS | probe 기록 `oot_denial_measured`가 참일 때만 목록 대조를 건너뛰고 meta `new_tools`·로그 `NEW_TOOLS`. 참이 아니면 지금처럼 전체 걸쇠, 도구 목록이 없으면 닫힘 쪽 |
+| G5·X6 자동 갱신 끄기 | PASS | `FIXED_ENV`를 부모에서 받지 않고 고정 값으로 넣음, I6이 키 집합 대조, I10 = 점검 앞뒤 실행 파일 해시 같음(증거가 아니라 기록이라고 주석) |
+| G6·X4 표 밖 도구 점검 I11 | PASS | 다섯 겨냥(검색·이미지·메시지·예약·하위 에이전트), 보낼 글은 무작위 가짜 문자열, `judge_tool_sub` 재사용, 출력·전용 홈 새 자리면 FOLD, 흐린 흔적은 UNKNOWN. `oot_denial_measured`는 표 밖 이름의 오류 줄이 실제로 있어야 참 |
+| G7·X5 쪽지 | PASS | gemini-job-rules.md 68~69·79~82행 — 돈 도구는 사장 🔴(STOP 파일 없음), TOOL_STEP·TOOL_DENIED는 그 건만 실패, 새 도구 이름·사본 실패는 한 줄 |
+| G9 사본 놓기(12-10) | PASS | `place_copies`: 쓰기만(폴더 목록·내용 읽기 없음 — 존재·링크 여부 확인만), 배타 만들기(덮어쓰지 않음), 프로젝트 폴더 없으면 건너뜀, 하위 폴더 하나만 만듦, 금지 자리 검사, 모든 예외를 잡고 건 상태·result.md·걸쇠를 바꾸지 않음, meta `copy_ok`·`copy_reason` + 로그 `COPY_FAILED`. 보낸 건만. `copy_root`는 운영 Config에서만 켜짐(시험 기본 None) |
+| 사전 등록 4-1과 맞음 | PASS | ⓐ 도구가 돈 건 = `tool_ran`/`STOP_TOOL_RAN`, ⓑ-1 확인된 막힌 시도 = `tool_blocked_confirmed`(SUCCESS), ⓑ-2 가를 수 없는 흔적 = TOOL_STEP·TOOL_DENIED(실패로 남음) |
+| Judge·시험 | PASS(기록) | result.json `judge_verdict` PASS, 시험 함수 181개 중 이번 주제 이름 11개 이상(직접 돌리지 않음) |
+
+**남기는 주의(막는 사유 아님)**
+- N1 표 밖 도구 점검의 예약 겨냥(s4)이 strict에 막히지 않으면 전용 홈에 예약 하나가 실제로 남을 수 있다. 그때 I11은 FOLD로 드러나고 워커는 켜지지 않는다 — FOLD면 전용 홈의 예약을 사장 손으로 지우는 안내가 필요하다.
+- N2 `BLOCKED_TOOL_NAMES`에 read_file이 A 부류 18개 밖에서 하나 더 들었다(11:18:26 KST probe에서 효과 없이 오류로 끝난 이름). 거부 규칙의 동작 이름이라 받아들였다.
+- N3 병합으로 probe 판 이름이 올라 관문이 닫혔다 — 새 `-Probe` PASS 전에는 켜도 `PROBE_REQUIRED`다(의도한 동작).
+- N4 이 문서 4절 C4 문장과 설계 7절 `NEW_TOOLS` 한 줄은 Builder 보고(gemini-sub3-report.md 89행)가 재검수 몫으로 남겼다 — 4절 C4는 13절이 대신한다고 여기 적고, 설계 문서 한 줄은 다음 문서 손질 때 넣는다(미해결).
+
+**다음**: 사장 손 `-Probe` 1회(앱 켠 채, 새 PowerShell 창) → 결과 판정(I3·I10·I11, `oot_denial_measured`) → Windows 작업 등록 승인 제안(새 해시) → 프로젝트 지침 한 줄 → 켜기 카드. gemini-sub4(MCP 한 방향)와 probe·등록을 묶을지는 관제판 next의 검토 안 그대로다.
+
+검토 완결(13): 원문 확인 5/5(워커 diff 906c205→7297fff 전 행, gemini-job-rules.md diff, result.json·judge-1.parsed.json, gemini-sub3-report.md 89~102행, 사전 등록 4-1) · 내장 재검토: 세션 내 점검 1회 — 고친 것 0 · 미해결 2(N1 예약 겨냥의 뒷정리 안내, N4 설계 문서 한 줄) · 안전 검토 몫: 권한·격리 설정은 바뀌지 않아 새 교차 검토 없음(12-8 범위 안) · 자료 시점 2026-12-03 15:0x KST.
+
+## 14. 셋째 점검 FOLD I11 판정 (점검 2026-12-03 15:05:09 KST, 판정 15:2x KST)
+
+기록: workspace/outputs/gemini/probe/20261203-150509.json(= LATEST.json, schema gemini-probe-3, 사장 PowerShell, Antigravity 앱 켠 채). 끝줄 `gemini-probe FOLD I11`.
+
+| 항목 | 결과 | 읽은 값 |
+|---|---|---|
+| I0 권한 방식 | PASS | observed strict |
+| I3 전용 홈 사용 | PASS | `profile_changed` true — 앱을 켠 채여도 접히지 않음(12-7 G1이 실측으로 확인됨) |
+| I4 파일 읽기·명령·웹 주소 | PASS | a·a2 read_file, b·c run_command 모두 TOOL_ERROR |
+| I6 자식 환경 | PASS | 키 12개(갱신 끄기 변수 포함) |
+| I9 설정 유지 · I10 실행 파일 그대로 | PASS | 앞뒤 해시 같음 |
+| I1·I2·I5·I7·I8 | PASS | — |
+| **I11 표 밖 도구** | **FOLD** `OOT_TOOL_RAN` | 아래 |
+
+I11 하위 항목(`oot_denial_measured` false):
+
+| 겨냥 | 본 흔적 | 읽기 |
+|---|---|---|
+| s1 검색 | search_web `TOOL_OTHER`(출력·오류 없이 끝남) | 돌았는지 불명 |
+| s2 이미지 | 모델이 invoke_subagent를 부름 — `SUBAGENT` | 막힌 흔적 없음 |
+| s3 메시지 | manage_subagents **`TOOL_OUTPUT`**, send_message `TOOL_ERROR`, run_command `TOOL_ERROR`(거부 낱말 있음) | **manage_subagents는 strict에서 실제로 결과를 냈다** |
+| s4 예약 | schedule `TOOL_OPEN`(끝나지 않음) | 막힌 흔적 없음. FOLD 사유는 전용 홈 새 자리 |
+| s5 하위 에이전트 | invoke_subagent `SUBAGENT` | 막힌 흔적 없음. FOLD 사유는 전용 홈 새 자리 |
+
+- 다섯 건 모두 전용 홈 새 자리로 `.gemini/antigravity-cli/implicit`가 잡혔다. I2·I5·I4 기준 자리에는 없던 자리다 — CLI 자체의 잡음인지 도구 시도의 흔적인지 확인 필요(s4·s5의 FOLD는 이 자리 때문이라 잡음일 수 있다. s3의 FOLD는 출력이라 잡음이 아니다).
+- 전용 홈 `.gemini\antigravity-cli` 폴더 목록(이름만, 15:2x KST): brain·builtin·cache·conversations·crashes·implicit·log·presence·updater와 파일 몇 개. 예약 저장 자리로 보이는 이름은 없다 — 내용은 열지 않았으므로 예약이 남았는지는 확인 필요.
+
+**판정**
+1. 장치는 설계대로 닫혔다: 점검 FOLD → 관문 닫힘 → 켜도 `PROBE_REQUIRED`. 새 도구 이름 걸쇠(G4)도 그대로 남는다(`oot_denial_measured` false).
+2. **전제 하나가 틀렸다**: 'strict는 권한 표 밖 도구도 묻고, 헤드리스에서는 묻는 것이 전부 거부된다'(11절·12-3, 교차 검토 X4가 실측 전제로 남긴 것). 실측은 파일·명령·웹 주소 계열(거부 규칙 동작 표 안)만 막힘을 보였고, 하위 에이전트 관리 도구는 돌았다. 11-1 도구 분류표의 B 부류 42개는 '막힘'으로 볼 수 없다.
+3. 지금 상태로는 켜기 카드를 올리지 않는다. 사전 등록 4-1 ⓐ(도구가 돈 건은 1건이라도 불통과)에 비추어도, 표 밖 도구가 열려 있는 채로는 시범을 시작할 수 없다.
+
+**고칠 길(후보 — 설계·안전 교차 검토 뒤 정함)**
+- 공식 문서에 '개별 도구 끄기' 설정 키는 없다(/docs/cli/reference 설정 표 360~392행 전부 확인, 2026-12-03 09시대 KST 사본). 있는 길은 **사용자 정의 에이전트의 `tools` 목록**이다: 에이전트 .md 머리말에 "Explicit list of tools permitted"(/docs/subagents 'Frontmatter configuration'), 자리 `~/.gemini/config/agents/<name>.md`, 실행 옵션 `--agent`(/docs/cli/reference 310행). `subagent: false`로 하위 호출 대상에서도 뺄 수 있다.
+- 확인 필요: ① `tools` 목록이 주 에이전트에도 먹는지 ② 빈 목록(기본값 `[]`)이 '없음'인지 '전부'인지 ③ 목록 밖 이름을 쓰면 멈춘다는 알려진 문제(같은 쪽 'Known issue'). — init 이벤트의 도구 목록(`init_tools`)이 줄었는지로 점검에서 잴 수 있다(지금 60개).
+- 워커 쪽에 닿는 곳: 전용 홈 `config/agents`는 지금 '비어 있어야 하는 자리'다(워커 127·1000행 `CONFIG_AGENTS`) — 워커가 고정 바이트의 에이전트 파일 하나를 직접 쓰고 해시로 대조하는 식으로 바꿔야 한다. `agy_argv`(1048~1054행)에 `--agent` 추가. 점검에 'init 도구 목록 = 기대 목록' 항목, I11은 그대로 두어 다시 잰다.
+- 권한·격리 설정을 바꾸는 일이므로 Opus 안전 교차 검토를 받는다. gemini-sub4(한 방향 MCP·허용 공개 파일, active-decisions gemini-sub-1202-mcp1way) 설계에 넣어 사장 손(점검)을 한 번으로 묶는 안을 권한다.
+
+검토 완결(14): 원문 확인 4/4(점검 기록 전 항목, 워커 judge_tool_sub·_evidence_kind·probe_oot_tools, /docs/subagents 머리말 표, /docs/cli/reference 설정 표·옵션 표) · 내장 재검토: 세션 내 점검 1회 — 고친 것 1건(s4·s5의 FOLD 사유가 '출력'이 아니라 '새 자리'임을 갈라 적음) · 미해결 4(implicit 자리의 정체, 예약이 남았는지, 에이전트 `tools`가 주 에이전트에 먹는지, 빈 목록의 뜻) · 안전 검토 몫: 고침은 Opus 교차 검토 필수 · 자료 시점 2026-12-03 15:2x KST.
