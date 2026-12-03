@@ -8,7 +8,7 @@
 
 | kind | 모델(코드에 고정) | 넣어도 되는 글 | '반영'의 뜻 |
 |---|---|---|---|
-| `public_summary` | gemini-4-hydrogen-medium | 공개 웹 글·공개 공시·공개 보고서에서 뽑은 글만. 사장이 저장한 AI 분석 PDF·메모는 넣지 않는다(보유 언급이 섞일 수 있음) | 숫자·사실을 공식 원문으로 다시 확인했을 때 맞고, 요약을 작은 손질로 썼다 |
+| `public_summary` | gemini-4-hydrogen-medium | 공개 웹 글·공개 공시·공개 보고서에서 뽑은 글만. 사장이 저장한 AI 분석 PDF·메모는 넣지 않는다(보유 언급이 섞일 수 있음). 공개 글 파일은 2절 `public_files`로(손 붙임보다 먼저). | 숫자·사실을 공식 원문으로 다시 확인했을 때 맞고, 요약을 작은 손질로 썼다 |
 | `counter_args` | gemini-4-neon-high | **개발·운영 구조 문서 발췌만**(도구·절차 문서). 전략·정책·카드·시나리오·보유 관련 문서 발췌 금지 | 반론 3개 중 1개 이상이 설계 문서에 반영됐다 |
 
 - 그 밖의 kind(쉬운 말 다듬기·교차 질문 등)는 시범 뒤로 미뤘고 워커가 거부한다.
@@ -35,7 +35,8 @@
   ```
 
   - `kind`가 모델을 정한다(모델 칸 없음). `max_output_chars`는 1~8000 정수.
-  - **`public_files`는 시범에서 빈 목록만** 된다(비어 있지 않으면 `PUBLIC_FILES_DISABLED`). 공개 원문은 `public_text`에 붙인다.
+  - `public_files`: `[{"place": "cache" 또는 "public", "name": "<파일 이름>"}]`, 5개까지, `public_summary`만. **경로는 쓰지 않는다**(이름만). `cache` = 외부자료 폴더의 PDF 글 캐시(색인에 등록되고 대기 쪽이 없는 것만 — Claude 메모·분석메모는 워커가 거른다, Claude가 그림을 옮겨 적은 `IMAGE_READ` 부분은 워커가 떼고 보낸다). `public` = 그 아래 `_gemini-public` 폴더 — 사장이 대화에 올린 공개 문서·영상 자막 글을 **받아 오기(device_stage_files)·놓기(device_commit_files)로만** 놓는다(파일 도구로 내용을 타이핑하지 않는다). 사장이 저장한 AI 분석 결과·보유가 섞인 글은 어느 자리에도 넣지 않는다(이름·출처·머리 몇 줄로 확인).
+  - 파일 붙이기는 점검 `file_gate`가 true일 때만 열린다(아니면 `PUBLIC_FILES_GATE_CLOSED`). 파일 글 합계 256KB까지. 좁은 규칙에 걸린 파일은 그 건에서 통째로 빠지고 meta `public_files_dropped`에 규칙 이름만 남는다 — 그 파일은 다시 넣지 않는다. 파일로 넣을 수 있는 글은 `public_text`보다 파일로.
   - **`public_text`는 Claude가 타이핑하지 않고 원문 파일에서 기계로 옮겨 붙인다.** 공개 원문 글자 수는 판정 S4′의 이득 항이라 Claude가 쓴 글이 섞이면 이득이 아니다. 반대로 공개 원문을 `input_text`에 넣으면 넓은 규칙에 걸려 막힌다.
   - 세 글(task·input_text·public_text) 합계 UTF-8 24KB 이하.
 - 보내기 전 기계 검사(걸리면 `REJECTED_PRECHECK`, meta에는 걸린 규칙 이름만 남음):
@@ -46,13 +47,14 @@
   | P2 비밀 | `sk-ant`·`AIza`·`ghp_`·`-----BEGIN`·`api_key`·`token=`·`.env` | 키 모양 4개만 |
   | P3 계좌·주문 | 계좌번호 모양(숫자 8자리 이상, 하이픈 묶음 숫자 합 8 이상 — 날짜 `YYYY-MM-DD` 제외) + `fc_ord`·`portfolio_state`·`decision_journal`·`LATEST_DECISION`·`broker`·`reconcile`·주문표·평단·보유·예수금·현금·대조 | 계좌번호 모양만(날짜·SEC 접수번호 제외) |
   | P4 내부 식별자 | `cmsg_`·`user_01`·`chan_`·`session_` | 없음 |
-  | P5 크기·형식 | 24KB, 스키마, kind, public_files, source_note, max_output_chars | (꾸러미 단위) |
+  | P5 크기·형식 | 24KB, 스키마, kind, public_files, source_note, max_output_chars, 파일 수·파일 글 256KB·파일 자리 | (꾸러미 단위) |
 
 - 넣은 뒤 30분쯤 자기 스레드에서 `workspace/outputs/gemini/jobs/<id>/meta.json`·`result.md`를 확인한다. 워커는 10분마다 한 건씩, 하루 20건까지 보낸다. 같은 id는 다시 보내지 않는다(고쳐 보내려면 새 id).
 
 ## 3. 검수
 
 - result.md는 **자료 등급**으로만 본다. **숫자·사실은 공식 원문으로 다시 확인한 것만 쓴다.** 반영된 것만 기존 길로: counter_args → 요청 스레드 설계 문서 반영/보류 카드, public_summary → 공식 재확인 뒤 외부 주장 원장 후보(사장 카드, 외부 강도 0 — `docs/claude/external-claims-ledger.md:10`).
+- 파일을 붙인 건은 결과에 `> "원문"` 인용 줄이 붙고 meta에 `quote_total`·`quote_matched`가 남는다. 원문과 맞지 않는 인용이 붙은 지적은 버린다. 인용은 '어디를 다시 볼지'를 좁힐 뿐 — ADOPT는 지금처럼 공식 원문을 다시 연 뒤에만.
 - 검수하면 바로 `docs/claude/gemini-review-log.jsonl`에 한 줄을 덧붙인다(파일 도구, 기존 줄은 고치거나 지우지 않음):
 
   ```json
@@ -80,3 +82,5 @@
 - 로그·meta에 `STOP_TOOL_RAN`(또는 meta `tool_ran: true`)이 보이면 **사장에게 🔴로 알린다.** 도구가 실제로 돈 흔적이다. STOP 파일은 만들지 않는다 — 걸쇠가 이미 전체를 멈췄고 새 켜기 승인으로만 풀린다.
 - `TOOL_STEP`·`TOOL_DENIED`는 그 건만 실패다(걸쇠·STOP 파일 없음). meta `tool_evidence`에 `TOOL_OTHER`가 있는 실패 건은 사장실에 🟡 한 줄(할 일 없음)로 올린다.
 - 막힌 시도: 거부 규칙과 strict가 함께 덮는 이름이 오류로 끝난 건은 성공으로 세고(meta `tool_blocked_confirmed: true`) 결과를 쓴다. 출력 없이 돌고 오류로 끝난 도구는 로그만으로 완전히 가를 수 없다 — 실제 막이는 strict·거부 규칙 6개·실행 파일과 설정 해시 관문이다.
+- 글 일은 도구 없는 전용 에이전트(`text-only`, `--agent`)로 돈다. 실행 때 도구 목록에 기대 밖 이름이 있으면 `INIT_TOOLS_CHANGED`(위 줄대로 STOP 파일 + 전체 걸쇠). 점검 항목 T0이 PASS가 아니면 워커는 `PROBE_REQUIRED`로 닫힌다 — 사장실에 🔴(할 일: 재검수 결과를 기다림).
+- `FAIL_SANDBOX`의 `rule_place`가 `CONFIG_AGENTS`이거나 meta `agent_after_ok`가 false면 전용 홈 에이전트 자리에 워커 상수가 아닌 파일이 남은 것이다 — STOP 파일을 만들고 사장실에 🔴로 알린다(파일은 지우지 않고 재검수가 본다).
