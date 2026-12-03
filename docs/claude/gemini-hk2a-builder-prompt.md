@@ -137,7 +137,7 @@ L1 = 모델에 닿은 모든 호출이 Low + Low에서 로그인 유지(I2) · I
 8. `Popen` 2개, 1부 상수 바이트 단언 그대로, 지운 시험 0, skip 0, 새 실패 0. 연결표 ②③⑤가 파일:줄 또는 '끊김(메울 변경)'. 보고 (a)~(e), 표지 문자열·키·사용자 이름·실제 경로 사용자 부분 없음.
 
 ```dev-run
-{"task_id": "gemini-hk2a", "class": "general", "builder_model": "opus", "builder_effort": "high", "max_turns": 220, "builder_timeout_min": 110, "allowed_paths": ["manage-us-stock-strategy/scripts/gemini_worker.py", "manage-us-stock-strategy/tests/test_gemini_worker.py", "manage-us-stock-strategy/scripts/run_gemini_worker.ps1", "docs/claude/gemini-hk2a-report.md"], "target_tests": ["test_gemini_worker*.py"], "commit_message": "feat(gemini-hk2a): low integrity launch with one-time admin label setup and undo, per-run label and child integrity checks, probe L1 and redefined I4 I11; hook count uses the busiest source; probe still cannot pass"}
+{"task_id": "gemini-hk2a", "class": "general", "builder_model": "opus", "builder_effort": "high", "max_turns": 220, "builder_timeout_min": 110, "allowed_paths": ["manage-us-stock-strategy/scripts/gemini_worker.py", "manage-us-stock-strategy/tests/test_gemini_worker.py", "manage-us-stock-strategy/scripts/run_gemini_worker.ps1", "docs/claude/gemini-hk2a-report.md"], "target_tests": ["test_gemini_worker*.py"], "commit_message": "feat(gemini-hk2a): low integrity launch with admin label setup and undo, per-run label and child integrity checks, probe L1 and redefined I4 I11, busiest-source hook count; probe cannot pass yet"}
 ```
 
 조언 기록: 조언(Fable · high, 사장 12/3 20:59 KST 'Gemini 협업은 fable 조언', 기준 21:00 KST '복잡하지 않으면서 가장 효율적이고 협업 목적에 부합하는 구조') 1번, 2026-12-04 06:xx KST, 한 번에 짠 초안(gemini-hk2, 사장실 'Claude outputs\draft-gemini-hk2-full-1204.md'에 보관)을 봄 — 8건 결론 바뀜 5 · 정정 3 · 미반영 0.
