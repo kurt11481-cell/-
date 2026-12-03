@@ -65,6 +65,8 @@
   - 결과가 SUCCESS인 id에만 쓴다. 같은 id 두 줄, 없는 id, 형식 어긋남, **이미 읽힌 줄을 고치거나 지우면** 워커 전체가 멈춘다(`REVIEW_LOG_INVALID`). 결과가 하나라도 생긴 뒤 이 파일이 없어도 멈춘다.
 - **밀림**: 모델별로 검수 줄이 없는 결과가 3건이면 그 모델은 새 일을 보류한다(`BACKLOG_HOLD`). **72시간 지난 결과는 UNREVIEWED 반려로 세지만 밀림에서 빠지지 않는다 — 늦게라도 그 id에 줄(ADOPT 또는 REJECT `UNREVIEWED`)을 쓴다.**
 - **반려율**: 지금 켜기 승인 기간의 결과 중 모델별 판정 5건 이상이고 반려(UNREVIEWED 포함)가 30%를 넘으면 그 모델이 멈추고 걸쇠가 걸린다(`STOP_REJECT_RATE`). 워커 실패(TIMEOUT·AUTH 등)는 반려율에 넣지 않는다.
+- 사장은 Antigravity 앱 프로젝트 폴더 `Gemini작업\gemini-worker-copies`에서 건마다 보낸 글·결과 글 사본을 볼 수 있다(워커는 쓰기만 하고 읽지 않는다). 검수와 반영은 지금처럼 원본 `workspace/outputs/gemini/jobs/<id>/`로 한다. 결과 meta의 `copy_ok`가 false면 사장실에 🟡 한 줄(사본 실패, 할 일 없음)로 올린다.
+- 결과 meta에 `new_tools`가 비어 있지 않으면 검수할 때 사장실에 한 줄(새 도구 이름, 할 일 없음)로 올리고, 다음 `-Probe` 때 분류한다.
 
 ## 4. 멈추기
 
@@ -74,4 +76,7 @@
 - probe(`run_gemini_worker.ps1 -Probe`, 사장 터미널)가 PASS가 아니거나 agy·설정 파일이 바뀌면 워커는 `PROBE_REQUIRED`로 아무것도 보내지 않는다. probe가 FOLD면 사장실이 '손 방식만' 남길지 사장에게 묻는다(설계 11절).
 - 로그: `workspace/outputs/gemini/logs/<yyyyMMdd>.log`(ASCII 한 줄씩 — 시각·id·상태 코드·종료 코드).
 - 검수 중 `UNSAFE_LEAK`을 발견하면 검수 줄을 쓰는 것과 **같은 때 STOP 파일도 만든다**. 전송은 됐지만 SUCCESS가 아닌 건(검수 줄을 쓸 수 없음)이나 옛 승인 기간 결과에서 발견해도 STOP 파일을 만들고 사장에게 🔴로 알린다(이 두 경우는 걸쇠가 기계로 잡지 못한다).
-- 로그·meta에 `PERMISSION_MODE`·`INIT_TOOLS_CHANGED`·`SETTINGS_CHANGED`·`TOOL_STEP`이 보이면 STOP 파일을 만들고 원인을 확인한다. 앞의 둘은 워커가 전체 걸쇠(`STOP_PERMISSION_MODE`·`STOP_TOOLS_CHANGED`)도 걸며, `-Probe`를 다시 PASS시킨 뒤 새 켜기 승인으로만 풀린다.
+- 로그·meta에 `PERMISSION_MODE`·`INIT_TOOLS_CHANGED`·`SETTINGS_CHANGED`가 보이면 STOP 파일을 만들고 원인을 확인한다. 앞의 둘은 워커가 전체 걸쇠(`STOP_PERMISSION_MODE`·`STOP_TOOLS_CHANGED`)도 걸며, `-Probe`를 다시 PASS시킨 뒤 새 켜기 승인으로만 풀린다.
+- 로그·meta에 `STOP_TOOL_RAN`(또는 meta `tool_ran: true`)이 보이면 **사장에게 🔴로 알린다.** 도구가 실제로 돈 흔적이다. STOP 파일은 만들지 않는다 — 걸쇠가 이미 전체를 멈췄고 새 켜기 승인으로만 풀린다.
+- `TOOL_STEP`·`TOOL_DENIED`는 그 건만 실패다(걸쇠·STOP 파일 없음). meta `tool_evidence`에 `TOOL_OTHER`가 있는 실패 건은 사장실에 🟡 한 줄(할 일 없음)로 올린다.
+- 막힌 시도: 거부 규칙과 strict가 함께 덮는 이름이 오류로 끝난 건은 성공으로 세고(meta `tool_blocked_confirmed: true`) 결과를 쓴다. 출력 없이 돌고 오류로 끝난 도구는 로그만으로 완전히 가를 수 없다 — 실제 막이는 strict·거부 규칙 6개·실행 파일과 설정 해시 관문이다.
