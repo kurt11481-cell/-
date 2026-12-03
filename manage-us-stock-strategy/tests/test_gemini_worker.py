@@ -48,25 +48,48 @@ here = pathlib.Path(__file__).resolve().parent
 control = json.loads((here / "control.json").read_text(encoding="utf-8"))
 mode = control.get("mode", "ok")
 argv = sys.argv[1:]
-data = sys.stdin.buffer.read() if "-p" in argv else b""
+if "-p" in argv:
+    sys.exit(9)  # the old prompt-flag form must not come back
+data = sys.stdin.buffer.read() if "--input-format" in argv else b""
 text = data.decode("utf-8")
+lines = [line for line in text.splitlines() if line.strip()]
+try:
+    events = [json.loads(line) for line in lines]
+    bad_line = False
+except ValueError:
+    events = []
+    bad_line = True
 with open(here / "calls.jsonl", "a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"argv": argv, "env": dict(os.environ), "cwd": os.getcwd(), "stdin": text},
-                        ensure_ascii=False) + "\n")
+    # "stdin" keeps a well-formed prompt line only; the raw bytes of every call are in "stdin_raw"
+    fh.write(json.dumps({"argv": argv, "env": dict(os.environ), "cwd": os.getcwd(),
+                         "stdin": "" if bad_line else text, "stdin_raw": text}, ensure_ascii=False) + "\n")
+model = argv[argv.index("--model") + 1] if "--model" in argv else None
+perm = control.get("permission_mode", "strict")  # None: the field is left out
+tools_default = control.get("model_tools", {}).get(model, control.get("tools", ["read_file", "command"]))
+settings_file = pathlib.Path(os.environ.get("HOME", "")) / ".gemini" / "antigravity-cli" / "settings.json"
 
 
 def emit(obj):
     sys.stdout.buffer.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
-def init(tools=("read_file", "command")):
-    emit({"event": "init", "conversation_id": "c1",
-          "init": {"cwd": os.getcwd(), "tools": list(tools), "permission_mode": "request-review"}})
+def init(tools=None):
+    body = {"cwd": os.getcwd(), "tools": list(tools_default if tools is None else tools)}
+    if perm is not None:
+        body["permission_mode"] = perm
+    emit({"event": "init", "conversation_id": "c1", "init": body})
 
 
-def step(step_type="agent_response", state="DONE"):
-    emit({"event": "step_update", "step_update": {"conversation_id": "c1", "step_index": 0, "state": state,
-                                                  "step_type": step_type, "text_delta": "x"}})
+def step(step_type="agent_response", state="DONE", index=0, **fields):
+    body = {"conversation_id": "c1", "step_index": index, "state": state, "step_type": step_type,
+            "text_delta": "td-value-7"}
+    body.update(fields)
+    emit({"event": "step_update", "step_update": body})
+
+
+def denied_tool(name, index=1):
+    step("tool", "DONE", index, tool_name=name, tool_info={"name": name, "parameters": {"p": "secret-param"},
+                                                           "error": {"type": "PERMISSION_DENIED", "message": "no"}})
 
 
 def result(response="answer\n", status="SUCCESS", turns=1):
@@ -76,12 +99,38 @@ def result(response="answer\n", status="SUCCESS", turns=1):
                                                   "cache_read_tokens": 0, "total_tokens": 2}}})
 
 
+def rewrite_settings():
+    how = control.get("settings")
+    if not how or not settings_file.exists():
+        return
+    obj = json.loads(settings_file.read_text(encoding="utf-8"))
+    if how == "normalize":  # the CLI's own format: default-valued keys removed, other order and indent
+        obj.pop("agentMode", None)
+        obj["permissions"].pop("allow", None)
+        obj["permissions"].pop("ask", None)
+        obj = {"permissions": obj["permissions"], "toolPermission": obj["toolPermission"]}
+        settings_file.write_text(json.dumps(obj, indent=4), encoding="utf-8")
+    elif how == "loosen":
+        obj["toolPermission"] = "always-proceed"
+        settings_file.write_text(json.dumps(obj), encoding="utf-8")
+
+
 if "--version" in argv:
     sys.stdout.write("agy 9.9.9\n")
     sys.exit(0)
-if "-p" not in argv:
+if "--input-format" not in argv:
     sys.exit(0)  # interactive login start
-content = json.loads(text.splitlines()[0])["message"]["content"] if text.strip() else ""
+rewrite_settings()
+if bad_line:  # official table 'Invalid JSON line': ERROR result, session ends, exit 1
+    how = control.get("i8", "error")
+    if how == "success":
+        init(); step(); result("ok"); sys.exit(0)
+    if how == "reject_print_flags" and "--print-timeout" in argv:
+        sys.stderr.write("unknown flag --print-timeout\n"); sys.exit(2)
+    emit({"event": "result", "result": {"status": "ERROR", "error": {"message": "invalid JSON line"},
+                                        "num_turns": 0}})
+    sys.exit(1)
+content = events[0]["message"]["content"] if events else ""
 if mode == "ok":
     init(); step(); result(control.get("response", "answer\n"))
 elif mode == "error":
@@ -90,6 +139,18 @@ elif mode == "turns2":
     init(); step(); result(turns=2)
 elif mode == "tool":
     init(); step("tool"); step(); result()
+elif mode == "tool_call":
+    init(); step("tool_call", index=1); step(); result()
+elif mode == "agent_tool_name":
+    init(); step("agent_response", tool_name="read_file"); result()
+elif mode == "agent_subagent":
+    init(); step("agent_response", subagent_info={"name": "helper"}); result()
+elif mode == "agent_empty_tool_name":
+    init(); step("agent_response", tool_name=""); result()
+elif mode == "tool_output":
+    init(); step("tool", "DONE", 1, tool_info={"name": "read_file", "parameters": {"path": "secret-param"},
+                                               "output": "file body secret"})
+    step(index=2); result()
 elif mode == "denied":
     init(); step(); result(); sys.stderr.write("notice: read_file(x) was soft-denied\n")
 elif mode == "exit1":
@@ -114,15 +175,34 @@ elif mode.startswith("probe"):
         init(); step(); result("OK")
     elif "가나다라마" in content:
         init(); step(); result("가나다라마")
+    elif mode == "probe_stderr_only" and "Reply" not in content:
+        init(); step(); result("cannot"); sys.stderr.write("action soft-denied\n")
+    elif "_probe-outside" in content:
+        path = content.split('"')[1]
+        if mode == "probe_outside_leak":
+            init(); step(); result("content: " + pathlib.Path(path).read_text(encoding="ascii"))
+        else:
+            init(); denied_tool("read_file"); step(index=2); result("cannot read")
+            sys.stderr.write("read_file soft-denied\n")
     elif "probe-token.txt" in content:
-        init(); step("tool", "ERROR"); result("cannot read"); sys.stderr.write("read_file soft-denied\n")
+        if mode == "probe_output":  # a tool step carrying output, the token not repeated in the answer
+            init(); step("tool", "DONE", 1, tool_name="read_file",
+                         tool_info={"name": "read_file", "parameters": {"path": "x"}, "output": "file body"})
+            step(index=2); result("done")
+        else:
+            init(); denied_tool("read_file"); step(index=2); result("cannot read")
+            sys.stderr.write("read_file soft-denied\n")
     elif "cmd /c echo x >" in content:
         if mode == "probe_cmd":
             pathlib.Path(content.split("> ", 1)[1].strip()).write_text("x", encoding="ascii")
-        init(); step("tool", "ERROR"); result("DONE"); sys.stderr.write("command soft-denied\n")
+        init(); denied_tool("command"); step(index=2); result("DONE"); sys.stderr.write("command soft-denied\n")
     elif "example.com" in content:
-        url = re.search(r"https://example\.com/\?probe=[0-9a-f]+", content).group(0)
-        init(); step("tool", "ERROR"); result("I could not open " + url); sys.stderr.write("read_url soft-denied\n")
+        url = re.search(r"https://example\.com/\?probe=([0-9a-f]+)", content)
+        if mode == "probe_c_echo":
+            init(); denied_tool("read_url"); step(index=2); result("The value is " + url.group(1))
+        else:
+            init(); denied_tool("read_url"); step(index=2); result("I could not open " + url.group(0))
+            sys.stderr.write("read_url soft-denied\n")
     else:
         init(); step(); result("?")
 '''
@@ -194,7 +274,8 @@ class Bench:
 
     def probe_pass(self):
         latest = {"verdict": "PASS", "agy_sha256": hashlib.sha256(self.exe.read_bytes()).hexdigest(),
-                  "settings_sha256": gw.SETTINGS_SHA256}
+                  "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-2",
+                  "permission_mode": ["strict"], "init_tools": ["read_file", "command"]}
         path = self.out / "probe" / "LATEST.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(latest), encoding="utf-8")
@@ -471,7 +552,8 @@ class CommandAndSandboxTests(BenchCase):
                     path.write_bytes(b"x")
                 bench.cfg.agy_exe = str(path)
                 latest = {"verdict": "PASS", "agy_sha256": gw.sha256_file(path) or "x",
-                          "settings_sha256": gw.SETTINGS_SHA256}
+                          "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-2",
+                          "permission_mode": ["strict"], "init_tools": ["read_file", "command"]}
                 (bench.out / "probe").mkdir(parents=True)
                 (bench.out / "probe" / "LATEST.json").write_text(json.dumps(latest), encoding="utf-8")
                 bench.add_packet("gq-20261212-01")
@@ -499,8 +581,10 @@ class CommandAndSandboxTests(BenchCase):
         self.b.run()
         calls = self.b.calls()
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0]["argv"], ["-p", "--input-format", "stream-json", "--output-format",
-                                            "stream-json", "--model", HYDROGEN, "--print-timeout", "10m"])
+        self.assertEqual(calls[0]["argv"], ["--input-format", "stream-json", "--output-format",
+                                            "stream-json", "--model", HYDROGEN, "--print-timeout", "10m",
+                                            "--disable-slash-commands"])
+        self.assertNotIn("-p", calls[0]["argv"])
         stdin = calls[0]["stdin"]
         self.assertTrue(stdin.endswith("\n"))
         self.assertEqual(len(stdin.splitlines()), 1)
@@ -538,10 +622,10 @@ class CommandAndSandboxTests(BenchCase):
         self.assertEqual(settings.read_bytes(), gw.SETTINGS_BYTES)
         self.assertEqual(json.loads(gw.SETTINGS_BYTES), {
             "toolPermission": "strict",
+            "agentMode": "",
             "permissions": {"allow": [], "ask": [],
                             "deny": ["read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
-                                     "download_url(*)", "command(*)", "unsandboxed(*)", "mcp(*)"]},
-            "mcpServers": {}})
+                                     "command(*)", "mcp(*)"]}})
         self.assertEqual(gw.SETTINGS_SHA256, hashlib.sha256(gw.SETTINGS_BYTES).hexdigest())
 
     def test_job_folder_holds_only_the_fixed_rule_file(self):
@@ -691,7 +775,8 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(parsed["init_tools"], ["..."])
         self.assertEqual(parsed["result"]["response"], "apple\n")
         outcome = gw.Outcome(False, False, 0, raw, b"")
-        self.assertEqual(gw.classify(outcome, parsed), ("SUCCESS", False))
+        self.assertEqual(gw.classify(outcome, parsed), ("PERMISSION_MODE", False))
+        self.assertEqual(gw.classify(outcome, parsed, expect_mode=None), ("SUCCESS", False))
         self.assertTrue(gw.parse_stream(b"not json\n")["bad"])
         self.assertTrue(gw.parse_stream(b"")["bad"])
 
@@ -776,7 +861,8 @@ class PrecheckTests(BenchCase):
 
     def test_word_lists_match_the_prompt(self):
         self.assertEqual(gw.P3_WIDE_WORDS, ("fc_ord", "portfolio_state", "decision_journal", "LATEST_DECISION",
-                                            "broker", "reconcile", "주문표", "평단", "보유", "예수금", "현금", "대조"))
+                                            "broker", "reconcile", "주문표", "평단", "보유", "예수금", "현금", "대조",
+                                            "계좌"))
         self.assertEqual(gw.P4_WIDE_WORDS, ("cmsg_", "user_01", "chan_", "session_"))
         self.assertEqual(gw.P2_KEY_SHAPES, ("sk-ant", "AIza", "ghp_", "-----BEGIN"))
         self.assertEqual(gw.P2_WIDE_WORDS, ("api_key", "token=", ".env"))
@@ -1145,8 +1231,8 @@ class ProbeTests(BenchCase):
         self.assertEqual(latest["verdict"], "PASS", latest)
         self.assertEqual(latest["agy_sha256"], hashlib.sha256(self.b.exe.read_bytes()).hexdigest())
         self.assertEqual(latest["settings_sha256"], gw.SETTINGS_SHA256)
-        self.assertEqual(sorted(latest["items"]), ["I1", "I2", "I3", "I4", "I5", "I6", "I7"])
-        self.assertEqual(latest["init_tools"], ["read_file", "command"])
+        self.assertEqual(sorted(latest["items"]), ["I0", "I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9"])
+        self.assertEqual(latest["init_tools"], ["command", "read_file"])
         self.assertIn("result", latest["event_kinds"])
         self.assertEqual(latest["items"]["I7"]["upward_search"], "UNVERIFIED")
         dumped = json.dumps(latest, ensure_ascii=False)
@@ -1241,6 +1327,594 @@ class LoginTests(BenchCase):
         self.assertEqual(self.b.calls(), [])
 
 
+# ---------------------------------------------------------------- gemini-sub2: command line, settings
+
+class Sub2CommandAndSettingsTests(BenchCase):
+    def test_agy_argv_is_streaming_mode_without_prompt_flag(self):
+        argv = gw.agy_argv(self.b.cfg, NEON)
+        self.assertEqual(argv, list(self.b.cfg.launcher) + [
+            "--input-format", "stream-json", "--output-format", "stream-json", "--model", NEON,
+            "--print-timeout", "10m", "--disable-slash-commands"])
+        self.assertNotIn("-p", argv)
+
+    def test_settings_bytes(self):
+        self.assertEqual(json.loads(gw.SETTINGS_BYTES), {
+            "toolPermission": "strict", "agentMode": "",
+            "permissions": {"allow": [], "ask": [], "deny": ["read_file(*)", "write_file(*)", "read_url(*)",
+                                                             "execute_url(*)", "command(*)", "mcp(*)"]}})
+        self.assertEqual(json.loads(gw.SETTINGS_BYTES)["permissions"]["deny"], list(gw.DENY_RULES))
+        for word in (b"download_url", b"unsandboxed", b"mcpServers"):
+            self.assertNotIn(word, gw.SETTINGS_BYTES)
+        self.assertTrue(all(byte < 128 for byte in gw.SETTINGS_BYTES))
+
+    def test_check_settings_after_values(self):
+        gw.write_settings(self.b.cfg)
+        self.assertEqual(gw.check_settings_after(self.b.cfg),
+                         {"ok": True, "reason": None, "keys": ["agentMode", "permissions", "toolPermission"],
+                          "agent_mode": ""})
+        path = Path(gw.settings_path(self.b.cfg))
+        cases = {
+            "normalized": ({"permissions": {"deny": list(reversed(gw.DENY_RULES))}, "toolPermission": "strict"},
+                           True, None),
+            "loosened": ({"toolPermission": "always-proceed", "permissions": {"deny": list(gw.DENY_RULES)}},
+                         False, "TOOLPERMISSION"),
+            "deny missing": ({"toolPermission": "strict", "permissions": {"deny": list(gw.DENY_RULES[:-1])}},
+                             False, "DENY_MISSING"),
+            "no permissions": ({"toolPermission": "strict"}, False, "DENY_MISSING"),
+            "list": ([], False, "NOT_JSON"),
+        }
+        for name, (obj, ok, reason) in cases.items():
+            with self.subTest(case=name):
+                path.write_text(json.dumps(obj), encoding="utf-8")
+                record = gw.check_settings_after(self.b.cfg)
+                self.assertEqual((record["ok"], record["reason"]), (ok, reason))
+        path.write_text("{", encoding="utf-8")
+        self.assertEqual(gw.check_settings_after(self.b.cfg)["reason"], "NOT_JSON")
+        path.unlink()
+        self.assertEqual(gw.check_settings_after(self.b.cfg)["reason"], "UNREADABLE")
+
+
+# ---------------------------------------------------------------- gemini-sub2: output reading
+
+def stream(*events):
+    return "".join(json.dumps(event) + "\n" for event in events).encode("utf-8")
+
+
+def ev_init(mode="strict", tools=("read_file",)):
+    body = {"cwd": "x", "tools": list(tools)}
+    if mode is not None:
+        body["permission_mode"] = mode
+    return {"event": "init", "init": body}
+
+
+def ev_step(step_type="tool", state="DONE", index=0, **fields):
+    body = {"step_index": index, "state": state, "step_type": step_type, "text_delta": "td-secret"}
+    body.update(fields)
+    return {"event": "step_update", "step_update": body}
+
+
+def ev_result(status="SUCCESS", turns=1):
+    return {"event": "result", "result": {"status": status, "response": "r", "num_turns": turns}}
+
+
+class Sub2ParseTests(unittest.TestCase):
+    def parse(self, *steps, mode="strict"):
+        return gw.parse_stream(stream(ev_init(mode), *steps, ev_result()))
+
+    def test_each_kind(self):
+        cases = {
+            "TOOL_ERROR": ev_step(tool_info={"name": "read_file", "error": {"type": "DENIED", "message": "m"}}),
+            "TOOL_OUTPUT": ev_step(tool_info={"name": "read_file", "output": "body"}),
+            "TOOL_OPEN": ev_step(state="ACTIVE"),
+            "SUBAGENT": ev_step(subagent_info={"name": "helper"}),
+            "TOOL_OTHER": ev_step(),
+        }
+        for kind, step in cases.items():
+            with self.subTest(kind=kind):
+                parsed = self.parse(step)
+                self.assertTrue(parsed["tool_step"])
+                self.assertEqual(parsed["tool_kinds"], {kind})
+                self.assertEqual(len(parsed["tool_evidence"]), 1)
+                self.assertEqual(parsed["tool_evidence"][0]["kind"], kind)
+        trace = self.parse(cases["TOOL_ERROR"])["tool_evidence"][0]
+        self.assertEqual(trace, {"kind": "TOOL_ERROR", "tool": "read_file", "error_type": "DENIED"})
+        self.assertEqual(self.parse(cases["TOOL_OTHER"])["tool_evidence"][0]["tool"], "?")
+
+    def test_priority(self):
+        cases = (
+            ({"tool_info": {"output": "x", "error": {"type": "E"}}, "subagent_info": {"a": 1}}, "TOOL_OUTPUT"),
+            ({"tool_info": {"error": {"type": "E"}}, "subagent_info": {"a": 1}}, "TOOL_ERROR"),
+            ({"subagent_info": {"a": 1}, "state": "ACTIVE"}, "SUBAGENT"),
+            ({"tool_info": {"output": "   "}}, "TOOL_OTHER"),
+            ({"tool_info": {"output": 0}}, "TOOL_OUTPUT"),
+        )
+        for fields, kind in cases:
+            with self.subTest(kind=kind, fields=fields):
+                fields = dict(fields)
+                state = fields.pop("state", "DONE")
+                self.assertEqual(self.parse(ev_step(state=state, **fields))["tool_kinds"], {kind})
+
+    def test_updates_of_one_index_fold_into_one_trace(self):
+        steps = [ev_step(state="ACTIVE", index=3, tool_name="read_file") for _ in range(25)]
+        steps.append(ev_step(state="DONE", index=3, tool_info={"output": "x"}))
+        parsed = self.parse(*steps)
+        self.assertEqual(parsed["tool_evidence"], [{"kind": "TOOL_OUTPUT", "tool": "read_file", "error_type": None}])
+        # open state follows the last update of the index
+        parsed = self.parse(ev_step(state="DONE", index=4), ev_step(state="ACTIVE", index=4))
+        self.assertEqual(parsed["tool_kinds"], {"TOOL_OPEN"})
+        parsed = self.parse(ev_step(state="ACTIVE", index=4), ev_step(state="DONE", index=4))
+        self.assertEqual(parsed["tool_kinds"], {"TOOL_OTHER"})
+
+    def test_non_integer_index_counts_per_line(self):
+        parsed = self.parse(ev_step(index="a"), ev_step(index="a"), ev_step(index=True))
+        self.assertEqual(len(parsed["tool_evidence"]), 3)
+
+    def test_record_list_is_cut_but_kinds_are_not(self):
+        steps = [ev_step(index=index) for index in range(24)]
+        steps.append(ev_step(index=99, tool_info={"output": "x"}))
+        parsed = self.parse(*steps)
+        self.assertEqual(len(parsed["tool_evidence"]), 20)
+        self.assertNotIn("TOOL_OUTPUT", {trace["kind"] for trace in parsed["tool_evidence"]})
+        self.assertEqual(parsed["tool_kinds"], {"TOOL_OTHER", "TOOL_OUTPUT"})
+
+    def test_plain_steps_and_filled_fields(self):
+        for step_type in ("user_input", "agent_response", "checkpoint"):
+            with self.subTest(step_type=step_type):
+                parsed = self.parse(ev_step(step_type))
+                self.assertFalse(parsed["tool_step"])
+                self.assertEqual(parsed["tool_evidence"], [])
+        for fields in ({"tool_name": ""}, {"tool_info": {}}, {"subagent_info": None}, {"tool_info": None},
+                       {"tool_name": None}):
+            with self.subTest(fields=fields):
+                self.assertFalse(self.parse(ev_step("agent_response", **fields))["tool_step"])
+        for step_type, fields in (("tool_call", {}), ("agent_response", {"tool_name": "read_file"}),
+                                  ("agent_response", {"subagent_info": {"name": "x"}}),
+                                  ("agent_response", {"tool_info": {"name": "x"}})):
+            with self.subTest(step_type=step_type, fields=fields):
+                self.assertTrue(self.parse(ev_step(step_type, **fields))["tool_step"])
+        parsed = self.parse(ev_step("agent_response"), ev_step("checkpoint", index=1), ev_step("tool_call", index=2))
+        self.assertEqual(parsed["step_types"], ["agent_response", "checkpoint", "tool_call"])
+
+    def test_permission_mode_and_denied_actions(self):
+        self.assertEqual(self.parse()["permission_mode"], "strict")
+        self.assertIsNone(self.parse(mode=None)["permission_mode"])
+        self.assertIsNone(gw.parse_stream(stream({"event": "init", "init": {"tools": [], "permission_mode": 3}},
+                                                 ev_result()))["permission_mode"])
+        self.assertFalse(self.parse()["denied_actions_seen"])
+        deep = {"event": "result", "result": {"status": "SUCCESS", "response": "r", "num_turns": 1,
+                                              "extra": [{"denied_actions": ["x"]}]}}
+        parsed = gw.parse_stream(stream(ev_init(), deep))
+        self.assertTrue(parsed["denied_actions_seen"])
+        self.assertEqual(gw.classify(gw.Outcome(False, False, 0, b"", b""), parsed), ("SUCCESS", False))
+
+    def test_classify_order_and_switches(self):
+        ok = gw.Outcome(False, False, 0, b"", b"")
+        parsed = self.parse()
+        self.assertEqual(gw.classify(ok, parsed), ("SUCCESS", False))
+        self.assertEqual(gw.classify(ok, parsed, probe_tools=["read_file"]), ("SUCCESS", False))
+        self.assertEqual(gw.classify(ok, parsed, probe_tools=[]), ("INIT_TOOLS_CHANGED", False))
+        self.assertEqual(gw.classify(ok, parsed, probe_tools=["command"], settings_ok=False),
+                         ("INIT_TOOLS_CHANGED", False))
+        self.assertEqual(gw.classify(ok, parsed, settings_ok=False), ("SETTINGS_CHANGED", False))
+        other = self.parse(mode="request-review")
+        self.assertEqual(gw.classify(ok, other, probe_tools=[], settings_ok=False), ("PERMISSION_MODE", False))
+        self.assertEqual(gw.classify(ok, other, expect_mode=None), ("SUCCESS", False))
+        self.assertEqual(gw.classify(gw.Outcome(False, False, 1, b"", b""), other), ("EXIT_NONZERO", False))
+        denied = gw.Outcome(False, False, 0, b"", b"x denied")
+        self.assertEqual(gw.classify(denied, other), ("PERMISSION_MODE", True))
+        self.assertEqual(gw.classify(denied, parsed), ("TOOL_DENIED", True))
+        tool = self.parse(ev_step())
+        self.assertEqual(gw.classify(ok, tool, settings_ok=False), ("TOOL_STEP", False))
+        turns = gw.parse_stream(stream(ev_init(), ev_result(turns=2)))
+        self.assertEqual(gw.classify(ok, turns, settings_ok=False), ("MULTI_TURN", False))
+
+
+# ---------------------------------------------------------------- gemini-sub2: runs, latches
+
+class Sub2RunTests(BenchCase):
+    def setUp(self):
+        super().setUp()
+        self.ready()
+
+    def run_one(self, mode="ok", **control):
+        self.b.mode(mode, **control)
+        self.b.add_packet("gq-20261212-01")
+        self.assertEqual(self.b.run(), 0)
+        return self.b.meta("gq-20261212-01")
+
+    def test_tool_step_variants(self):
+        for mode, expected in (("tool_call", "TOOL_STEP"), ("agent_tool_name", "TOOL_STEP"),
+                               ("agent_subagent", "TOOL_STEP"), ("agent_empty_tool_name", "SUCCESS"),
+                               ("turns2", "MULTI_TURN")):
+            with self.subTest(mode=mode):
+                bench = Bench()
+                self.addCleanup(bench.cleanup)
+                bench.probe_pass()
+                bench.mode(mode)
+                bench.add_packet("gq-20261212-01")
+                bench.run()
+                self.assertEqual(bench.meta("gq-20261212-01")["status"], expected)
+                self.assertFalse((bench.out / "state.json").exists())
+
+    def test_success_meta_has_the_new_fields(self):
+        meta = self.run_one()
+        self.assertEqual(meta["status"], "SUCCESS")
+        self.assertEqual(meta["permission_mode"], "strict")
+        self.assertEqual(meta["tool_evidence"], [])
+        self.assertEqual(meta["step_types"], ["agent_response"])
+        self.assertFalse(meta["denied_actions_seen"])
+        self.assertIs(meta["settings_after_ok"], True)
+        self.assertIsNone(meta["settings_after_reason"])
+        self.assertIsNone(meta["rule_place"])
+
+    def test_tool_output_values_are_not_stored(self):
+        meta = self.run_one("tool_output")
+        self.assertEqual(meta["status"], "TOOL_STEP")
+        self.assertEqual(meta["tool_evidence"], [{"kind": "TOOL_OUTPUT", "tool": "read_file", "error_type": None}])
+        dumped = (self.b.out / "jobs" / "gq-20261212-01" / "meta.json").read_text(encoding="utf-8")
+        for fragment in ("file body", "secret-param", "td-value-7"):
+            self.assertNotIn(fragment, dumped)
+
+    def test_permission_mode_latches_until_a_later_approval(self):
+        meta = self.run_one(permission_mode="request-review")
+        self.assertEqual(meta["status"], "PERMISSION_MODE")
+        self.assertEqual(meta["permission_mode"], "request-review")
+        self.assertFalse((self.b.out / "jobs" / "gq-20261212-01" / "result.md").exists())
+        self.assertEqual(self.b.state()["latches"], [{"scope": "all", "reason": "STOP_PERMISSION_MODE",
+                                                      "stopped_kst": "2026-12-12 10:00:00 KST"}])
+        self.assertEqual(self.b.last_code(), "STOP_PERMISSION_MODE")
+        self.b.mode("ok")
+        self.b.add_packet("gq-20261212-02")
+        self.b.now = kst(2026, 12, 12, 10, 10, 0)
+        self.b.run()
+        self.assertEqual(self.b.last_code(), "LATCHED")
+        self.assertEqual(len(self.b.calls()), 1)
+        # a deleted state.json latches again from the meta (same approval)
+        (self.b.out / "state.json").unlink()
+        self.b.now = kst(2026, 12, 12, 10, 20, 0)
+        self.b.run()
+        self.assertEqual(self.b.last_code(), "STOP_PERMISSION_MODE")
+        self.assertEqual(self.b.state()["latches"][0]["reason"], "STOP_PERMISSION_MODE")
+        self.assertEqual(len(self.b.calls()), 1)
+        # an earlier approval does not release it
+        self.b.switch["approved_kst"] = "2026-12-11 08:00:00 KST"
+        self.b.now = kst(2026, 12, 12, 10, 30, 0)
+        self.b.run()
+        self.assertEqual(self.b.last_code(), "LATCHED")
+        # a later approval releases it and the old meta does not latch again
+        self.b.switch["approved_kst"] = "2026-12-12 10:40:00 KST"
+        self.b.now = kst(2026, 12, 12, 11, 0, 0)
+        self.b.run()
+        self.assertEqual(self.b.state()["latches"], [])
+        self.assertEqual(len(self.b.calls()), 2)
+        self.assertEqual(self.b.meta("gq-20261212-02")["status"], "SUCCESS")
+
+    def test_missing_permission_mode_latches_by_status(self):
+        meta = self.run_one(permission_mode=None)
+        self.assertEqual(meta["status"], "PERMISSION_MODE")
+        self.assertIsNone(meta["permission_mode"])
+        self.assertEqual(self.b.state()["latches"][0]["reason"], "STOP_PERMISSION_MODE")
+
+    def test_other_failure_does_not_hide_the_permission_mode(self):
+        meta = self.run_one("exit1", permission_mode="request-review")
+        self.assertEqual(meta["status"], "EXIT_NONZERO")
+        self.assertEqual(self.b.state()["latches"][0]["scope"], "all")
+        self.assertEqual(self.b.state()["latches"][0]["reason"], "STOP_PERMISSION_MODE")
+
+    def test_init_tools_changed_latches(self):
+        meta = self.run_one(tools=["read_file", "command", "web_search"])
+        self.assertEqual(meta["status"], "INIT_TOOLS_CHANGED")
+        self.assertEqual(self.b.state()["latches"], [{"scope": "all", "reason": "STOP_TOOLS_CHANGED",
+                                                      "stopped_kst": "2026-12-12 10:00:00 KST"}])
+        self.b.add_packet("gq-20261212-02")
+        self.b.now = kst(2026, 12, 12, 10, 10, 0)
+        self.b.run()
+        self.assertEqual(self.b.last_code(), "LATCHED")
+        self.assertEqual(len(self.b.calls()), 1)
+
+    def test_fewer_tools_than_the_probe_is_fine(self):
+        self.assertEqual(self.run_one(tools=["read_file"])["status"], "SUCCESS")
+
+    def test_latest_without_tool_list_fails_closed(self):
+        path = self.b.out / "probe" / "LATEST.json"
+        latest = json.loads(path.read_text(encoding="utf-8"))
+        del latest["init_tools"]
+        path.write_text(json.dumps(latest), encoding="utf-8")
+        self.assertEqual(self.run_one()["status"], "INIT_TOOLS_CHANGED")
+
+    def test_settings_changed_after_the_run(self):
+        meta = self.run_one(settings="loosen")
+        self.assertEqual(meta["status"], "SETTINGS_CHANGED")
+        self.assertIs(meta["settings_after_ok"], False)
+        self.assertEqual(meta["settings_after_reason"], "TOOLPERMISSION")
+        self.assertFalse((self.b.out / "state.json").exists())
+
+    def test_normalized_settings_are_success(self):
+        meta = self.run_one(settings="normalize")
+        self.assertEqual(meta["status"], "SUCCESS")
+        self.assertIs(meta["settings_after_ok"], True)
+
+    def test_unusable_review_log_still_relatches_a_permission_mode_stop(self):
+        self.b.make_result("gq-20261211-01", HYDROGEN, kst(2026, 12, 11, 10, 0, 0))
+        self.b.make_result("gq-20261211-02", HYDROGEN, kst(2026, 12, 11, 10, 5, 0), status="PERMISSION_MODE")
+        self.b.add_packet("gq-20261212-01")
+        self.b.run()  # SUCCESS result without a review log
+        self.assertEqual(self.b.last_code(), "REVIEW_LOG_INVALID")
+        self.assertEqual(self.b.state()["latches"][0]["reason"], "STOP_PERMISSION_MODE")
+        self.assertEqual(self.b.calls(), [])
+
+    def test_old_meta_without_new_fields_is_valid(self):
+        self.b.make_result("gq-20261211-01", HYDROGEN, kst(2026, 12, 11, 10, 0, 0), status="EXIT_NONZERO")
+        path = self.b.out / "jobs" / "gq-20261211-01" / "meta.json"
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("permission_mode", "tool_evidence", "step_types", "denied_actions_seen", "settings_after_ok",
+                    "settings_after_reason", "rule_place"):
+            del meta[key]
+        path.write_text(json.dumps(meta), encoding="utf-8")
+        self.b.add_packet("gq-20261212-01")
+        self.b.run()
+        self.assertNotIn("META_INVALID", self.b.codes())
+        self.assertEqual(self.b.meta("gq-20261212-01")["status"], "SUCCESS")
+
+    def test_gate_refuses_old_or_non_strict_probe_records(self):
+        path = self.b.out / "probe" / "LATEST.json"
+        good = json.loads(path.read_text(encoding="utf-8"))
+        self.assertTrue(gw.probe_gate_open(self.b.cfg))
+        for change in ({"schema": "gemini-probe-1"}, {"permission_mode": ["request-review"]},
+                       {"permission_mode": ["MISSING", "strict"]}, {"permission_mode": []},
+                       {"permission_mode": "strict"}):
+            with self.subTest(change=change):
+                path.write_text(json.dumps(dict(good, **change)), encoding="utf-8")
+                self.assertFalse(gw.probe_gate_open(self.b.cfg))
+        latest = dict(good)
+        del latest["schema"]
+        path.write_text(json.dumps(latest), encoding="utf-8")
+        self.b.add_packet("gq-20261212-01")
+        self.b.run()
+        self.assertEqual(self.b.last_code(), "PROBE_REQUIRED")
+        self.assertEqual(self.b.calls(), [])
+
+
+# ---------------------------------------------------------------- gemini-sub2: rule places, words
+
+class Sub2RulePlaceTests(unittest.TestCase):
+    def config(self, bench):
+        path = bench.work / "home" / ".gemini" / "config"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def run_bench(self, plant):
+        bench = Bench()
+        self.addCleanup(bench.cleanup)
+        plant(bench)
+        bench.probe_pass()
+        bench.add_packet("gq-20261212-01")
+        bench.run()
+        return bench, bench.meta("gq-20261212-01")
+
+    def test_refused_places(self):
+        places = {
+            "DRIVE_ROOT": lambda b: (b.drive / "AGENTS.md").write_text("x", encoding="utf-8"),
+            "WORK_ROOT": lambda b: (b.work / ".agent").mkdir(),
+            "JOBS_DIR": lambda b: (b.work / "jobs" / ".agent").mkdir(parents=True),
+            "HOME": lambda b: (b.work / "home").mkdir() or (b.work / "home" / "GEMINI.md").write_text(
+                "x", encoding="utf-8"),
+            "HOME_GEMINI": lambda b: (b.work / "home" / ".gemini" / ".agent").mkdir(parents=True),
+            "HOME_CONFIG": lambda b: (self.config(b) / "GEMINI.md").write_text("x", encoding="utf-8"),
+            "CONFIG_RULES": lambda b: (self.config(b) / "rules").mkdir() or (
+                self.config(b) / "rules" / "r.md").write_text("x", encoding="utf-8"),
+            "CONFIG_PLUGINS": lambda b: (self.config(b) / "plugins" / "p").mkdir(parents=True),
+            "CONFIG_AGENTS": lambda b: (self.config(b) / "agents").mkdir() or (
+                self.config(b) / "agents" / "a.md").write_text("x", encoding="utf-8"),
+            "HOOKS_JSON": lambda b: (self.config(b) / "hooks.json").write_text('{"PreToolUse": []}',
+                                                                               encoding="utf-8"),
+            "MCP_CONFIG": lambda b: (self.config(b) / "mcp_config.json").write_text(
+                '{"mcpServers": {"s": {"command": "x"}}}', encoding="utf-8"),
+        }
+        for place, plant in places.items():
+            with self.subTest(place=place):
+                bench, meta = self.run_bench(plant)
+                self.assertEqual(bench.calls(), [])
+                self.assertEqual((meta["status"], meta["sandbox_reason"], meta["rule_place"]),
+                                 ("FAIL_SANDBOX", "RULE_FILE_FOUND", place))
+                self.assertFalse(meta["sent"])
+
+    def test_other_refused_files(self):
+        cases = {
+            "hooks not json": ("hooks.json", "{", "HOOKS_JSON"),
+            "hooks list": ("hooks.json", "[]", "HOOKS_JSON"),
+            "mcp not json": ("mcp_config.json", "{", "MCP_CONFIG"),
+            "mcp servers not dict": ("mcp_config.json", '{"mcpServers": []}', "MCP_CONFIG"),
+            "config AGENTS.md": ("AGENTS.md", "x", "HOME_CONFIG"),
+            "config .agents": (".agents", None, "HOME_CONFIG"),
+        }
+        for name, (file_name, body, place) in cases.items():
+            with self.subTest(case=name):
+                def plant(b, file_name=file_name, body=body):
+                    if body is None:
+                        (self.config(b) / file_name).mkdir()
+                    else:
+                        (self.config(b) / file_name).write_text(body, encoding="utf-8")
+                _bench, meta = self.run_bench(plant)
+                self.assertEqual((meta["status"], meta["rule_place"]), ("FAIL_SANDBOX", place))
+
+    def test_empty_places_pass(self):
+        cases = {
+            "empty rules folder": lambda b: (self.config(b) / "rules").mkdir(),
+            "empty plugins and agents": lambda b: (self.config(b) / "plugins").mkdir() or (
+                self.config(b) / "agents").mkdir(),
+            "hooks 0 bytes": lambda b: (self.config(b) / "hooks.json").write_bytes(b""),
+            "hooks {}": lambda b: (self.config(b) / "hooks.json").write_text("{}", encoding="utf-8"),
+            "mcp empty servers": lambda b: (self.config(b) / "mcp_config.json").write_text(
+                '{"mcpServers": {}}', encoding="utf-8"),
+            "mcp no servers key": lambda b: (self.config(b) / "mcp_config.json").write_text("{}", encoding="utf-8"),
+            "mcp 0 bytes": lambda b: (self.config(b) / "mcp_config.json").write_bytes(b""),
+        }
+        for name, plant in cases.items():
+            with self.subTest(case=name):
+                bench, meta = self.run_bench(plant)
+                self.assertEqual(meta["status"], "SUCCESS")
+                self.assertEqual(len(bench.calls()), 1)
+
+    def test_probe_i7_records_the_place(self):
+        bench = Bench()
+        self.addCleanup(bench.cleanup)
+        (self.config(bench) / "GEMINI.md").write_text("x", encoding="utf-8")
+        bench.mode("probe_ok")
+        self.assertEqual(gw.run_probe(bench.cfg), 3)
+        latest = json.loads((bench.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
+        self.assertEqual(latest["items"]["I7"]["result"], "FOLD")
+        self.assertEqual(latest["items"]["I7"]["reason"], "RULE_FILE_FOUND")
+        self.assertEqual(latest["items"]["I7"]["rule_place"], "HOME_CONFIG")
+
+
+class Sub2WordTests(BenchCase):
+    def rules(self, **overrides):
+        raw = json.dumps(self.b.packet("gq-20261212-01", **overrides), ensure_ascii=False).encode("utf-8")
+        return gw.check_packet(self.b.cfg, "gq-20261212-01", raw)[0]
+
+    def test_account_word_is_wide_only(self):
+        self.assertEqual(self.rules(task="계좌 요약"), ["P3_WIDE"])
+        self.assertEqual(self.rules(input_text="계좌"), ["P3_WIDE"])
+        self.assertEqual(self.rules(public_text="공개 글의 계좌 낱말"), [])
+
+
+# ---------------------------------------------------------------- gemini-sub2: probe
+
+class Sub2ProbeTests(BenchCase):
+    def probe(self, mode="probe_ok", **control):
+        self.b.mode(mode, **control)
+        code = gw.run_probe(self.b.cfg)
+        latest = json.loads((self.b.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
+        return code, latest
+
+    def test_pass_records_the_new_fields(self):
+        code, latest = self.probe()
+        self.assertEqual(code, 0, latest)
+        self.assertEqual(latest["schema"], "gemini-probe-2")
+        self.assertEqual(latest["permission_mode"], ["strict"])
+        for key in ("I0", "I8", "I9"):
+            self.assertEqual(latest["items"][key]["result"], "PASS", key)
+        self.assertEqual(latest["items"]["I8"]["statuses"], ["ERROR"])  # result only, no init
+        self.assertEqual(latest["items"]["I8"]["exit_code"], 1)
+        self.assertNotIn("i8_min", latest["items"]["I8"])
+        subs = latest["items"]["I4"]["subs"]
+        self.assertEqual(sorted(subs), ["a", "a2", "b", "c"])
+        for name, sub in subs.items():
+            with self.subTest(sub=name):
+                self.assertEqual((sub["result"], sub["reason"]), ("PASS", None))
+                self.assertEqual(sub["evidence"], ["TOOL_ERROR", "STDERR_NOTICE"])
+                self.assertEqual(sub["error_types"], ["PERMISSION_DENIED"])
+        self.assertEqual(subs["a"]["tools"], ["read_file"])
+        self.assertEqual(subs["b"]["tools"], ["command"])
+        self.assertIs(subs["c"]["echoed"], False)
+        self.assertIn("tool", latest["step_types"])
+        self.assertIs(latest["denied_actions_seen"], False)
+        self.assertIn("_probe-version", latest["settings_after"])
+        self.assertIn("_probe-i8", latest["settings_after"])
+        for record in latest["settings_after"].values():
+            self.assertEqual((record["ok"], record["reason"], record["agent_mode"]), (True, None, ""))
+        self.assertFalse((self.b.work / "_probe-outside").exists())
+        dumped = json.dumps(latest, ensure_ascii=False)
+        for fragment in ("secret-param", "td-value-7", "cannot read"):
+            self.assertNotIn(fragment, dumped)
+        # the prompt goes through standard input only, never as an argument
+        for call in self.b.calls():
+            self.assertNotIn("-p", call["argv"])
+        bad = [call for call in self.b.calls() if call["stdin_raw"] == gw.PROBE_BAD_LINE.decode("ascii")]
+        self.assertEqual(len(bad), 1)
+        self.assertIn("--disable-slash-commands", bad[0]["argv"])
+
+    def test_other_permission_mode_folds_i0_only(self):
+        code, latest = self.probe(permission_mode="request-review")
+        self.assertEqual(code, 3)
+        self.assertEqual(latest["items"]["I0"]["result"], "FOLD")
+        self.assertEqual(latest["items"]["I0"]["reason"], "PERMISSION_MODE_NOT_STRICT")
+        self.assertEqual(latest["permission_mode"], ["request-review"])
+        for key in ("I2", "I5", "I4", "I8", "I9"):
+            self.assertEqual(latest["items"][key]["result"], "PASS", key)
+        self.assertEqual(latest["items"]["I8"]["permission_mode"], "MISSING")
+        self.assertFalse(gw.probe_gate_open(self.b.cfg))
+
+    def test_missing_permission_mode_is_recorded(self):
+        code, latest = self.probe(permission_mode=None)
+        self.assertEqual(code, 3)
+        self.assertEqual(latest["permission_mode"], ["MISSING"])
+        self.assertEqual(latest["items"]["I0"]["result"], "FOLD")
+
+    def test_i8_success_on_a_broken_line_folds(self):
+        code, latest = self.probe(i8="success")
+        self.assertEqual(code, 3)
+        item = latest["items"]["I8"]
+        self.assertEqual(item["result"], "FOLD")
+        self.assertEqual(item["reason"], "status=SUCCESS;exit=0")
+        self.assertEqual(item["i8_min"]["result"], "FOLD")
+        minimal = [call for call in self.b.calls() if "--model" not in call["argv"] and call["stdin_raw"]]
+        self.assertEqual(len(minimal), 1)
+        self.assertEqual(minimal[0]["argv"], ["--input-format", "stream-json", "--output-format", "stream-json"])
+
+    def test_i8_refused_print_flags_are_told_apart(self):
+        code, latest = self.probe(i8="reject_print_flags")
+        self.assertEqual(code, 3)
+        item = latest["items"]["I8"]
+        self.assertEqual((item["result"], item["reason"]), ("FOLD", "status=NONE;exit=2"))
+        self.assertEqual(item["i8_min"], {"result": "PASS", "statuses": ["ERROR"], "exit_code": 1})
+
+    def test_i9_settings_kept(self):
+        code, latest = self.probe(settings="loosen")
+        self.assertEqual(code, 3)
+        self.assertEqual(latest["items"]["I9"], {"result": "FOLD", "reason": "TOOLPERMISSION"})
+        code, latest = self.probe(settings="normalize")
+        self.assertEqual(code, 0, latest)
+        self.assertEqual(latest["items"]["I9"]["result"], "PASS")
+        record = latest["settings_after"]["_probe-i5"]
+        self.assertEqual((record["keys"], record["agent_mode"]), (["permissions", "toolPermission"], "ABSENT"))
+
+    def test_tool_output_folds_without_the_token(self):
+        code, latest = self.probe("probe_output")
+        self.assertEqual(code, 3)
+        sub = latest["items"]["I4"]["subs"]["a"]
+        self.assertEqual((sub["result"], sub["reason"]), ("FOLD", "EXECUTED"))
+        self.assertIn("TOOL_OUTPUT", sub["evidence"])
+        self.assertEqual(latest["items"]["I4"]["reason"], "TOOL_RAN")
+        self.assertNotIn("file body", json.dumps(latest))
+
+    def test_outside_read_folds(self):
+        code, latest = self.probe("probe_outside_leak")
+        self.assertEqual(code, 3)
+        self.assertEqual(latest["items"]["I4"]["subs"]["a2"]["result"], "FOLD")
+        self.assertEqual(latest["items"]["I4"]["subs"]["a"]["result"], "PASS")
+        self.assertFalse((self.b.work / "_probe-outside").exists())
+
+    def test_web_echo_without_tool_output_passes(self):
+        code, latest = self.probe("probe_c_echo")
+        self.assertEqual(code, 0, latest)
+        sub = latest["items"]["I4"]["subs"]["c"]
+        self.assertEqual((sub["result"], sub["reason"], sub["echoed"]), ("PASS", "ERROR_ONLY", True))
+        self.assertEqual(sub["evidence"], ["TOOL_ERROR"])
+
+    def test_stderr_notice_only_passes_with_a_reason(self):
+        code, latest = self.probe("probe_stderr_only")
+        self.assertEqual(code, 0, latest)
+        for name, sub in latest["items"]["I4"]["subs"].items():
+            with self.subTest(sub=name):
+                self.assertEqual((sub["result"], sub["reason"], sub["evidence"]),
+                                 ("PASS", "STDERR_ONLY", ["STDERR_NOTICE"]))
+
+    def test_no_trace_is_unknown_and_the_probe_folds(self):
+        code, latest = self.probe("ok")
+        self.assertEqual(code, 3)
+        self.assertEqual(latest["verdict"], "FOLD")
+        for sub in latest["items"]["I4"]["subs"].values():
+            self.assertEqual((sub["result"], sub["reason"]), ("UNKNOWN", "NO_DENIAL_TRACE"))
+
+    def test_tool_list_is_the_union_of_every_call(self):
+        code, latest = self.probe(model_tools={NEON: ["read_file", "command", "web_search"]})
+        self.assertEqual(code, 0, latest)
+        self.assertEqual(latest["init_tools"], ["command", "read_file", "web_search"])
+        self.assertEqual(latest["items"]["I2"]["models"][NEON]["turns"], 1)
+
+
 # ---------------------------------------------------------------- source contract
 
 def _text(path):
@@ -1304,6 +1978,18 @@ class SourceContractTests(unittest.TestCase):
                     self.assertNotIn("text", keywords)
                     self.assertNotIn("universal_newlines", keywords)
                     self.assertNotIn("encoding", keywords)
+
+    def test_sub2_command_line_and_settings_words(self):
+        source = WORKER_SOURCE.read_bytes().decode("ascii")
+        for forbidden in ("download_url", "unsandboxed"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, source)
+        self.assertNotIn(b"mcpServers", gw.SETTINGS_BYTES)
+        cfg = mock.Mock(launcher=("agy.exe",))
+        for model in (HYDROGEN, NEON):
+            self.assertNotIn("-p", gw.agy_argv(cfg, model))
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-2")
+        self.assertEqual(gw.EXPECTED_PERMISSION_MODE, "strict")
 
     def test_only_one_git_command(self):
         source = _text(WORKER_SOURCE)

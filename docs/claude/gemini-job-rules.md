@@ -73,3 +73,5 @@
 - 걸쇠(`workspace/outputs/gemini/state.json`, `STOP_REJECT_RATE`·`STOP_LEAK`)는 검수 기록·state 파일을 고치거나 지워도 풀리지 않는다. **걸쇠가 걸린 시각보다 늦은 새 켜기 승인으로만 풀린다.** 유출 판정은 결과 meta의 `leak_flag`에도 남아 같은 승인 기간에는 다시 걸린다.
 - probe(`run_gemini_worker.ps1 -Probe`, 사장 터미널)가 PASS가 아니거나 agy·설정 파일이 바뀌면 워커는 `PROBE_REQUIRED`로 아무것도 보내지 않는다. probe가 FOLD면 사장실이 '손 방식만' 남길지 사장에게 묻는다(설계 11절).
 - 로그: `workspace/outputs/gemini/logs/<yyyyMMdd>.log`(ASCII 한 줄씩 — 시각·id·상태 코드·종료 코드).
+- 검수 중 `UNSAFE_LEAK`을 발견하면 검수 줄을 쓰는 것과 **같은 때 STOP 파일도 만든다**. 전송은 됐지만 SUCCESS가 아닌 건(검수 줄을 쓸 수 없음)이나 옛 승인 기간 결과에서 발견해도 STOP 파일을 만들고 사장에게 🔴로 알린다(이 두 경우는 걸쇠가 기계로 잡지 못한다).
+- 로그·meta에 `PERMISSION_MODE`·`INIT_TOOLS_CHANGED`·`SETTINGS_CHANGED`·`TOOL_STEP`이 보이면 STOP 파일을 만들고 원인을 확인한다. 앞의 둘은 워커가 전체 걸쇠(`STOP_PERMISSION_MODE`·`STOP_TOOLS_CHANGED`)도 걸며, `-Probe`를 다시 PASS시킨 뒤 새 켜기 승인으로만 풀린다.

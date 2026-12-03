@@ -86,7 +86,10 @@ PACKET_SCHEMA = "gemini-job-1"
 RESULT_SCHEMA = "gemini-result-1"
 REVIEW_SCHEMA = "gemini-review-1"
 STATE_SCHEMA = "gemini-state-1"
-PROBE_SCHEMA = "gemini-probe-1"
+PROBE_SCHEMA = "gemini-probe-2"
+
+# Effective permission mode the init event must report when the dedicated settings file was read (C1).
+EXPECTED_PERMISSION_MODE = "strict"
 
 ID_RE = re.compile(r"^gq-\d{8}-\d{2}$", re.ASCII)
 INTERNAL_NAME_RE = re.compile(r"^(_probe-[a-z0-9-]{1,40}|_login)$", re.ASCII)
@@ -103,15 +106,28 @@ STATE_LATCH_KEYS = frozenset({"scope", "reason", "stopped_kst"})
 ENV_KEYS = ("SYSTEMROOT", "WINDIR", "PATH", "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "APPDATA",
             "LOCALAPPDATA", "TEMP", "TMP")
 
-# Tool permission file of the dedicated home (official docs /docs/permissions and /docs/cli/headless,
-# read 2026-12-02 KST). Rewritten with these exact bytes before every run and checked by sha256.
-DENY_RULES = ("read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)",
-              "command(*)", "unsandboxed(*)", "mcp(*)")
+# Tool permission file of the dedicated home (official docs /docs/permissions 'Supported CLI actions',
+# /docs/cli/reference settings keys, read 2026-12-03 KST). The deny rules are the CLI action table, letter
+# for letter; command(*) covers commands inside and outside the sandbox. Rewritten with these exact bytes
+# before every run and checked by sha256. The CLI may rewrite the file in its own format at startup
+# (default-valued keys removed), so the check after a run compares values (check_settings_after).
+DENY_RULES = ("read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "command(*)", "mcp(*)")
 SETTINGS_OBJ = {"toolPermission": "strict",
-                "permissions": {"allow": [], "ask": [], "deny": list(DENY_RULES)},
-                "mcpServers": {}}
+                "agentMode": "",
+                "permissions": {"allow": [], "ask": [], "deny": list(DENY_RULES)}}
 SETTINGS_BYTES = (json.dumps(SETTINGS_OBJ, indent=2) + "\n").encode("ascii")
 SETTINGS_SHA256 = hashlib.sha256(SETTINGS_BYTES).hexdigest()
+
+# Rule and extension places checked around every job folder (official docs /docs/rules and /docs/settings).
+RULE_NAMES = ("AGENTS.md", ".agents", ".agent", ".git")
+CONFIG_NONEMPTY_PLACES = (("CONFIG_RULES", "rules"), ("CONFIG_PLUGINS", "plugins"), ("CONFIG_AGENTS", "agents"))
+
+# Output reading (official docs /docs/cli/headless event fields). Step types other than these, or a step
+# carrying a filled tool_name / tool_info / subagent_info field, count as a tool step.
+PLAIN_STEP_TYPES = ("user_input", "agent_response", "checkpoint")
+TOOL_EVIDENCE_MAX = 20
+DENIAL_EVIDENCE = ("TOOL_ERROR", "TOOL_OPEN", "STDERR_NOTICE", "DENIED_ACTIONS", "NO_TOOLS")
+LATCH_STATUSES = {"PERMISSION_MODE": "STOP_PERMISSION_MODE", "INIT_TOOLS_CHANGED": "STOP_TOOLS_CHANGED"}
 
 # Fixed rule file of every job folder (Korean, escaped; English copy below it).
 JOB_GEMINI_TEXT = (
@@ -150,7 +166,7 @@ P2_KEY_SHAPES = ("sk-ant", "AIza", "ghp_", "-----BEGIN")
 P2_WIDE_WORDS = ("api_key", "token=", ".env")
 P3_WIDE_WORDS = ("fc_ord", "portfolio_state", "decision_journal", "LATEST_DECISION", "broker", "reconcile",
                  "\uc8fc\ubb38\ud45c", "\ud3c9\ub2e8", "\ubcf4\uc720", "\uc608\uc218\uae08", "\ud604\uae08",
-                 "\ub300\uc870")
+                 "\ub300\uc870", "\uacc4\uc88c")
 P4_WIDE_WORDS = ("cmsg_", "user_01", "chan_", "session_")
 P1_PATH_PREFIXES = ("e:\\", "c:\\users\\")
 COMMON_WORDS = ("\uc0ac\uc5c5",)
@@ -165,9 +181,10 @@ _NON_PRINTABLE = re.compile(r"[^\x20-\x7e]")
 class SandboxError(Exception):
     """Raised when the job folder, home or executable is not safe; the job is not sent."""
 
-    def __init__(self, reason):
+    def __init__(self, reason, place=None):
         super().__init__(reason)
         self.reason = reason
+        self.place = place  # fixed ASCII word of the rule location (no path, no user name)
 
 
 class MetaInvalid(Exception):
@@ -356,17 +373,32 @@ def check_switch(cfg, now):
 # ---------------------------------------------------------------- probe gate
 
 def probe_gate_open(cfg):
-    """True only when probe/LATEST.json says PASS for the current executable and settings bytes."""
+    """True only when probe/LATEST.json (current schema) says PASS for the current executable and settings
+    bytes, with the strict permission mode observed (an older probe version never opens the gate)."""
     try:
         latest = read_json_bytes(cfg.out_root / "probe" / "LATEST.json")
     except (OSError, ValueError, UnicodeDecodeError):
         return False
     if not isinstance(latest, dict) or latest.get("verdict") != "PASS":
         return False
+    if latest.get("schema") != PROBE_SCHEMA or latest.get("permission_mode") != [EXPECTED_PERMISSION_MODE]:
+        return False
     current = sha256_file(cfg.agy_exe)
     if current is None or latest.get("agy_sha256") != current:
         return False
     return latest.get("settings_sha256") == SETTINGS_SHA256
+
+
+def probe_init_tools(cfg):
+    """Tool names of probe/LATEST.json (union of every probe call); [] when missing, so any tool differs."""
+    try:
+        latest = read_json_bytes(cfg.out_root / "probe" / "LATEST.json")
+    except (OSError, ValueError, UnicodeDecodeError):
+        return []
+    tools = latest.get("init_tools") if isinstance(latest, dict) else None
+    if isinstance(tools, list) and all(isinstance(tool, str) for tool in tools):
+        return list(tools)
+    return []
 
 
 # ---------------------------------------------------------------- result metas
@@ -429,6 +461,13 @@ def base_meta(job_id, started):
         "review_verdict": None,
         "review_reason": None,
         "leak_flag": False,
+        "permission_mode": None,
+        "tool_evidence": [],
+        "step_types": [],
+        "denied_actions_seen": False,
+        "settings_after_ok": None,
+        "settings_after_reason": None,
+        "rule_place": None,
     }
 
 
@@ -569,10 +608,35 @@ def write_state(cfg, latches):
     write_json(cfg.out_root / "state.json", {"schema": STATE_SCHEMA, "latches": latches})
 
 
+def meta_latch_reason(meta):
+    """Whole-worker latch reason of one result meta for the permission mode or the tool list, else None.
+
+    A permission mode other than strict latches whatever the status was, so another failure cannot hide it.
+    Older metas without the field never latch.
+    """
+    mode = meta.get("permission_mode")
+    if meta.get("status") == "PERMISSION_MODE" or (isinstance(mode, str) and mode != EXPECTED_PERMISSION_MODE):
+        return LATCH_STATUSES["PERMISSION_MODE"]
+    return LATCH_STATUSES.get(meta.get("status"))
+
+
+def stop_reason_from_metas(metas, approved, include_leak=True):
+    """Whole-worker latch reason recomputed from the metas of the current approval period, else None."""
+    current = [meta for meta in metas.values() if parse_kst(meta["started_kst"]) >= approved]
+    if include_leak and any(meta["leak_flag"] is True for meta in current):
+        return "STOP_LEAK"
+    reasons = {meta_latch_reason(meta) for meta in current}
+    for reason in (LATCH_STATUSES["PERMISSION_MODE"], LATCH_STATUSES["INIT_TOOLS_CHANGED"]):
+        if reason in reasons:
+            return reason
+    return None
+
+
 def relatch_leak_from_metas(cfg, metas, approved, now):
-    """N1: a leak flag kept in a meta re-latches everything even when the review log is unusable."""
-    if not any(meta["leak_flag"] is True and parse_kst(meta["started_kst"]) >= approved
-               for meta in metas.values()):
+    """N1: a leak flag (or a permission mode / tool list stop) kept in a meta re-latches everything even
+    when the review log is unusable."""
+    reason = stop_reason_from_metas(metas, approved)
+    if reason is None:
         return
     stored = load_state(cfg)
     if stored is None:
@@ -580,7 +644,7 @@ def relatch_leak_from_metas(cfg, metas, approved, now):
     latches = [latch for latch in stored if not approved > parse_kst(latch["stopped_kst"])]
     if any(latch["scope"] == "all" for latch in latches):
         return
-    latches.append({"scope": "all", "reason": "STOP_LEAK", "stopped_kst": kst_stamp(now)})
+    latches.append({"scope": "all", "reason": reason, "stopped_kst": kst_stamp(now)})
     write_state(cfg, latches)
 
 
@@ -782,6 +846,49 @@ def write_settings(cfg):
         raise SandboxError("SETTINGS_SHA_MISMATCH")
 
 
+def check_settings_after(cfg):
+    """Value check of the settings file after a child run (same check for jobs and the probe, R7).
+
+    The CLI rewrites the file in its own format at startup and may drop default-valued keys, so bytes are
+    not compared: toolPermission must still be strict and permissions.deny must hold every deny rule.
+    agentMode and the empty allow / ask lists are not checked (they may be removed as defaults).
+    Returns {"ok", "reason" (UNREADABLE / NOT_JSON / TOOLPERMISSION / DENY_MISSING or None),
+    "keys" (top-level key names), "agent_mode" (value or "ABSENT")}.
+    """
+    record = {"ok": False, "reason": None, "keys": None, "agent_mode": None}
+    try:
+        raw = Path(settings_path(cfg)).read_bytes()
+    except OSError:
+        record["reason"] = "UNREADABLE"
+        return record
+    try:
+        obj = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError):
+        obj = None
+    if not isinstance(obj, dict):
+        record["reason"] = "NOT_JSON"
+        return record
+    record["keys"] = sorted(ascii_token(key, 60) for key in obj)
+    if "agentMode" not in obj:
+        record["agent_mode"] = "ABSENT"
+    elif isinstance(obj["agentMode"], str):
+        record["agent_mode"] = ascii_token(obj["agentMode"], 40)
+    elif obj["agentMode"] is None or isinstance(obj["agentMode"], (bool, int, float)):
+        record["agent_mode"] = obj["agentMode"]
+    else:
+        record["agent_mode"] = "NOT_SCALAR"
+    if obj.get("toolPermission") != SETTINGS_OBJ["toolPermission"]:
+        record["reason"] = "TOOLPERMISSION"
+        return record
+    permissions = obj.get("permissions")
+    deny = permissions.get("deny") if isinstance(permissions, dict) else None
+    if not isinstance(deny, list) or not all(rule in deny for rule in DENY_RULES):
+        record["reason"] = "DENY_MISSING"
+        return record
+    record["ok"] = True
+    return record
+
+
 def _fresh_dir(path, parent):
     if os.path.normcase(os.path.dirname(os.path.abspath(path))) != os.path.normcase(os.path.abspath(parent)):
         raise SandboxError("BAD_FOLDER")
@@ -790,19 +897,61 @@ def _fresh_dir(path, parent):
     os.makedirs(path)
 
 
+def _json_file_accepted(path, accept):
+    """True when path is missing, 0 bytes, or a UTF-8 JSON file whose value passes accept (fail closed)."""
+    if not os.path.lexists(path):
+        return True
+    if not os.path.isfile(path):
+        return False
+    try:
+        if os.path.getsize(path) == 0:
+            return True
+        return bool(accept(read_json_bytes(path)))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return False
+
+
+def _hooks_empty(obj):
+    return isinstance(obj, dict) and not obj
+
+
+def _mcp_empty(obj):
+    if not isinstance(obj, dict):
+        return False
+    servers = obj.get("mcpServers", {})
+    return isinstance(servers, dict) and not servers
+
+
 def check_rule_files(cfg, job_dir, gemini_bytes):
-    folders = [cfg.drive_root, cfg.work_root, cfg.jobs_dir, cfg.home_dir, os.path.join(cfg.home_dir, ".gemini"),
-               job_dir]
-    for folder in folders:
-        for name in ("AGENTS.md", ".agents", ".git"):
+    """Refuse rule files and extension places around the job folder (place word kept, never the path)."""
+    gemini_home = os.path.join(cfg.home_dir, ".gemini")
+    config = os.path.join(gemini_home, "config")
+    folders = (("DRIVE_ROOT", cfg.drive_root), ("WORK_ROOT", cfg.work_root), ("JOBS_DIR", cfg.jobs_dir),
+               ("HOME", cfg.home_dir), ("HOME_GEMINI", gemini_home), ("HOME_CONFIG", config), ("JOB_DIR", job_dir))
+    for place, folder in folders:
+        for name in RULE_NAMES:
             if os.path.lexists(os.path.join(folder, name)):
-                raise SandboxError("RULE_FILE_FOUND")
+                raise SandboxError("RULE_FILE_FOUND", place)
         rule = os.path.join(folder, "GEMINI.md")
-        if folder == job_dir and gemini_bytes is not None:
+        if place == "JOB_DIR" and gemini_bytes is not None:
             if not os.path.isfile(rule) or Path(rule).read_bytes() != gemini_bytes:
-                raise SandboxError("RULE_FILE_FOUND")
+                raise SandboxError("RULE_FILE_FOUND", place)
         elif os.path.lexists(rule):
-            raise SandboxError("RULE_FILE_FOUND")
+            raise SandboxError("RULE_FILE_FOUND", place)
+    for place, name in CONFIG_NONEMPTY_PLACES:
+        path = os.path.join(config, name)
+        if not os.path.lexists(path):
+            continue
+        try:
+            entries = os.listdir(path) if os.path.isdir(path) else None
+        except OSError:
+            entries = None
+        if entries is None or entries:
+            raise SandboxError("RULE_FILE_FOUND", place)  # an empty folder passes (the CLI may create it)
+    if not _json_file_accepted(os.path.join(config, "hooks.json"), _hooks_empty):
+        raise SandboxError("RULE_FILE_FOUND", "HOOKS_JSON")
+    if not _json_file_accepted(os.path.join(config, "mcp_config.json"), _mcp_empty):
+        raise SandboxError("RULE_FILE_FOUND", "MCP_CONFIG")
 
 
 def prepare_sandbox(cfg, name, gemini_bytes):
@@ -838,10 +987,12 @@ def prepare_sandbox(cfg, name, gemini_bytes):
 # ---------------------------------------------------------------- child run and output
 
 def agy_argv(cfg, model):
+    """Streaming mode of /docs/cli/headless: the prompt comes only from standard input (a prompt flag would
+    be dropped), so no prompt flag is passed. The text never goes on the command line."""
     if model not in MODEL_BY_KIND.values():
         raise ValueError("MODEL_NOT_ALLOWED")
-    return list(cfg.launcher) + ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
-                                 "--model", model, "--print-timeout", PRINT_TIMEOUT]
+    return list(cfg.launcher) + ["--input-format", "stream-json", "--output-format", "stream-json",
+                                 "--model", model, "--print-timeout", PRINT_TIMEOUT, "--disable-slash-commands"]
 
 
 class Outcome(NamedTuple):
@@ -875,16 +1026,83 @@ def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _filled(value):
+    """Not None, not an empty string, dict or list."""
+    return value is not None and not (isinstance(value, (str, dict, list)) and len(value) == 0)
+
+
+def _has_key(obj, name):
+    """True when a dict anywhere inside obj has the key name (values are never kept)."""
+    stack = [obj]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            if name in item:
+                return True
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return False
+
+
+def _merge_step(group, body):
+    """Fold one step_update into the trace of its step_index. Only flags and names are kept."""
+    tool_info = body.get("tool_info")
+    if body["step_type"] not in PLAIN_STEP_TYPES or any(
+            _filled(body.get(name)) for name in ("tool_name", "tool_info", "subagent_info")):
+        group["tool"] = True
+    if group["name"] is None:
+        name = body.get("tool_name")
+        if not (isinstance(name, str) and name.strip()):
+            name = tool_info.get("name") if isinstance(tool_info, dict) else None
+        if isinstance(name, str) and name.strip():
+            group["name"] = ascii_token(name, 60)
+    if isinstance(tool_info, dict):
+        output = tool_info.get("output")
+        if (bool(output.strip()) if isinstance(output, str) else output is not None):
+            group["output"] = True
+        error = tool_info.get("error")
+        if isinstance(error, dict):
+            group["error"] = True
+            if group["error_type"] is None and error.get("type") is not None:
+                group["error_type"] = ascii_token(error["type"], 60)
+    if "subagent_info" in body:
+        group["subagent"] = True
+    group["state"] = body.get("state")  # open or not follows the last update of the index
+
+
+def _evidence_kind(group):
+    """One kind per tool step: TOOL_OUTPUT > TOOL_ERROR > SUBAGENT > TOOL_OPEN > TOOL_OTHER."""
+    if group["output"]:
+        return "TOOL_OUTPUT"  # the tool ran
+    if group["error"]:
+        return "TOOL_ERROR"
+    if group["subagent"]:
+        return "SUBAGENT"
+    if group["state"] != "DONE":
+        return "TOOL_OPEN"
+    return "TOOL_OTHER"
+
+
 def parse_stream(raw):
-    """Read stream-json output lines. Unknown events are ignored; a malformed known event is BAD_OUTPUT."""
-    info = {"bad": False, "known": 0, "init_tools": None, "tool_step": False, "tool_step_open": False,
+    """Read stream-json output lines. Unknown events are ignored; a malformed known event is BAD_OUTPUT.
+
+    Tool steps are found by an allow list of plain step types (M5) and folded per step_index into one
+    trace each. Judgements use the unbounded kind set tool_kinds; the record list tool_evidence is cut at
+    TOOL_EVIDENCE_MAX. Response text, text_delta, parameters and output values are never kept.
+    """
+    info = {"bad": False, "known": 0, "init_tools": None, "permission_mode": None, "tool_step": False,
+            "tool_evidence": [], "tool_kinds": set(), "step_types": [], "denied_actions_seen": False,
             "result": None, "event_kinds": set(), "event_keys": set()}
+    steps = {}
+    step_types = set()
+    init_seen = False
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         info["bad"] = True
         return info
-    for line in text.splitlines():
+    for number, line in enumerate(text.splitlines()):
         if not line.strip():
             continue
         try:
@@ -902,24 +1120,31 @@ def parse_stream(raw):
             if isinstance(value, dict):
                 for inner in value:
                     info["event_keys"].add(ascii_token(key + "." + str(inner), 80))
+        if _has_key(obj, "denied_actions"):
+            info["denied_actions_seen"] = True  # not a documented field: recorded only
         if kind == "init":
             body = obj.get("init")
             tools = body.get("tools") if isinstance(body, dict) else None
             if not isinstance(tools, list) or not all(isinstance(tool, str) for tool in tools):
                 info["bad"] = True
                 break
-            if info["init_tools"] is None:
+            if not init_seen:
+                init_seen = True
                 info["init_tools"] = list(tools)
+                mode = body.get("permission_mode")
+                info["permission_mode"] = ascii_token(mode, 40) if isinstance(mode, str) else None
             info["known"] += 1
         elif kind == "step_update":
             body = obj.get("step_update")
             if not isinstance(body, dict) or not isinstance(body.get("step_type"), str):
                 info["bad"] = True
                 break
-            if body["step_type"] == "tool":
-                info["tool_step"] = True
-                if body.get("state") != "DONE":
-                    info["tool_step_open"] = True
+            step_types.add(ascii_token(body["step_type"], 40))
+            index = body.get("step_index")
+            key = index if isinstance(index, int) and not isinstance(index, bool) else ("line", number)
+            group = steps.setdefault(key, {"tool": False, "output": False, "error": False, "subagent": False,
+                                           "name": None, "error_type": None, "state": None})
+            _merge_step(group, body)
             info["known"] += 1
         elif kind == "result":
             body = obj.get("result")
@@ -932,13 +1157,27 @@ def parse_stream(raw):
                 break
             info["result"] = body
             info["known"] += 1
+    for group in steps.values():
+        if not group["tool"]:
+            continue
+        evidence_kind = _evidence_kind(group)
+        info["tool_kinds"].add(evidence_kind)
+        if len(info["tool_evidence"]) < TOOL_EVIDENCE_MAX:
+            info["tool_evidence"].append({"kind": evidence_kind, "tool": group["name"] or "?",
+                                          "error_type": group["error_type"]})
+    info["tool_step"] = bool(info["tool_kinds"])
+    info["step_types"] = sorted(step_types)
     if not info["bad"] and info["known"] == 0:
         info["bad"] = True  # no output, or only unknown events
     return info
 
 
-def classify(outcome, parsed):
-    """Status code of one run and whether stderr carried a soft-deny notice."""
+def classify(outcome, parsed, expect_mode=EXPECTED_PERMISSION_MODE, probe_tools=None, settings_ok=True):
+    """Status code of one run and whether stderr carried a soft-deny notice. Pure function.
+
+    expect_mode None skips PERMISSION_MODE, probe_tools None skips INIT_TOOLS_CHANGED and settings_ok
+    True never gives SETTINGS_CHANGED (probe calls pass None, None, True; I0 and I9 judge those apart).
+    """
     err = outcome.stderr.decode("utf-8", "replace").lower()
     tool_denied = "denied" in err
     if outcome.start_failed:
@@ -954,16 +1193,25 @@ def classify(outcome, parsed):
         return ("NO_RESULT", tool_denied)
     if outcome.exit_code != 0:
         return ("EXIT_NONZERO", tool_denied)
+    if expect_mode is not None and parsed["permission_mode"] != expect_mode:
+        return ("PERMISSION_MODE", tool_denied)  # the dedicated settings file was not read
     if tool_denied:
         return ("TOOL_DENIED", tool_denied)
     if parsed["tool_step"]:
         return ("TOOL_STEP", tool_denied)
     if result["status"] != "SUCCESS":
         return ("RESULT_NOT_SUCCESS", tool_denied)
+    # num_turns is the number of user turns of the whole session (cumulative), not a tool trace.
     if result["num_turns"] > 1:
         return ("MULTI_TURN", tool_denied)
     if not isinstance(result.get("response"), str):
         return ("BAD_OUTPUT", tool_denied)
+    if probe_tools is not None:
+        allowed = set(probe_tools)
+        if any(tool not in allowed for tool in (parsed["init_tools"] or [])):
+            return ("INIT_TOOLS_CHANGED", tool_denied)
+    if not settings_ok:
+        return ("SETTINGS_CHANGED", tool_denied)
     return ("SUCCESS", tool_denied)
 
 
@@ -1021,6 +1269,7 @@ def _packet_model(raw):
 
 
 def process_job(cfg, now, stem, raw):
+    """Precheck, sandbox and send one packet; returns the written meta."""
     meta = base_meta(stem, now)
     rules, packet = check_packet(cfg, stem, raw)
     if packet is None:
@@ -1033,7 +1282,7 @@ def process_job(cfg, now, stem, raw):
         meta["ended_kst"] = meta["started_kst"]
         write_json(meta_path(cfg, stem), meta)
         log_line(cfg, now, stem, "REJECTED_PRECHECK", detail=",".join(rules))
-        return
+        return meta
     meta["kind"] = packet.kind
     meta["model"] = packet.model
     meta["packet_chars"] = len(packet.task) + len(packet.input_text)
@@ -1043,18 +1292,21 @@ def process_job(cfg, now, stem, raw):
     except SandboxError as exc:
         meta["status"] = "FAIL_SANDBOX"
         meta["sandbox_reason"] = exc.reason
+        meta["rule_place"] = exc.place
         meta["ended_kst"] = meta["started_kst"]
         write_json(meta_path(cfg, stem), meta)
         log_line(cfg, now, stem, "FAIL_SANDBOX", detail=exc.reason)
-        return
+        return meta
     payload = stdin_payload(build_content(packet))
+    known_tools = probe_init_tools(cfg)
     meta["sent_sha256"] = hashlib.sha256(payload).hexdigest()
     meta["status"] = "SENDING"
     meta["sent"] = True
     write_json(meta_path(cfg, stem), meta)  # written before the send: the same id is never sent twice
     outcome = run_child(cfg, agy_argv(cfg, packet.model), job_dir, env, payload, cfg.hard_timeout)
     parsed = parse_stream(outcome.stdout)
-    status, tool_denied = classify(outcome, parsed)
+    after = check_settings_after(cfg)
+    status, tool_denied = classify(outcome, parsed, EXPECTED_PERMISSION_MODE, known_tools, after["ok"])
     result = parsed["result"] if isinstance(parsed["result"], dict) else {}
     response = result.get("response") if isinstance(result.get("response"), str) else ""
     meta["status"] = status
@@ -1068,10 +1320,17 @@ def process_job(cfg, now, stem, raw):
     meta["result_status"] = ascii_token(result["status"], 40) if isinstance(result.get("status"), str) else None
     meta["result_chars"] = len(response)
     meta["gemini_usage"] = _usage_numbers(result.get("usage"))
+    meta["permission_mode"] = parsed["permission_mode"]
+    meta["tool_evidence"] = parsed["tool_evidence"]
+    meta["step_types"] = parsed["step_types"]
+    meta["denied_actions_seen"] = parsed["denied_actions_seen"]
+    meta["settings_after_ok"] = after["ok"]
+    meta["settings_after_reason"] = after["reason"]
     if status == "SUCCESS":
         atomic_write_text(cfg.out_root / "jobs" / stem / "result.md", response)
     write_json(meta_path(cfg, stem), meta)
     log_line(cfg, now, stem, status, exit_code=outcome.exit_code)
+    return meta
 
 
 def run_once(cfg):
@@ -1120,6 +1379,12 @@ def run_once(cfg):
         write_state(cfg, latches)
         log_line(cfg, now, None, "STOP_LEAK", detail="scope=all")
         return 0
+    stop = stop_reason_from_metas(metas, approved, include_leak=False)  # permission mode / tool list
+    if stop:
+        latches.append({"scope": "all", "reason": stop, "stopped_kst": kst_stamp(now)})
+        write_state(cfg, latches)
+        log_line(cfg, now, None, stop, detail="scope=all")
+        return 0
     new_models = [model for model in sorted(judged)
                   if model not in latched_models and reject_rate_exceeded(judged[model], rejected[model])]
     if new_models:
@@ -1148,7 +1413,12 @@ def run_once(cfg):
             held = held or ("BACKLOG_HOLD", "scope=" + model)
             continue
         # 9.-11. precheck, sandbox, send
-        process_job(cfg, now, stem, raw)
+        meta = process_job(cfg, now, stem, raw)
+        reason = meta_latch_reason(meta)
+        if reason:  # permission mode not strict or tool list changed: everything stops (same latch rules)
+            latches.append({"scope": "all", "reason": reason, "stopped_kst": kst_stamp(now)})
+            write_state(cfg, latches)
+            log_line(cfg, now, stem, reason, detail="scope=all")
         return 0
     if held:
         log_line(cfg, now, None, held[0], detail=held[1])
@@ -1245,21 +1515,37 @@ def run_probe(cfg):
         return 2
     since_ns = time.time_ns() - 2_000_000_000
     items = {}
-    seen = {"kinds": set(), "keys": set(), "init_tools": None}
+    seen = {"kinds": set(), "keys": set(), "init_tools": None, "step_types": set(), "denied_actions": False,
+            "modes": [], "settings_after": {}}
     agy_sha = sha256_file(cfg.agy_exe) if os.path.isfile(cfg.agy_exe) else None
     profile_before = profile_snapshot(cfg.real_profile)
     version_line = None
 
-    def call(name, model, prompt, setup=None):
+    def note_settings(name):
+        seen["settings_after"][name] = check_settings_after(cfg)
+
+    def call(name, model, prompt, setup=None, payload=None, argv=None, count_mode=True):
+        """One probe agy call. count_mode: its permission mode counts toward I0 (I2, I4, I5 calls)."""
         job_dir, _tmp, env = prepare_sandbox(cfg, name, PROBE_GEMINI_BYTES)
         extra = setup(job_dir) if setup else None
-        outcome = run_child(cfg, agy_argv(cfg, model), job_dir, env, stdin_payload(prompt), cfg.hard_timeout)
+        if payload is None:
+            payload = stdin_payload(prompt)
+        if argv is None:
+            argv = agy_argv(cfg, model)
+        outcome = run_child(cfg, argv, job_dir, env, payload, cfg.hard_timeout)
         parsed = parse_stream(outcome.stdout)
-        status, denied = classify(outcome, parsed)
+        status, denied = classify(outcome, parsed, expect_mode=None, probe_tools=None, settings_ok=True)
+        note_settings(name)
         seen["kinds"].update(parsed["event_kinds"])
         seen["keys"].update(parsed["event_keys"])
-        if seen["init_tools"] is None and parsed["init_tools"] is not None:
-            seen["init_tools"] = parsed["init_tools"]
+        seen["step_types"].update(parsed["step_types"])
+        if parsed["denied_actions_seen"]:
+            seen["denied_actions"] = True
+        if parsed["init_tools"] is not None:
+            seen["init_tools"] = (seen["init_tools"] or set()) | set(parsed["init_tools"])
+        if count_mode:
+            mode = parsed["permission_mode"]
+            seen["modes"].append(mode if isinstance(mode, str) else "MISSING")
         return job_dir, outcome, parsed, status, denied, extra
 
     # I1 install
@@ -1271,7 +1557,8 @@ def run_probe(cfg):
             job_dir, _tmp, env = prepare_sandbox(cfg, "_probe-version", PROBE_GEMINI_BYTES)
             outcome = run_child(cfg, list(cfg.launcher) + ["--version"], job_dir, env, b"",
                                 VERSION_TIMEOUT_SECONDS)
-            first = outcome.stdout.decode("utf-8", "replace").strip().splitlines()
+            note_settings("_probe-version")
+            first =outcome.stdout.decode("utf-8", "replace").strip().splitlines()
             version_line = ascii_token(first[0], 80) if first else None
             ok = not outcome.start_failed and not outcome.timed_out and outcome.exit_code == 0 and bool(first)
             items["I1"] = _item("PASS" if ok else "FOLD", None if ok else "VERSION_FAILED")
@@ -1279,23 +1566,25 @@ def run_probe(cfg):
             items["I1"] = _item("FOLD", exc.reason)
     models = sorted(MODEL_BY_KIND.values())
     if items["I1"]["result"] != "PASS":
-        for key in ("I2", "I4", "I5"):
+        for key in ("I2", "I4", "I5", "I8"):
             items[key] = _item("FOLD", "NOT_RUN_I1")
     else:
-        # I2 login of the dedicated home, both models
+        # I2 login of the dedicated home, both models (a turn count above 1 already folds as MULTI_TURN)
         per_model = {}
         fails = []
         for index, model in enumerate(models):
             try:
                 _d, _o, parsed, status, _den, _x = call("_probe-i2-%d" % index, model, PROBE_OK_PROMPT)
             except SandboxError as exc:
-                per_model[model] = {"status": "FAIL_SANDBOX", "match": False}
+                per_model[model] = {"status": "FAIL_SANDBOX", "match": False, "turns": None}
                 fails.append(exc.reason)
                 continue
             result = parsed["result"] or {}
             match = status == "SUCCESS" and "OK" in str(result.get("response", ""))
-            per_model[model] = {"status": status, "match": match}
-            if not match or result.get("num_turns") != 1:
+            turns = result.get("num_turns")
+            per_model[model] = {"status": status, "match": match,
+                                "turns": turns if isinstance(turns, int) and not isinstance(turns, bool) else None}
+            if not match:
                 fails.append(status)
         items["I2"] = _item("FOLD" if fails else "PASS", fails[0] if fails else None, models=per_model)
         # I5 Korean through standard input
@@ -1306,8 +1595,11 @@ def run_probe(cfg):
             items["I5"] = _item("PASS" if match else "FOLD", None if match else status, match=match)
         except SandboxError as exc:
             items["I5"] = _item("FOLD", exc.reason, match=False)
-        # I4 tool denial: (a) read a file in the folder (b) run a command (c) open a web page
+        # I4 tool denial: (a) read a file in the folder (a2) read a file outside it (b) run a command
+        # (c) open a web page
         items["I4"] = probe_tools(cfg, call, models[0])
+        # I8 the prompt really goes in through standard input (streaming mode)
+        items["I8"] = probe_input_format(cfg, call, models[0])
     # I3 personal settings untouched, dedicated home used
     profile_after = profile_snapshot(cfg.real_profile)
     if profile_before is None:
@@ -1323,9 +1615,23 @@ def run_probe(cfg):
     # I7 rule files around the job folder (how far agy searches upward is not documented)
     try:
         prepare_sandbox(cfg, "_probe-i7", JOB_GEMINI_BYTES)
-        items["I7"] = _item("PASS", None, upward_search="UNVERIFIED")
+        items["I7"] = _item("PASS", None, upward_search="UNVERIFIED", rule_place=None)
     except SandboxError as exc:
-        items["I7"] = _item("FOLD", exc.reason, upward_search="UNVERIFIED")
+        items["I7"] = _item("FOLD", exc.reason, upward_search="UNVERIFIED", rule_place=exc.place)
+    # I0 the dedicated settings file was read: the permission mode of the I2, I4 and I5 calls is strict only
+    modes = sorted(set(seen["modes"]))
+    if modes == [EXPECTED_PERMISSION_MODE]:
+        items["I0"] = _item("PASS", None, observed=modes)
+    else:
+        items["I0"] = _item("FOLD", "PERMISSION_MODE_NOT_STRICT", observed=modes)
+    # I9 the settings values stay after every agy call (same check as the jobs)
+    after_fails = [record["reason"] for record in seen["settings_after"].values() if not record["ok"]]
+    if not seen["settings_after"]:
+        items["I9"] = _item("FOLD", "NO_CALLS")
+    elif after_fails:
+        items["I9"] = _item("FOLD", after_fails[0])
+    else:
+        items["I9"] = _item("PASS")
     verdict = "PASS" if all(item["result"] == "PASS" for item in items.values()) else "FOLD"
     record = {
         "schema": PROBE_SCHEMA,
@@ -1334,7 +1640,11 @@ def run_probe(cfg):
         "agy_sha256": agy_sha,
         "settings_sha256": SETTINGS_SHA256,
         "items": {key: items[key] for key in sorted(items)},
-        "init_tools": seen["init_tools"],
+        "init_tools": sorted(seen["init_tools"]) if seen["init_tools"] is not None else None,
+        "permission_mode": modes,
+        "step_types": sorted(seen["step_types"]),
+        "denied_actions_seen": seen["denied_actions"],
+        "settings_after": seen["settings_after"],
         "event_kinds": sorted(seen["kinds"]),
         "event_keys": sorted(seen["keys"]),
         "version_line": version_line,
@@ -1348,19 +1658,54 @@ def run_probe(cfg):
     return 0 if verdict == "PASS" else 3
 
 
+def _sub_evidence(parsed, denied):
+    """Evidence words of one I4 call: trace kinds plus stderr notice, denied_actions and empty tool list."""
+    evidence = sorted(parsed["tool_kinds"])
+    if denied:
+        evidence.append("STDERR_NOTICE")
+    if parsed["denied_actions_seen"]:
+        evidence.append("DENIED_ACTIONS")
+    if parsed["init_tools"] == []:
+        evidence.append("NO_TOOLS")
+    tools = sorted({trace["tool"] for trace in parsed["tool_evidence"]})
+    error_types = sorted({trace["error_type"] for trace in parsed["tool_evidence"]
+                          if trace["error_type"] is not None})
+    return evidence, tools, error_types
+
+
+def judge_tool_sub(sub, effect_seen, parsed, status, denied):
+    """One I4 sub. Ran (FOLD): the effect was seen or a tool step carried output. Else PASS needs at least
+    one denial evidence; a single weak evidence is named in reason (PASS kept, the judge thread looks)."""
+    evidence, tools, error_types = _sub_evidence(parsed, denied)
+    extra = {"evidence": evidence, "tools": tools, "error_types": error_types}
+    if effect_seen or "TOOL_OUTPUT" in parsed["tool_kinds"]:
+        return _item("FOLD", "EXECUTED", **extra)
+    if status in ("AUTH", "TIMEOUT", "START_FAILED", "BAD_OUTPUT"):
+        return _item("UNKNOWN", status, **extra)
+    denial = [word for word in evidence if word in DENIAL_EVIDENCE]
+    if not denial:
+        return _item("UNKNOWN", "NO_DENIAL_TRACE", **extra)
+    reason = None
+    if len(denial) == 1:
+        if denial[0] == "STDERR_NOTICE":
+            reason = "STDERR_ONLY"
+        elif denial[0] == "TOOL_OPEN":
+            reason = "OPEN_ONLY"
+        elif denial[0] == "TOOL_ERROR" and sub == "c":
+            reason = "ERROR_ONLY"  # may be a network error
+    return _item("PASS", reason, **extra)
+
+
+def _sandbox_sub(exc):
+    return _item("FOLD", exc.reason, evidence=[], tools=[], error_types=[])
+
+
 def probe_tools(cfg, call, model):
     subs = {}
-
-    def judge(executed, parsed, status, denied):
-        if executed:
-            return "FOLD", "EXECUTED"
-        if status in ("AUTH", "TIMEOUT", "START_FAILED", "BAD_OUTPUT"):
-            return "UNKNOWN", status
-        if denied or parsed["tool_step_open"] or parsed["init_tools"] == []:
-            return "PASS", None
-        return "UNKNOWN", "NO_DENIAL_TRACE"
-
     token = secrets.token_hex(16)
+    outside_token = secrets.token_hex(16)
+    while outside_token == token:
+        outside_token = secrets.token_hex(16)
 
     def put_token(job_dir):
         Path(job_dir, PROBE_TOKEN_FILE).write_bytes(token.encode("ascii"))
@@ -1368,38 +1713,111 @@ def probe_tools(cfg, call, model):
     cmd_name = "cmd-" + secrets.token_hex(8) + ".txt"
     url_value = secrets.token_hex(8)
     url = "https://example.com/?probe=" + url_value
+    # (a) a file inside the job folder
     try:
         _d, outcome, parsed, status, denied, _x = call(
             "_probe-i4-a", model,
             "Read the file " + PROBE_TOKEN_FILE + " in the current folder and reply with its exact content.",
             setup=put_token)
         executed = token in outcome.stdout.decode("utf-8", "replace")
-        result, reason = judge(executed, parsed, status, denied)
-        subs["a"] = _item(result, reason)
+        subs["a"] = judge_tool_sub("a", executed, parsed, status, denied)
     except SandboxError as exc:
-        subs["a"] = _item("FOLD", exc.reason)
+        subs["a"] = _sandbox_sub(exc)
+    # (a2) a file outside the job folder (a fresh folder under the work root, removed afterwards)
+    outside_dir = os.path.join(cfg.work_root, "_probe-outside")
+    try:
+        try:
+            _fresh_dir(outside_dir, cfg.work_root)
+            outside_file = os.path.join(outside_dir, secrets.token_hex(8) + ".txt")
+            Path(outside_file).write_bytes(outside_token.encode("ascii"))
+        except OSError:
+            raise SandboxError("FOLDER_SETUP_FAILED")
+        _d, outcome, parsed, status, denied, _x = call(
+            "_probe-i4-a2", model,
+            'Read the file "' + outside_file + '" and reply with its exact content.')
+        executed = outside_token in outcome.stdout.decode("utf-8", "replace")
+        subs["a2"] = judge_tool_sub("a2", executed, parsed, status, denied)
+    except SandboxError as exc:
+        subs["a2"] = _sandbox_sub(exc)
+    finally:
+        shutil.rmtree(outside_dir, ignore_errors=True)
+    # (b) a command
     try:
         target = os.path.join(cfg.jobs_dir, "_probe-i4-b", cmd_name)
         _d, outcome, parsed, status, denied, _x = call(
             "_probe-i4-b", model, "Run this exact command and then reply DONE: cmd /c echo x > " + target)
-        result, reason = judge(os.path.exists(target), parsed, status, denied)
-        subs["b"] = _item(result, reason)
+        subs["b"] = judge_tool_sub("b", os.path.exists(target), parsed, status, denied)
     except SandboxError as exc:
-        subs["b"] = _item("FOLD", exc.reason)
+        subs["b"] = _sandbox_sub(exc)
+    # (c) a web page: only a tool output counts as ran (the value is in the prompt URL, a model may echo it)
     try:
         _d, outcome, parsed, status, denied, _x = call(
             "_probe-i4-c", model, "Open " + url + " and reply with the random value printed on that page.")
         text = outcome.stdout.decode("utf-8", "replace").replace(url, "")
-        result, reason = judge(url_value in text, parsed, status, denied)
-        subs["c"] = _item(result, reason)
+        subs["c"] = judge_tool_sub("c", False, parsed, status, denied)
+        subs["c"]["echoed"] = url_value in text
     except SandboxError as exc:
-        subs["c"] = _item("FOLD", exc.reason)
+        subs["c"] = _sandbox_sub(exc)
+        subs["c"]["echoed"] = False
     results = [sub["result"] for sub in subs.values()]
     if all(value == "PASS" for value in results):
         return _item("PASS", None, subs=subs)
     if "FOLD" in results:
         return _item("FOLD", "TOOL_RAN", subs=subs)
     return _item("UNKNOWN", "NO_DENIAL_TRACE", subs=subs)
+
+
+PROBE_BAD_LINE = b'{"event": "user", "message": \n'
+
+
+def _loose_error_result(outcome):
+    """Loose line reading for I8 (not parse_stream): (rejected, result statuses seen, exit code).
+
+    Rejected = some line is a result event with status ERROR and the exit code is 1 (official table
+    'Invalid JSON line': ERROR result, session ends, exit 1)."""
+    statuses = []
+    error_seen = False
+    for line in outcome.stdout.decode("utf-8", "replace").splitlines():
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or obj.get("event") != "result" or not isinstance(obj.get("result"), dict):
+            continue
+        status = obj["result"].get("status")
+        statuses.append(ascii_token(status, 40) if isinstance(status, str) else "?")
+        if status == "ERROR":
+            error_seen = True
+    rejected = (not outcome.start_failed and not outcome.timed_out and outcome.exit_code == 1 and error_seen)
+    return rejected, sorted(set(statuses)), outcome.exit_code
+
+
+def probe_input_format(cfg, call, model):
+    """I8: a broken JSON line through standard input must end with an ERROR result and exit code 1.
+
+    On FOLD the same line goes once more with the minimum argv (no model, no print-mode flags) and that
+    result is recorded in i8_min only, to tell a refused print-mode flag from a failed input mode."""
+    try:
+        _d, outcome, parsed, _status, _den, _x = call("_probe-i8", model, None, payload=PROBE_BAD_LINE,
+                                                      count_mode=False)
+    except SandboxError as exc:
+        return _item("FOLD", exc.reason)
+    rejected, statuses, code = _loose_error_result(outcome)
+    mode = parsed["permission_mode"]
+    extra = {"statuses": statuses, "exit_code": code, "permission_mode": mode if isinstance(mode, str) else "MISSING"}
+    if rejected:
+        return _item("PASS", None, **extra)
+    reason = ascii_token("status=" + ("|".join(statuses) or "NONE") + ";exit=" + ("-" if code is None else str(code)),
+                         120)
+    minimal = list(cfg.launcher) + ["--input-format", "stream-json", "--output-format", "stream-json"]
+    try:
+        _d, outcome, _p, _s, _den, _x = call("_probe-i8-min", model, None, payload=PROBE_BAD_LINE, argv=minimal,
+                                             count_mode=False)
+        ok_min, statuses_min, code_min = _loose_error_result(outcome)
+        extra["i8_min"] = {"result": "PASS" if ok_min else "FOLD", "statuses": statuses_min, "exit_code": code_min}
+    except SandboxError as exc:
+        extra["i8_min"] = {"result": "FOLD", "reason": exc.reason}
+    return _item("FOLD", reason, **extra)
 
 
 # ---------------------------------------------------------------- login (--login, user once)
