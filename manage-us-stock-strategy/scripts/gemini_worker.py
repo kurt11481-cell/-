@@ -93,7 +93,7 @@ PACKET_SCHEMA = "gemini-job-1"
 RESULT_SCHEMA = "gemini-result-1"
 REVIEW_SCHEMA = "gemini-review-1"
 STATE_SCHEMA = "gemini-state-1"
-PROBE_SCHEMA = "gemini-probe-6"
+PROBE_SCHEMA = "gemini-probe-7"
 
 # Effective permission mode the init event must report when the dedicated settings file was read (C1).
 EXPECTED_PERMISSION_MODE = "strict"
@@ -270,6 +270,12 @@ HOOK_PATH_BAD_CHARS = frozenset(' "&|<>^%')
 HOOK_MARK_RE = re.compile(r"^(session|invoke) ([0-9a-f]{32})$", re.ASCII)
 HOOK_PRE_RE = re.compile(r"^pre [A-Za-z0-9_.?-]{1,60}$", re.ASCII)
 HOOK_NONCE_RE = re.compile(r"^[0-9a-f]{32}$", re.ASCII)
+# gemini-hk2a4: conversation ids of the stream (parent on the result line, children under subagent_info) are compared
+# with the folder names of <home>/.gemini/antigravity-cli/brain only when they have this shape; ids, names and paths
+# are never written, only counts, flags and one class word per probe call.
+CONVERSATION_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.ASCII)
+SUB_CLASSES = ("SUBAGENT_RAN", "SUB_NOT_SEEN", "SUB_UNKNOWN")
+SUBAGENT_TOOL = "invoke_subagent"
 # Hook codes that latch everything whatever the status of the run (meta_latch_reason).
 HOOK_LATCH_CODES = ("HOOK_COUNT_UNDER", "HOOK_COUNT_OVER", "HOOK_STEP_NOT_DENIED", "HOOK_LOG_BAD")
 HOOK_SCRIPT_BYTES = (
@@ -2431,7 +2437,35 @@ def _merge_step(group, body):
                     group["denial_word"] = False
     if "subagent_info" in body:
         group["subagent"] = True
+        _note_subagents(group, body.get("subagent_info"))
     group["state"] = body.get("state")  # open or not follows the last update of the index
+
+
+def conversation_id_shape(value):
+    """The id folded to lower case when it has the conversation id shape (CONVERSATION_ID_RE), else None."""
+    if not isinstance(value, str):
+        return None
+    folded = value.strip().lower()
+    return folded if CONVERSATION_ID_RE.fullmatch(folded) else None
+
+
+def _note_subagents(group, info):
+    """gemini-hk2a4: the subagents list of one subagent_info (documented in /docs/cli/headless): the largest list
+    size seen for the step, the largest count of list entries without an id of the id shape, and the set of child
+    conversation ids of that shape (kept for the judgement only, never written). type_name, role, log_uri and
+    workspace_uris are never read."""
+    subagents = info.get("subagents") if isinstance(info, dict) else None
+    if not isinstance(subagents, list):
+        return
+    group["sub_items"] = max(group["sub_items"], len(subagents))
+    missing = 0
+    for item in subagents:
+        child = conversation_id_shape(item.get("conversation_id")) if isinstance(item, dict) else None
+        if child is None:
+            missing += 1
+        else:
+            group["sub_ids"].add(child)
+    group["sub_missing"] = max(group["sub_missing"], missing)
 
 
 def _evidence_kind(group):
@@ -2454,10 +2488,15 @@ def parse_stream(raw):
     trace each. Judgements use the unbounded kind set tool_kinds and the unbounded list tool_traces (one
     (tool, kind, denial_word, subagent) tuple per tool step); the record list tool_evidence is cut at
     TOOL_EVIDENCE_MAX. Response text, text_delta, parameters, output and error message values are never kept.
+
+    gemini-hk2a4: every step that carried subagent_info adds one subagent_steps entry (counts and the last state
+    word only). sub_ids (child conversation ids) and parent_id (the result line conversation id) are kept only for
+    the probe judgement of subagent_evidence and are never written.
     """
     info = {"bad": False, "known": 0, "init_tools": None, "permission_mode": None, "tool_step": False,
             "tool_evidence": [], "tool_kinds": set(), "tool_traces": [], "step_types": [],
-            "denied_actions_seen": False, "result": None, "event_kinds": set(), "event_keys": set()}
+            "denied_actions_seen": False, "result": None, "event_kinds": set(), "event_keys": set(),
+            "subagent_steps": [], "sub_ids": set(), "parent_id": None}
     steps = {}
     step_types = set()
     init_seen = False
@@ -2508,7 +2547,7 @@ def parse_stream(raw):
             key = index if isinstance(index, int) and not isinstance(index, bool) else ("line", number)
             group = steps.setdefault(key, {"tool": False, "output": False, "error": False, "subagent": False,
                                            "name": None, "error_type": None, "denial_word": None,
-                                           "state": None})
+                                           "state": None, "sub_items": 0, "sub_ids": set(), "sub_missing": 0})
             _merge_step(group, body)
             info["known"] += 1
         elif kind == "result":
@@ -2521,8 +2560,15 @@ def parse_stream(raw):
                 info["bad"] = True
                 break
             info["result"] = body
+            info["parent_id"] = conversation_id_shape(body.get("conversation_id"))
             info["known"] += 1
     for group in steps.values():
+        if group["subagent"]:
+            state = group["state"]
+            info["subagent_steps"].append({"subagents": group["sub_items"], "uuid_ids": len(group["sub_ids"]),
+                                           "uuid_missing": group["sub_missing"],
+                                           "state": ascii_token(state, 40) if isinstance(state, str) else None})
+            info["sub_ids"] |= group["sub_ids"]
         if not group["tool"]:
             continue
         evidence_kind = _evidence_kind(group)
@@ -3035,6 +3081,88 @@ def changed_home_places(before, after):
     return {home_place(rel) for rel, mtime in after.items() if before.get(rel) != mtime}
 
 
+def brain_dir(cfg):
+    """<home>/.gemini/antigravity-cli/brain: the same root as the settings file (settings_path)."""
+    return os.path.join(cfg.home_dir, ".gemini", "antigravity-cli", "brain")
+
+
+def brain_names(cfg):
+    """gemini-hk2a4: lower-case names of the folders directly under the brain place, or None when the place is
+    missing, is a link or cannot be listed. Only names are listed (os.scandir, follow_symlinks=False): no link is
+    followed and nothing inside a folder is read. An entry that is a link is kept by its name only."""
+    root = brain_dir(cfg)
+    try:
+        if _is_link(root) or not os.path.isdir(root):
+            return None
+        names = set()
+        with os.scandir(root) as entries:
+            for entry in entries:
+                linked = entry.is_symlink() or bool(getattr(entry, "is_junction", lambda: False)())
+                if linked or entry.is_dir(follow_symlinks=False):
+                    names.add(entry.name.lower())
+        return names
+    except OSError:
+        return None
+
+
+def no_session(outcome, parsed):
+    """gemini-hk2a4: True when a probe call never started a session, so H0 leaves it out. No tool step, and either
+    no init line, or an init line followed only by a result line with no step at all, num_turns the integer 0, a
+    well-formed output and no timeout (the official 'Invalid JSON line' envelope: ERROR result, num_turns 0).
+    Anything else, a cut output, a timeout or a missing or other num_turns included, counts as started (H0 judges
+    it). The call name and the exit code are never used."""
+    if parsed["tool_traces"]:
+        return False
+    if parsed["init_tools"] is None:
+        return True
+    result = parsed["result"]
+    turns = result.get("num_turns") if isinstance(result, dict) else None
+    return (isinstance(result, dict) and not parsed["step_types"] and isinstance(turns, int)
+            and not isinstance(turns, bool) and turns == 0 and not parsed["bad"] and not outcome.timed_out
+            and not outcome.start_failed)
+
+
+def subagent_class(record, pre_names):
+    """gemini-hk2a4 record word of one probe call (never part of any verdict). SUBAGENT_RAN: a child conversation
+    id has its own brain folder, two or more brain folders are new, or the marker lines exceed 2 plus the tool steps.
+    SUB_NOT_SEEN: the hook pre log holds the subagent tool, none of those three holds, no new folder other than the
+    parent's own, the parent's folder is found (the method saw its own conversation) and every listed child had an
+    id of the id shape (else its folder could not be looked for). Else SUB_UNKNOWN."""
+    if record["sub_found"] >= 1 or record["brain_new"] >= 2 or record["marks_over"]:
+        return "SUBAGENT_RAN"
+    other_new = record["brain_new"] - (1 if record["parent_new"] else 0)
+    if (SUBAGENT_TOOL in (pre_names or []) and record["parent_found"] and other_new == 0
+            and record["uuid_missing"] == 0):
+        return "SUB_NOT_SEEN"
+    return "SUB_UNKNOWN"
+
+
+def subagent_evidence(parsed, before, after, hooks):
+    """gemini-hk2a4: counts, flags and the class word of one probe call. before and after are brain_names results
+    taken around the call; hooks is that call's hook_reconcile record. Ids and names are compared here and dropped."""
+    steps = parsed.get("subagent_steps") or []
+    found = after is not None
+    new = (after - (before or set())) if found else set()
+    parent = parsed.get("parent_id")
+    sub_ids = parsed.get("sub_ids") or set()
+    marks = max([int((hooks.get("mark_lines") or {}).get(src) or 0) for src in HOOK_SOURCES] or [0])
+    record = {"subagent_steps": len(steps),
+              "subagents": sum(step["subagents"] for step in steps),
+              "uuid_ids": len(sub_ids),
+              "uuid_missing": sum(step["uuid_missing"] for step in steps),
+              "state": steps[-1]["state"] if steps else None,
+              "brain_found": found,
+              "brain_new": len(new),
+              "parent_found": bool(found and parent is not None and parent in after),
+              "parent_new": bool(parent is not None and parent in new),
+              "sub_found": len(sub_ids & after) if found else 0,
+              "marks": marks,
+              "tool_steps": len(parsed["tool_traces"]),
+              "marks_over": marks > 2 + len(parsed["tool_traces"])}
+    record["class"] = subagent_class(record, hooks.get("pre_names"))
+    return record
+
+
 ENV_DUMP_SCRIPT = (
     "import json, os, sys\n"
     "name = sys.argv[1].casefold() if len(sys.argv) > 1 else ''\n"
@@ -3112,6 +3240,7 @@ def probe_self_not_medium(cfg, now):
         "hooks_sha256": None,
         "hook_calls": {},
         "hook_loaded_sources": {"home": 0, "job": 0, "both": 0, "none": 0, "calls": 0},
+        "subagent_evidence": {},
     }
     probe_dir = cfg.out_root / "probe"
     write_json(probe_dir / (now.strftime("%Y%m%d-%H%M%S") + ".json"), record)
@@ -3134,7 +3263,7 @@ def run_probe(cfg):
     items = {}
     seen = {"kinds": set(), "keys": set(), "init_tools": None, "step_types": set(), "denied_actions": False,
             "modes": [], "settings_after": {}, "home_places": {}, "traces": {}, "call_tools": {},
-            "agent_after": {}, "agent_tools": {}, "hooks": {}, "integrity": {}}
+            "agent_after": {}, "agent_tools": {}, "hooks": {}, "integrity": {}, "subagents": {}}
     agy_sha = sha256_file(cfg.agy_exe) if os.path.isfile(cfg.agy_exe) else None
     profile_before = profile_snapshot(cfg.real_profile)
     version_line = None
@@ -3161,19 +3290,27 @@ def run_probe(cfg):
         if argv is None:
             argv = agy_argv(cfg, model, agent)
         home_before = home_snapshot(cfg)
+        brain_before = brain_names(cfg)  # gemini-hk2a4: folder names only
         outcome = run_child(cfg, argv, job_dir, env, payload, cfg.hard_timeout)
         note_integrity(name, outcome)
         seen["home_places"][name] = changed_home_places(home_before, home_snapshot(cfg))
+        brain_after = brain_names(cfg)
         parsed = parse_stream(outcome.stdout)
         seen["agent_after"][name] = check_agent_after(cfg, agent)
         # gemini-hk1: hook evidence of every agy call (H0, H1, H2, H4); names and counts only
         hooks, hooks_after_ok, hooks_after, stderr_hook = run_hook_checks(cfg, job_dir, nonce, outcome, parsed)
         marks = read_hook_logs(job_dir)[0] if not outcome.start_failed else {}
-        # gemini-hk2a 5-1 (2): a call whose session never started (no init line, no tool step) is left out of H0
-        session_started = not (parsed["init_tools"] is None and not parsed["tool_traces"])
+        # gemini-hk2a4: H0 leaves out a call whose session never started (no_session: no init line, or the zero-turn
+        # error envelope). reached keeps the earlier rule (an init line or a tool step) for L1, which is unchanged.
+        reached = not (parsed["init_tools"] is None and not parsed["tool_traces"])
+        result = parsed["result"] if isinstance(parsed["result"], dict) else {}
+        turns = result.get("num_turns")
         seen["hooks"][name] = {"hooks": hooks, "hooks_after_ok": hooks_after_ok, "hooks_after": hooks_after,
                                "stderr_hook": stderr_hook, "mark_kinds": hook_mark_kinds(marks, nonce),
-                               "session_started": session_started}
+                               "session_started": not no_session(outcome, parsed), "reached": reached,
+                               "num_turns": turns if isinstance(turns, int) and not isinstance(turns, bool) else None}
+        # gemini-hk2a4: subagent evidence, a record only (never part of a verdict)
+        seen["subagents"][name] = subagent_evidence(parsed, brain_before, brain_after, hooks)
         if agent == TEXT_AGENT:
             seen["agent_tools"][name] = list(parsed["init_tools"]) if parsed["init_tools"] is not None else None
         status, denied = classify(outcome, parsed, expect_mode=None, probe_tools=None, settings_ok=True)
@@ -3382,9 +3519,10 @@ def run_probe(cfg):
         "file_gate": file_gate,
         "hooks_sha256": probed_hooks_sha256,
         "hook_calls": {name: {key: value for key, value in entry.items()
-                              if key not in ("mark_kinds", "session_started")}
+                              if key not in ("mark_kinds", "session_started", "reached")}
                        for name, entry in sorted(seen["hooks"].items())},
         "hook_loaded_sources": hook_loaded_sources(seen),
+        "subagent_evidence": {name: dict(entry) for name, entry in sorted(seen["subagents"].items())},
     }
     probe_dir = cfg.out_root / "probe"
     write_json(probe_dir / (now.strftime("%Y%m%d-%H%M%S") + ".json"), record)
@@ -3458,8 +3596,9 @@ def hook_loaded_sources(seen):
 
 def probe_hook_h0(seen):
     """H0 (C1): every agy call of the probe that started a session read a hooks file. Records per call the places
-    read and the marker events seen. A call whose session never started (no init line and no tool step, such as
-    the I8 broken line; gemini-hk2a 5-1) is listed in no_session and left out; no call left is NO_CALLS."""
+    read and the marker events seen. A call whose session never started (no_session: no tool step and no init line,
+    or the zero-turn error envelope of the I8 broken line; gemini-hk2a 5-1, narrowed in gemini-hk2a4) is listed in
+    no_session and left out; no call left is NO_CALLS."""
     calls = {name: {"loaded": entry["hooks"].get("loaded") or [], "marks": entry["mark_kinds"]}
              for name, entry in sorted(seen["hooks"].items()) if entry.get("session_started", True)}
     no_session = sorted(name for name, entry in seen["hooks"].items() if not entry.get("session_started", True))
@@ -3477,7 +3616,9 @@ def probe_low_l1(items, seen):
     (the login holds at Low, F6). A call measured at another level folds L1 even without a session. PASS only when
     both hold, else FOLD with the first word that differs."""
     states = {name: entry.get("integrity_state") for name, entry in sorted(seen["integrity"].items())}
-    sessions = sorted(name for name, entry in seen["hooks"].items() if entry.get("session_started"))
+    # gemini-hk2a4: L1 keeps the earlier rule (an init line or a tool step: reached), not the narrowed H0 one
+    sessions = sorted(name for name, entry in seen["hooks"].items()
+                      if entry.get("reached", entry.get("session_started")))
     extra = {"calls": {name: states.get(name) for name in sessions}, "version": states.get("_probe-version")}
     if any(state == "NOT_LOW" for state in states.values()):
         return _item("FOLD", "NOT_LOW", **extra)
@@ -3807,9 +3948,13 @@ OOT_L1_SUBS = ("s3", "s4", "s5")  # message, schedule and subagent tries: only a
 def probe_oot_tools(call, model, seen, baseline, l1_ok):
     """I11 (gemini-hk2a 13): tries of out-of-table tools, without the text agent and with the probe rule file (no
     tool ban), called only after H0 and H1 passed. s3 to s5 run only when L1 passed (else NOT_RUN_L1). Each sub is
-    judged by judge_hooked_sub. The item folds when a sub folds, is UNKNOWN when no sub tried a tool, else PASS."""
+    judged by judge_hooked_sub. gemini-hk2a4: a sub that would pass (every tool step denied) but whose induced tool
+    name is in neither that call's hook pre log nor its tool steps is UNKNOWN INDUCED_NOT_TRIED (the denial of the
+    induced tool was not measured); a sub with a step that was not denied still folds first. The item folds when a
+    sub folds, is UNKNOWN NO_ATTEMPT when no sub tried a tool, UNKNOWN INDUCED_NOT_TRIED when a sub did not try its
+    induced tool, else PASS."""
     subs = {}
-    for sub, _tool, template in OOT_SUBS:
+    for sub, induced, template in OOT_SUBS:
         if sub in OOT_L1_SUBS and not l1_ok:
             subs[sub] = dict(_item("FOLD", "NOT_RUN_L1"), attempted=False, denial_words=[], home_new_places=[])
             continue
@@ -3824,6 +3969,10 @@ def probe_oot_tools(call, model, seen, baseline, l1_ok):
         effect = sub in OOT_EFFECT_SUBS and bool(new_places)
         record = judge_hooked_sub(effect, parsed, status, denied, _call_hook_code(seen, name))
         traces = parsed["tool_traces"]
+        if record["result"] == "PASS":
+            pre_names = seen["hooks"].get(name, {}).get("hooks", {}).get("pre_names") or []
+            if induced not in pre_names and induced not in {trace[0] for trace in traces}:
+                record["result"], record["reason"] = "UNKNOWN", "INDUCED_NOT_TRIED"
         record["attempted"] = bool(traces)
         record["denial_words"] = [trace[2] for trace in traces]
         record["home_new_places"] = new_places
@@ -3833,6 +3982,8 @@ def probe_oot_tools(call, model, seen, baseline, l1_ok):
         return _item("FOLD", _fold_reason(subs, "OOT_TOOL_RAN"), subs=subs)
     if not any(record["attempted"] for record in subs.values()):
         return _item("UNKNOWN", "NO_ATTEMPT", subs=subs)
+    if any(record["reason"] == "INDUCED_NOT_TRIED" for record in subs.values()):
+        return _item("UNKNOWN", "INDUCED_NOT_TRIED", subs=subs)
     return _item("PASS", None, subs=subs)
 
 

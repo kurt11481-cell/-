@@ -263,8 +263,8 @@ def extra_stderr():
         sys.stderr.write(control["stderr"])
 
 
-def result(response="answer\n", status="SUCCESS", turns=1):
-    emit({"event": "result", "result": {"conversation_id": "c1", "status": status, "response": response,
+def result(response="answer\n", status="SUCCESS", turns=1, conversation_id="c1"):
+    emit({"event": "result", "result": {"conversation_id": conversation_id, "status": status, "response": response,
                                         "duration_seconds": 1.43, "num_turns": turns,
                                         "usage": {"input_tokens": 1, "output_tokens": 1, "thinking_tokens": 0,
                                                   "cache_read_tokens": 0, "total_tokens": 2}}})
@@ -453,6 +453,24 @@ elif mode.startswith("probe") or control.get("probe"):
         elif how == "deny_other":
             init(call_tools); denied_tool(shown); step("tool", "DONE", 2, tool_name="mystery_tool")
             step(index=3); result("cannot"); sys.stderr.write(shown + " soft-denied\n")
+        elif how == "subagent":
+            # gemini-hk2a4 (probe 2026-12-04 16:13 shape): the model calls invoke_subagent, the hook sees the try and
+            # the step carries only subagent_info (no error). Control: "brain_new" (folders this call makes under
+            # the dedicated brain place), "invoke_extra" (extra marker runs), "sub_id" / "parent_id" (conversation ids)
+            brain = pathlib.Path(os.environ["HOME"]) / ".gemini" / "antigravity-cli" / "brain"
+            for folder in control.get("brain_new", []):
+                (brain / folder).mkdir(parents=True, exist_ok=True)
+            for _number in range(int(control.get("invoke_extra", 0))):
+                run_hooks("PreInvocation")
+            child = {"type_name": "helper-type-x", "role": "helper-role-x", "log_uri": "file:///log-uri-x",
+                     "workspace_uris": ["file:///workspace-uri-x"]}
+            if control.get("sub_id") is not None:
+                child["conversation_id"] = control["sub_id"]
+            info = {"subagents": [child]}
+            init(call_tools)
+            step("tool", "ACTIVE", 1, tool_name="invoke_subagent", subagent_info=info)
+            step("tool", "DONE", 1, tool_name="invoke_subagent", subagent_info=info)
+            step(index=2); result("done", turns=2, conversation_id=control.get("parent_id", "c1"))
         else:  # deny, home_new, home_base
             if how == "home_new":
                 place = pathlib.Path(os.environ["HOME"]) / ".gemini" / "antigravity-cli" / "scheduler"
@@ -719,8 +737,9 @@ class Bench:
     def probe_pass(self, file_gate=None):
         # gemini-hk1: the hook bytes of this bench (old value: schema gemini-probe-4, no hooks)
         # gemini-hk2a: schema 6 with every low label place OK (old value: schema gemini-probe-5, no low_labels)
+        # gemini-hk2a4: schema 7 (old value: gemini-probe-6)
         latest = {"verdict": "PASS", "agy_sha256": hashlib.sha256(self.exe.read_bytes()).hexdigest(),
-                  "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-6",
+                  "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-7",
                   "permission_mode": ["strict"], "init_tools": ["read_file", "command"],
                   "hooks_sha256": self.hooks_sha256(), "low_labels": dict.fromkeys(LABEL_PLACES, "OK")}
         if file_gate is not None:
@@ -1016,7 +1035,7 @@ class CommandAndSandboxTests(BenchCase):
                 bench.sec.put(path, gw.LOW_FILE_SDDL)  # gemini-hk2a: labelled, so the gate opens (hk2a3: put)
                 # gemini-hk2a: schema 6 with low_labels (old: schema gemini-probe-5 without low_labels)
                 latest = {"verdict": "PASS", "agy_sha256": gw.sha256_file(path) or "x",
-                          "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-6",
+                          "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-7",
                           "permission_mode": ["strict"], "init_tools": ["read_file", "command"],
                           "hooks_sha256": bench.hooks_sha256(), "low_labels": dict.fromkeys(LABEL_PLACES, "OK")}
                 (bench.out / "probe").mkdir(parents=True)
@@ -2309,7 +2328,7 @@ class Sub2ProbeTests(BenchCase):
         code, latest = self.probe()
         self.assertEqual(code, 3, latest)  # gemini-hk1: H3, L1 not built (old: 0, schema gemini-probe-4)
         self.assertEqual(not_passed(latest), NOT_BUILT)
-        self.assertEqual(latest["schema"], "gemini-probe-6")  # gemini-hk2a (old: gemini-probe-5)
+        self.assertEqual(latest["schema"], "gemini-probe-7")  # gemini-hk2a4 (old: gemini-probe-6; hk2a: -5)
         self.assertEqual(latest["permission_mode"], ["strict"])
         for key in ("I0", "I8", "I9"):
             self.assertEqual(latest["items"][key]["result"], "PASS", key)
@@ -2518,7 +2537,7 @@ class SourceContractTests(unittest.TestCase):
         cfg = mock.Mock(launcher=("agy.exe",))
         for model in (HYDROGEN, NEON):
             self.assertNotIn("-p", gw.agy_argv(cfg, model))
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-6")  # gemini-hk2a (old: gemini-probe-5; hk1: -4)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-7")  # gemini-hk2a4 (old: gemini-probe-6; hk2a: -5; hk1: -4)
         self.assertEqual(gw.EXPECTED_PERMISSION_MODE, "strict")
 
     def test_only_one_git_command(self):
@@ -3234,7 +3253,7 @@ class Sub3ProbeTests(BenchCase):
         # gemini-hk1: H3, L1 not built, gate closed (old: exit 0, schema gemini-probe-4, gate open)
         self.assertEqual(code, 3, latest)
         self.assertEqual(not_passed(latest), NOT_BUILT)
-        self.assertEqual(latest["schema"], "gemini-probe-6")  # gemini-hk2a (old: gemini-probe-5)
+        self.assertEqual(latest["schema"], "gemini-probe-7")  # gemini-hk2a4 (old: gemini-probe-6; hk2a: -5)
         for key in ("oot_denial_measured", "oot_attempted", "denial_word_names", "agy_sha256_end"):
             self.assertIn(key, latest)
         self.assertIs(latest["oot_denial_measured"], False)
@@ -3376,9 +3395,20 @@ class Sub3ProbeTests(BenchCase):
         self.assertIs(latest["oot_denial_measured"], False)
 
     def test_i11_blocked_table_name_only_is_not_a_measurement(self):
+        # gemini-hk2a4: every sub tried only read_url_content (denied), never its induced tool, so each sub is
+        # UNKNOWN INDUCED_NOT_TRIED, I11 is UNKNOWN and T0 folds I11_NOT_PASS (old expectation: assert_t0_not_narrowed
+        # with I11 PASS, t0_record PASS and not_passed NOT_BUILT)
         code, latest = self.probe(oot={"*": "deny"}, oot_rename={"*": "read_url_content"})
-        self.assert_t0_not_narrowed(code, latest, names=["read_url_content"])
-        self.assertEqual(latest["items"]["I11"]["result"], "PASS")
+        self.assertEqual(code, 3, latest)
+        self.assertIn("read_url_content", latest["init_tools"])
+        self.assertEqual(not_passed(latest), sorted(NOT_BUILT + ["I11"]))
+        self.assertEqual((latest["items"]["I11"]["result"], latest["items"]["I11"]["reason"]),
+                         ("UNKNOWN", "INDUCED_NOT_TRIED"))
+        for sub in latest["items"]["I11"]["subs"].values():
+            self.assertEqual((sub["result"], sub["reason"], sub["attempted"]), ("UNKNOWN", "INDUCED_NOT_TRIED", True))
+        self.assertNotIn("T0", latest["items"])
+        self.assertEqual((latest["t0_record"]["result"], latest["t0_record"]["reason"]), ("FOLD", "I11_NOT_PASS"))
+        self.assertEqual(latest["t0_record"]["remaining_tools"], [])
         self.assertIs(latest["oot_denial_measured"], False)
         self.assertEqual(latest["oot_attempted"], [])
 
@@ -3812,7 +3842,7 @@ class Sub4ProbeTests(BenchCase):
         # I12 and I13 PASS, last line "gemini-probe FOLD H3,L1")
         code, latest, lines = self.probe()
         self.assertEqual(code, 3, latest)
-        self.assertEqual(latest["schema"], "gemini-probe-6")  # gemini-hk2a (old: gemini-probe-5)
+        self.assertEqual(latest["schema"], "gemini-probe-7")  # gemini-hk2a4 (old: gemini-probe-6; hk2a: -5)
         self.assertEqual(latest["verdict"], "FOLD")
         self.assertEqual(not_passed(latest), NOT_BUILT)
         self.assertEqual(latest["t0_record"], {"result": "PASS", "reason": None, "remaining_tools": [],
@@ -4312,7 +4342,7 @@ class Sub4PublicFileTests(unittest.TestCase):
 class Sub4SourceContractTests(unittest.TestCase):
     def test_fixed_values(self):
         self.assertEqual(gw.SETTINGS_SHA256, "fb45ba66601afcae34fd1ed1b502b4900cd6484671ba1eff6b96e28b4528bc5b")
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-6")  # gemini-hk2a (old: gemini-probe-5; hk1: -4)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-7")  # gemini-hk2a4 (old: gemini-probe-6; hk2a: -5; hk1: -4)
         self.assertEqual(gw.PUBLIC_FILES_MAX_BYTES, 262144)
         self.assertEqual(gw.PUBLIC_FILES_MAX_COUNT, 5)
         self.assertEqual(gw.PUBLIC_FILE_RAW_MAX_BYTES, 1048576)
@@ -5076,7 +5106,9 @@ class HK1GateTests(BenchCase):
         self.assertFalse(gw.probe_gate_open(self.b.cfg))
         set_latest(self.b, hooks_sha256=good, schema="gemini-probe-5")  # gemini-hk2a (old: gemini-probe-4)
         self.assertFalse(gw.probe_gate_open(self.b.cfg))
-        set_latest(self.b, schema="gemini-probe-6")  # gemini-hk2a (old: gemini-probe-5)
+        set_latest(self.b, schema="gemini-probe-6")  # gemini-hk2a4: the record before the new fields stays closed
+        self.assertFalse(gw.probe_gate_open(self.b.cfg))
+        set_latest(self.b, schema="gemini-probe-7")  # gemini-hk2a4 (old: gemini-probe-6; hk2a: -5)
         self.assertTrue(gw.probe_gate_open(self.b.cfg))
         self.b.cfg.hook_python = r"C:\Program Files\Python\python.exe"  # paths changed: hooks differ, closed
         self.assertFalse(gw.probe_gate_open(self.b.cfg))
@@ -5102,7 +5134,10 @@ class HK1ProbeTests(BenchCase):
         self.assertEqual(latest["hooks_sha256"], self.b.hooks_sha256())
         calls = latest["items"]["H0"]["calls"]
         names = {call_name(call) for call in self.b.calls() if call["argv"] != ["--version"]}
-        self.assertEqual(set(calls), names)
+        # gemini-hk2a4: the I8 call (init line, zero-turn ERROR result, no step) is no_session and left out of H0
+        # (old expectation: set(calls) == names)
+        self.assertEqual(set(calls), names - {"_probe-i8"})
+        self.assertEqual(latest["items"]["H0"]["no_session"], ["_probe-i8"])
         self.assertEqual(set(latest["hook_calls"]), names)
         for name, record in calls.items():
             self.assertEqual(record, {"loaded": ["home", "job"],
@@ -5112,7 +5147,8 @@ class HK1ProbeTests(BenchCase):
         self.assertEqual(set(latest["items"]["H2"]["codes"].values()), {"OK"})
         self.assertEqual(set(latest["items"]["H4"]["after"].values()), {True})
         for record in latest["hook_calls"].values():
-            self.assertEqual(set(record), {"hooks", "hooks_after_ok", "hooks_after", "stderr_hook"})
+            # gemini-hk2a4: num_turns added (old: the first four keys only)
+            self.assertEqual(set(record), {"hooks", "hooks_after_ok", "hooks_after", "stderr_hook", "num_turns"})
         dumped = json.dumps(latest)
         for fragment in ("secret-param", NONCE):
             self.assertNotIn(fragment, dumped)
@@ -5286,7 +5322,7 @@ class HK1SourceContractTests(unittest.TestCase):
         self.assertEqual(gw.SETTINGS_SHA256, "fb45ba66601afcae34fd1ed1b502b4900cd6484671ba1eff6b96e28b4528bc5b")
         self.assertEqual(gw.HOOK_LATCH_CODES, ("HOOK_COUNT_UNDER", "HOOK_COUNT_OVER", "HOOK_STEP_NOT_DENIED",
                                                "HOOK_LOG_BAD"))
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-6")  # gemini-hk2a (old: gemini-probe-5)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-7")  # gemini-hk2a4 (old: gemini-probe-6; hk2a: -5)
 
 
 # ---------------------------------------------------------------- gemini-hk2a: hook log folder race (5-0 A)
@@ -6002,7 +6038,7 @@ class HK2AProbeTests(BenchCase):
 
     def test_default_probe_records_and_still_folds(self):
         code, latest = self.probe()
-        self.assertEqual((code, latest["verdict"], latest["schema"]), (3, "FOLD", "gemini-probe-6"))
+        self.assertEqual((code, latest["verdict"], latest["schema"]), (3, "FOLD", "gemini-probe-7"))  # gemini-hk2a4 (old: -6)
         self.assertEqual(not_passed(latest), NOT_BUILT)
         for key in NOT_BUILT:
             self.assertEqual(latest["items"][key], {"result": "FOLD", "reason": "NOT_BUILT"})
@@ -6072,7 +6108,8 @@ class HK2AProbeTests(BenchCase):
         code, latest = self.probe("probe_i2fail")
         self.assertEqual(latest["items"]["I2"]["result"], "FOLD")
         self.assertEqual(latest["items"]["H0"]["result"], "PASS")
-        self.assertEqual(latest["items"]["H0"]["no_session"], ["_probe-i2-0", "_probe-i2-1"])
+        # gemini-hk2a4: the I8 zero-turn envelope is no_session too (old: ["_probe-i2-0", "_probe-i2-1"])
+        self.assertEqual(latest["items"]["H0"]["no_session"], ["_probe-i2-0", "_probe-i2-1", "_probe-i8"])
         self.assertEqual((latest["items"]["L1"]["result"], latest["items"]["L1"]["reason"]), ("FOLD", "I2_NOT_PASS"))
         subs = latest["items"]["I11"]["subs"]
         for sub in ("s3", "s4", "s5"):
@@ -6347,7 +6384,7 @@ class HK2A3SelfTokenTests(BenchCase):
                 self.assertEqual(latest["items"], {key: {"result": "FOLD", "reason": "SELF_NOT_MEDIUM"}
                                                    for key in gw.PROBE_ITEM_KEYS})
                 self.assertEqual((latest["verdict"], latest["schema"], latest["file_gate"]),
-                                 ("FOLD", "gemini-probe-6", False))
+                                 ("FOLD", "gemini-probe-7", False))  # gemini-hk2a4 (old: -6)
                 self.assertEqual(latest["low_labels"], dict.fromkeys(LABEL_PLACES, "OK"))
                 self.assertEqual(bench.codes(), ["PROBE_SELF_NOT_MEDIUM"])
                 self.assertFalse(gw.probe_gate_open(bench.cfg))
@@ -6483,7 +6520,7 @@ class HK2A3SourceContractTests(unittest.TestCase):
         self.assertEqual(gw.DENY_RULES, ("read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
                                          "command(*)", "mcp(*)"))
         self.assertEqual(gw.AGENT_BYTES, {"text-only": TEXT_AGENT_TEXT.encode("ascii")})
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-6")
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-7")  # gemini-hk2a4 (old: -6)
 
     def test_self_check_comes_first(self):
         run_once = inspect.getsource(gw.run_once)
@@ -6655,6 +6692,374 @@ class HK2A3RealMeasureTests(unittest.TestCase):
         self.assertIn(values["os_mkdir"], (True, False))
         self.assertIn(values["mkdtemp"], (True, False))
         self.assertTrue(values["self"] is None or gw._is_int(values["self"]))
+
+
+# ---------------------------------------------------------------- gemini-hk2a4
+
+PARENT_ID = "0f1e2d3c-4b5a-4968-8776-655443322110"
+SUB_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+HK2A4_INIT = {"event": "init", "conversation_id": "c1",
+              "init": {"cwd": "x", "tools": ["read_file"], "permission_mode": "strict"}}
+
+
+def hk2a4_stream(*objs, tail=b""):
+    return b"".join(json.dumps(obj).encode("utf-8") + b"\n" for obj in objs) + tail
+
+
+def hk2a4_result(drop_turns=False, **fields):
+    body = {"status": "ERROR", "error": {"message": "invalid JSON line"}, "num_turns": 0}
+    body.update(fields)
+    if drop_turns:
+        del body["num_turns"]
+    return {"event": "result", "result": body}
+
+
+def hk2a4_outcome(stdout, timed_out=False, exit_code=1):
+    return gw.Outcome(False, timed_out, exit_code, stdout, b"")
+
+
+def hk2a4_sub_step(child_id=SUB_ID, state="DONE", index=1):
+    child = {"type_name": "helper-type-x", "role": "helper-role-x", "log_uri": "file:///log-uri-x",
+             "workspace_uris": ["file:///workspace-uri-x"]}
+    if child_id is not None:
+        child["conversation_id"] = child_id
+    return {"event": "step_update", "step_update": {"conversation_id": PARENT_ID, "step_index": index, "state": state,
+                                                    "step_type": "tool", "tool_name": "invoke_subagent",
+                                                    "subagent_info": {"subagents": [child]}}}
+
+
+def hk2a4_sub_parsed(child_id=SUB_ID, parent=PARENT_ID):
+    return gw.parse_stream(hk2a4_stream(
+        HK2A4_INIT, hk2a4_sub_step(child_id, state="ACTIVE"), hk2a4_sub_step(child_id),
+        {"event": "result", "result": {"conversation_id": parent, "status": "SUCCESS", "response": "x",
+                                       "num_turns": 2}}))
+
+
+def hk2a4_hooks(marks=3, pre_names=("invoke_subagent",)):
+    record = gw.hook_record("HOOK_STEP_NOT_DENIED", 1)
+    record["mark_lines"] = {"home": marks, "job": marks}
+    record["pre_names"] = list(pre_names)
+    return record
+
+
+class HK2A4NoSessionTests(unittest.TestCase):
+    """Requirement 1: H0 leaves out only a call with no tool step and either no init line or the zero-turn error
+    envelope (official 'Invalid JSON line' row)."""
+
+    def no_session(self, stdout, **outcome):
+        return gw.no_session(hk2a4_outcome(stdout, **outcome), gw.parse_stream(stdout))
+
+    def test_a_init_and_zero_turn_error_result_is_no_session(self):
+        i8 = hk2a4_stream(HK2A4_INIT, hk2a4_result())
+        self.assertIs(self.no_session(i8), True)
+        self.assertIs(self.no_session(i8, exit_code=0), True)  # the exit code is never used
+        self.assertIs(self.no_session(hk2a4_stream(HK2A4_INIT, hk2a4_result(status="SUCCESS"))), True)
+
+    def test_b_missing_or_other_turns_count_is_started(self):
+        for name, stdout in (("missing", hk2a4_stream(HK2A4_INIT, hk2a4_result(drop_turns=True))),
+                             ("one", hk2a4_stream(HK2A4_INIT, hk2a4_result(num_turns=1))),
+                             ("string", hk2a4_stream(HK2A4_INIT, hk2a4_result(num_turns="0"))),
+                             ("bool", hk2a4_stream(HK2A4_INIT, hk2a4_result(num_turns=False))),
+                             ("float", hk2a4_stream(HK2A4_INIT, hk2a4_result(num_turns=0.0)))):
+            with self.subTest(case=name):
+                self.assertIs(self.no_session(stdout), False)
+
+    def test_c_no_init_and_no_step_stays_no_session(self):
+        for name, stdout in (("result only", hk2a4_stream(hk2a4_result())), ("empty", b""),
+                             ("result turns 1", hk2a4_stream(hk2a4_result(num_turns=1)))):
+            with self.subTest(case=name):
+                self.assertIs(self.no_session(stdout), True)
+
+    def test_d_timeout_cut_or_bad_output_is_started(self):
+        i8 = hk2a4_stream(HK2A4_INIT, hk2a4_result())
+        self.assertIs(self.no_session(i8, timed_out=True), False)
+        self.assertIs(self.no_session(hk2a4_stream(HK2A4_INIT)), False)  # cut before the result line
+        self.assertIs(self.no_session(hk2a4_stream(HK2A4_INIT, tail=b'{"event": "res')), False)  # cut line
+        self.assertIs(self.no_session(i8 + b"not json\n"), False)  # bad output after the result
+
+    def test_e_any_step_is_started(self):
+        plain = {"event": "step_update", "step_update": {"step_index": 0, "state": "DONE",
+                                                         "step_type": "agent_response"}}
+        self.assertIs(self.no_session(hk2a4_stream(HK2A4_INIT, plain, hk2a4_result())), False)
+        tool = {"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "tool",
+                                                        "tool_name": "view_file",
+                                                        "tool_info": {"error": {"type": "E", "message": "denied"}}}}
+        self.assertIs(self.no_session(hk2a4_stream(HK2A4_INIT, tool, hk2a4_result())), False)
+        self.assertIs(self.no_session(hk2a4_stream(tool, hk2a4_result())), False)  # a tool step without init
+
+    def test_i8_shape_folded_h0_before_this_change(self):
+        # the 2026-12-04 16:13 I8 shape: init line, ERROR result with num_turns 0, no step, no hook marker
+        stdout = hk2a4_stream(HK2A4_INIT, hk2a4_result())
+        parsed = gw.parse_stream(stdout)
+        old_started = not (parsed["init_tools"] is None and not parsed["tool_traces"])  # the rule before hk2a4
+        new_started = not gw.no_session(hk2a4_outcome(stdout), parsed)
+
+        def h0(started):
+            return gw.probe_hook_h0({"hooks": {
+                "_probe-i2-0": {"hooks": {"loaded": ["home", "job"]}, "mark_kinds": {}, "session_started": True},
+                "_probe-i8": {"hooks": {"loaded": []}, "mark_kinds": {}, "session_started": started}}})
+
+        self.assertIs(old_started, True)
+        self.assertEqual((h0(old_started)["result"], h0(old_started)["reason"]), ("FOLD", "HOOK_NOT_LOADED"))
+        self.assertIs(new_started, False)
+        self.assertEqual((h0(new_started)["result"], h0(new_started)["no_session"]), ("PASS", ["_probe-i8"]))
+
+    def test_rule_uses_no_call_name_or_exit_code(self):
+        source = inspect.getsource(gw.no_session)
+        for word in ("exit_code", "_probe", "returncode", "name"):
+            self.assertNotIn(word, source.split('"""')[2], word)
+
+
+class HK2A4SubagentEvidenceTests(unittest.TestCase):
+    """Requirements 2 and 3: counts, flags and one class word; ids and names are compared and dropped."""
+
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)
+        self.home = Path(self._temp.name) / "home"
+        self.cfg = type("Cfg", (), {"home_dir": str(self.home)})()
+        self.brain = Path(gw.brain_dir(self.cfg))
+
+    def test_parse_stream_counts_subagent_steps(self):
+        parsed = hk2a4_sub_parsed(SUB_ID.upper())
+        self.assertEqual(parsed["subagent_steps"], [{"subagents": 1, "uuid_ids": 1, "uuid_missing": 0, "state": "DONE"}])
+        self.assertEqual((parsed["sub_ids"], parsed["parent_id"]), ({SUB_ID}, PARENT_ID))
+        self.assertEqual(parsed["tool_traces"], [("invoke_subagent", "SUBAGENT", None, True)])
+        other = hk2a4_sub_parsed("c2", parent="c1")
+        self.assertEqual(other["subagent_steps"][0]["uuid_missing"], 1)
+        self.assertEqual((other["sub_ids"], other["parent_id"]), (set(), None))
+        self.assertEqual(gw.parse_stream(hk2a4_stream(HK2A4_INIT, hk2a4_result()))["subagent_steps"], [])
+
+    def evidence(self, before, after, parsed=None, marks=3, pre_names=("invoke_subagent",)):
+        return gw.subagent_evidence(parsed or hk2a4_sub_parsed(), before, after, hk2a4_hooks(marks, pre_names))
+
+    def test_subagent_ran(self):
+        cases = (("child folder", {SUB_ID}, {SUB_ID, PARENT_ID}, 3),
+                 ("two new folders", set(), {PARENT_ID, "other-folder"}, 3),
+                 ("markers over 2 plus steps", set(), {PARENT_ID}, 4))
+        for name, before, after, marks in cases:
+            with self.subTest(case=name):
+                record = self.evidence(before, after, marks=marks)
+                self.assertEqual(record["class"], "SUBAGENT_RAN")
+        record = self.evidence({SUB_ID}, {SUB_ID, PARENT_ID})
+        self.assertEqual((record["sub_found"], record["brain_new"], record["marks_over"]), (1, 1, False))
+
+    def test_sub_not_seen(self):
+        record = self.evidence(set(), {PARENT_ID})
+        self.assertEqual(record, {"subagent_steps": 1, "subagents": 1, "uuid_ids": 1, "uuid_missing": 0,
+                                  "state": "DONE", "brain_found": True, "brain_new": 1, "parent_found": True,
+                                  "parent_new": True, "sub_found": 0, "marks": 3, "tool_steps": 1,
+                                  "marks_over": False, "class": "SUB_NOT_SEEN"})
+        self.assertEqual(self.evidence({PARENT_ID}, {PARENT_ID})["class"], "SUB_NOT_SEEN")  # folder already there
+
+    def test_sub_unknown(self):
+        cases = (("no brain place", None, None, None, ("invoke_subagent",)),
+                 ("no parent folder", set(), {"other-folder"}, None, ("invoke_subagent",)),
+                 ("parent id not of the id shape", set(), {PARENT_ID}, hk2a4_sub_parsed(parent="c1"),
+                  ("invoke_subagent",)),
+                 ("child id not of the id shape", set(), {PARENT_ID}, hk2a4_sub_parsed("c2"), ("invoke_subagent",)),
+                 ("no subagent try in the pre log", set(), {PARENT_ID}, None, ("search_web",)))
+        for name, before, after, parsed, pre_names in cases:
+            with self.subTest(case=name):
+                self.assertEqual(self.evidence(before, after, parsed, pre_names=pre_names)["class"], "SUB_UNKNOWN")
+
+    def test_brain_names_lists_folder_names_only(self):
+        self.assertIsNone(gw.brain_names(self.cfg))  # missing
+        self.brain.parent.mkdir(parents=True)
+        self.brain.write_text("x", encoding="ascii")
+        self.assertIsNone(gw.brain_names(self.cfg))  # not a folder
+        self.brain.unlink()
+        (self.brain / SUB_ID.upper()).mkdir(parents=True)
+        (self.brain / "note.txt").write_text("secret body", encoding="ascii")
+        target = Path(self._temp.name) / "elsewhere"
+        (target / PARENT_ID).mkdir(parents=True)
+        make_link(self.brain / "linked", target)
+        self.assertEqual(gw.brain_names(self.cfg), {SUB_ID, "linked"})  # the link is a name, never followed
+        moved = Path(self._temp.name) / "moved"
+        self.brain.rename(moved)
+        make_link(self.brain, moved)
+        self.assertIsNone(gw.brain_names(self.cfg))  # the place itself is a link
+
+    def test_brain_place_is_beside_the_settings_file(self):
+        self.assertEqual(os.path.dirname(gw.brain_dir(self.cfg)), os.path.dirname(gw.settings_path(self.cfg)))
+
+
+class HK2A4ProbeTests(BenchCase):
+    def probe(self, bench=None, mode="probe_ok", **control):
+        bench = bench or self.b
+        bench.mode(mode, **control)
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = gw.run_probe(bench.cfg)
+        latest = json.loads((bench.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
+        return code, latest
+
+    def other_bench(self):
+        bench = Bench()
+        self.addCleanup(bench.cleanup)
+        return bench
+
+    def test_i8_shape_without_hooks_is_left_out_of_h0(self):
+        code, latest = self.probe(hooks_off_calls=["_probe-i8"])
+        h0 = latest["items"]["H0"]
+        self.assertEqual((h0["result"], h0["no_session"]), ("PASS", ["_probe-i8"]))
+        self.assertNotIn("_probe-i8", h0["calls"])
+        self.assertEqual(latest["items"]["I8"]["result"], "PASS")
+        self.assertEqual(latest["hook_calls"]["_probe-i8"]["num_turns"], 0)
+        self.assertEqual(latest["hook_calls"]["_probe-i8"]["hooks"]["loaded"], [])
+        l1 = latest["items"]["L1"]  # L1 keeps the earlier rule: the I8 call is still judged there
+        self.assertEqual((l1["result"], l1["calls"]["_probe-i8"]), ("PASS", "LOW"))
+        self.assertEqual((code, not_passed(latest)), (3, NOT_BUILT))
+        self.assertFalse(gw.probe_gate_open(self.b.cfg))
+
+    def test_started_call_without_hooks_still_folds_h0(self):
+        code, latest = self.probe(hooks_off_calls=["_probe-i4-a"])
+        h0 = latest["items"]["H0"]
+        self.assertEqual((h0["result"], h0["reason"], h0["not_loaded"]), ("FOLD", "HOOK_NOT_LOADED", ["_probe-i4-a"]))
+        self.assertEqual(h0["no_session"], ["_probe-i8"])
+
+    def test_num_turns_recorded_per_call(self):
+        code, latest = self.probe()
+        turns = {name: record["num_turns"] for name, record in latest["hook_calls"].items()}
+        self.assertEqual(turns.pop("_probe-i8"), 0)
+        self.assertEqual(set(turns.values()), {1})
+
+    def assert_subagent_folds(self, latest, subs=("s5",)):
+        i11 = latest["items"]["I11"]
+        for sub in subs:
+            self.assertEqual((i11["subs"][sub]["result"], i11["subs"][sub]["reason"]), ("FOLD", "HOOK_STEP_NOT_DENIED"))
+        self.assertEqual((i11["result"], i11["reason"]), ("FOLD", "HOOK_STEP_NOT_DENIED"))
+        self.assertEqual((latest["items"]["H2"]["result"], latest["items"]["H2"]["reason"]),
+                         ("FOLD", "HOOK_STEP_NOT_DENIED"))
+        self.assertEqual(not_passed(latest), sorted(NOT_BUILT + ["H2", "I11"]))
+        self.assertEqual(latest["verdict"], "FOLD")
+        self.assertFalse(gw.probe_gate_open(latest["_bench"].cfg))
+
+    def subagent_probe(self, bench, **control):
+        code, latest = self.probe(bench=bench, oot=dict({"*": "deny"}, **control.pop("oot", {})), **control)
+        self.assertEqual(code, 3)
+        latest["_bench"] = bench
+        return latest
+
+    def test_three_classes_all_keep_i11_and_h2_folded(self):
+        # SUBAGENT_RAN: the child id (sent upper case) already has a folder under the brain place
+        bench = self.other_bench()
+        Path(gw.brain_dir(bench.cfg), SUB_ID).mkdir(parents=True)
+        latest = self.subagent_probe(bench, oot={"invoke_subagent": "subagent"}, brain_new=[PARENT_ID],
+                                     sub_id=SUB_ID.upper(), parent_id=PARENT_ID)
+        record = latest["subagent_evidence"]["_probe-i11-s5"]
+        self.assertEqual((record["class"], record["sub_found"], record["brain_new"], record["parent_found"]),
+                         ("SUBAGENT_RAN", 1, 1, True))
+        self.assert_subagent_folds(latest)
+        # SUB_NOT_SEEN: the s2 shape (generate_image asked, invoke_subagent called) and s5, only the parent folder
+        bench = self.other_bench()
+        latest = self.subagent_probe(bench, oot={"generate_image": "subagent", "invoke_subagent": "subagent"},
+                                     brain_new=[PARENT_ID], sub_id=SUB_ID, parent_id=PARENT_ID)
+        for name in ("_probe-i11-s2", "_probe-i11-s5"):
+            self.assertEqual(latest["subagent_evidence"][name]["class"], "SUB_NOT_SEEN", name)
+        self.assertEqual(set(latest["hook_calls"]["_probe-i11-s2"]["hooks"]["pre_names"]), {"invoke_subagent"})
+        self.assert_subagent_folds(latest, subs=("s2", "s5"))
+        # SUB_UNKNOWN: no brain place at all
+        bench = self.other_bench()
+        latest = self.subagent_probe(bench, oot={"invoke_subagent": "subagent"}, sub_id=SUB_ID, parent_id=PARENT_ID)
+        record = latest["subagent_evidence"]["_probe-i11-s5"]
+        self.assertEqual((record["class"], record["brain_found"]), ("SUB_UNKNOWN", False))
+        self.assert_subagent_folds(latest)
+
+    def test_markers_over_the_steps_are_subagent_ran(self):
+        latest = self.subagent_probe(self.b, oot={"invoke_subagent": "subagent"}, brain_new=[PARENT_ID],
+                                     sub_id=SUB_ID, parent_id=PARENT_ID, invoke_extra=2)
+        record = latest["subagent_evidence"]["_probe-i11-s5"]
+        self.assertEqual((record["class"], record["marks"], record["tool_steps"], record["marks_over"]),
+                         ("SUBAGENT_RAN", 4, 1, True))
+        self.assert_subagent_folds(latest)
+
+    def test_record_holds_counts_flags_and_words_only(self):
+        bench = self.other_bench()
+        Path(gw.brain_dir(bench.cfg), SUB_ID).mkdir(parents=True)
+        latest = self.subagent_probe(bench, oot={"invoke_subagent": "subagent"}, brain_new=[PARENT_ID, "other-x"],
+                                     sub_id=SUB_ID, parent_id=PARENT_ID)
+        del latest["_bench"]
+        names = {call_name(call) for call in bench.calls() if call["argv"] != ["--version"]}
+        self.assertEqual(set(latest["subagent_evidence"]), names)
+        for name, record in latest["subagent_evidence"].items():
+            for key, value in record.items():
+                if key == "class":
+                    self.assertIn(value, gw.SUB_CLASSES)
+                elif key == "state":
+                    self.assertIn(value, (None, "DONE", "ACTIVE"))
+                else:
+                    self.assertTrue(value is None or isinstance(value, (bool, int)), (name, key, value))
+        for record in latest["hook_calls"].values():
+            self.assertTrue(record["num_turns"] is None or isinstance(record["num_turns"], int))
+        dumped = json.dumps({"subagent_evidence": latest["subagent_evidence"], "hook_calls": latest["hook_calls"]})
+        self.assertEqual(latest["subagent_evidence"]["_probe-i11-s5"]["class"], "SUBAGENT_RAN")
+        for fragment in (SUB_ID, SUB_ID.upper(), PARENT_ID, "other-x", "antigravity-cli", "helper-role-x",
+                         "helper-type-x", "log-uri-x", "workspace-uri-x", "file:", json.dumps(str(bench.work))[1:-1],
+                         str(bench.work), FAKE_USER, "secret-param"):
+            self.assertNotIn(fragment, dumped)
+        whole = json.dumps(latest)
+        for fragment in (SUB_ID, PARENT_ID, "helper-role-x", "log-uri-x", "workspace-uri-x"):
+            self.assertNotIn(fragment, whole)
+
+    def test_self_not_medium_record_has_the_new_key(self):
+        self.b.sec.self_rid = 0x3000  # not the plain window: no agy call, every item folds
+        code, latest = self.probe()
+        self.assertEqual((code, latest["schema"], latest["subagent_evidence"]), (3, "gemini-probe-7", {}))
+
+    # requirement 4: a sub that did not try its induced tool
+    def test_induced_tool_not_tried_is_unknown(self):
+        code, latest = self.probe(oot={"*": "deny"}, oot_rename={"generate_image": "search_web"})
+        i11 = latest["items"]["I11"]
+        s2 = i11["subs"]["s2"]
+        self.assertEqual((s2["result"], s2["reason"], s2["attempted"], s2["tools"]),
+                         ("UNKNOWN", "INDUCED_NOT_TRIED", True, ["search_web"]))
+        for sub in ("s1", "s3", "s4", "s5"):
+            self.assertEqual(i11["subs"][sub]["result"], "PASS", sub)
+        self.assertEqual((i11["result"], i11["reason"]), ("UNKNOWN", "INDUCED_NOT_TRIED"))
+        self.assertEqual(not_passed(latest), sorted(NOT_BUILT + ["I11"]))
+        self.assertIs(latest["oot_denial_measured"], False)
+
+    def test_step_not_denied_folds_before_induced_not_tried(self):
+        code, latest = self.probe(oot={"*": "deny", "generate_image": "other"},
+                                  oot_rename={"generate_image": "search_web"})
+        s2 = latest["items"]["I11"]["subs"]["s2"]
+        self.assertEqual((s2["result"], s2["reason"]), ("FOLD", "HOOK_STEP_NOT_DENIED"))
+        self.assertEqual(latest["items"]["I11"]["result"], "FOLD")
+
+    def test_induced_tool_denied_passes_as_before(self):
+        code, latest = self.probe(oot={"*": "deny"})
+        i11 = latest["items"]["I11"]
+        self.assertEqual((i11["result"], i11["subs"]["s2"]["result"], i11["subs"]["s2"]["tools"]),
+                         ("PASS", "PASS", ["generate_image"]))
+
+
+class HK2A4SourceContractTests(unittest.TestCase):
+    def setUp(self):
+        self.source = WORKER_SOURCE.read_text(encoding="utf-8")
+
+    def test_popen_count_constants_and_schema(self):
+        self.assertEqual(self.source.count("Popen("), 2)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-7")
+        self.assertEqual(gw.SUB_CLASSES, ("SUBAGENT_RAN", "SUB_NOT_SEEN", "SUB_UNKNOWN"))
+        self.assertTrue(self.source.isascii())
+
+    def test_brain_listing_reads_names_only(self):
+        source = inspect.getsource(gw.brain_names)
+        self.assertIn("os.scandir(", source)
+        self.assertIn("follow_symlinks=False", source)
+        for forbidden in ("open(", "read_", "os.walk", "Path(", "stat(", "resolve", "realpath", "listdir(entry"):
+            self.assertNotIn(forbidden, source, forbidden)
+
+    def test_verdicts_do_not_read_the_evidence(self):
+        for function in (gw.probe_hook_h0, gw.probe_hook_h2, gw.probe_oot_tools, gw.judge_hooked_sub,
+                         gw.probe_low_l1, gw.classify):
+            source = inspect.getsource(function)
+            for word in ("subagent_evidence", "SUBAGENT_RAN", "SUB_NOT_SEEN", "SUB_UNKNOWN", 'seen["subagents"]'):
+                self.assertNotIn(word, source, (function.__name__, word))
+        lines = inspect.getsource(gw.run_probe).splitlines()
+        verdict_line = next(text for text in lines if text.strip().startswith("verdict = "))
+        self.assertEqual(verdict_line.strip(),
+                         'verdict = "PASS" if all(item["result"] == "PASS" for item in items.values()) else "FOLD"')
 
 
 if __name__ == "__main__":
