@@ -87,3 +87,4 @@
 - 글 일은 도구 없는 전용 에이전트(`text-only`, `--agent`)로 돈다. 실행 때 도구 목록에 기대 밖 이름이 있으면 `INIT_TOOLS_CHANGED`(위 줄대로 STOP 파일 + 전체 걸쇠). 점검 판정이 PASS가 아니면 워커는 `PROBE_REQUIRED`로 닫힌다 — 사장실에 🔴(할 일: 재검수 결과를 기다림). gemini-hk2a2부터 T0는 판정에서 빠지고 기록(`t0_record`)만 남는다.
 - `FAIL_SANDBOX`의 `rule_place`가 `CONFIG_AGENTS`이거나 meta `agent_after_ok`가 false면 전용 홈 에이전트 자리에 워커 상수가 아닌 파일이 남은 것이다 — STOP 파일을 만들고 사장실에 🔴로 알린다(파일은 지우지 않고 재검수가 본다).
 - `FAIL_SANDBOX`의 낱말이 `LOW_LABEL_MISSING`·`CONFIG_LABEL_MISSING`·`EXE_LABEL_MISSING`·`LOW_UNSUPPORTED`이면 낮은 무결성 표시가 빠진 것이다(agy는 뜨지 않음) — 사장실에 🔴(할 일: 관리자 PowerShell에서 `run_gemini_worker.ps1 -SetupLow` 다시, 그 뒤 `-Probe`). 표시가 실행 뒤 바뀐 것은 `HOOKS_CHANGED`(위 `STOP_HOOK` 줄)로 잡힌다(gemini-hk2a2).
+- 워커 로그나 점검 항목에 `SELF_NOT_MEDIUM`이 보이면 워커가 보통(Medium) 창이 아닌 곳(관리자 창 등)에서 떠 아무것도 쓰지 않고 닫힌 것이다(걸쇠 없음) — 사장실에 한 줄(할 일: 보통 PowerShell에서 다시). `-SetupLow`·`-UndoLow`는 관리자 창이 맞다(gemini-hk2a3, 워커 시작 자기 토큰 확인).
