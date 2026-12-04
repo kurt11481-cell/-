@@ -636,3 +636,14 @@ I11 하위 항목(`oot_denial_measured` false):
 - 다음: gemini-hk2a5(Fable · high 조언, 기록 = 지시문 끝) = 대조군 state·id 빈 값 여부 등을 더 재고, 그 값이 미리 적은 조건 9개에 모두 맞을 때만 점검에서 `SUB_DENIED`(확인된 거부)로 본다. 점검 전용 잠정 규칙(C9 고정 전, C9 사전 등록에서 Opus가 따로 판정), 운영 작업의 하위 시도는 계속 걸쇠. 워커는 계속 닫힘.
 
 검토 완결(22): 원문 확인(probe 20261204-200648.json subagent_evidence·items I11·H0·H2, dev-runs/gemini-hk2a4.md, git fd35345) · 미해결 3(하위 대화 brain 폴더 여부 — 문서 조합상 지지, 하위 전용 문장 없음, links=1의 정체, C3~C7) · 자료 시점 2026-12-04 20:1x KST.
+
+## 23. gemini-hk2a5 병합(d47f977) 뒤 실측 판독 (사장 실행 2026-12-04 22:48:42 KST, 판독 22:5x KST)
+
+- 병합: hk2a5 dev-run READY_TO_MERGE(Judge 1차 FAIL 2건 — 새 기록 값 고정 시험·주석 → 2차 PASS, 새 실패 0, 시험 4455→4478), 사장 병합 d47f977.
+- 결과: `FOLD H3,I11,L1H,L2`(기록 workspace/outputs/gemini/probe/20261204-224842.json = LATEST.json, schema gemini-probe-8). **H2 PASS**(s2·s5 = `SUB_DENIED`, `sub_denied_unmet` 빈 목록), H0·L1 PASS. H3·L1H·L2 NOT_BUILT.
+- 대조군: 거부된 도구 단계(read_file·search_web·manage_subagents·schedule) 전부 state `ERROR`, 소요 0.4~0.6초 — invoke_subagent 단계(state ERROR, 0.62초)와 같은 모양. 하위 항목 conversation_id = `ABSENT`(키 없음), log_uri·workspace_uris 없음, type_name·role 있음, 하위 단계 tool_info 없음. 호출별 전용 홈 새 파일 수 = s2·s5 7, 다른 호출 7~8(I8만 3) — 하위 호출에 더 남은 흔적 없음.
+- I11 `UNKNOWN INDUCED_NOT_TRIED`: s2(generate_image 유도 → 모델이 invoke_subagent 고름)·s3(send_message 유도 → manage_subagents만 부름). 두 유도 도구가 실제로 불리지 않는 한 I11은 PASS될 수 없다 — 유도문 고침 또는 'PASS로 볼 조건' 변경을 hk2b2에 넣는다(조언 뒤, generate_image가 헤드리스에서 열려 있는지 확인 필요).
+- SUB_DENIED는 점검 전용 잠정 규칙(C9 고정 전) — C9 사전 등록에 조건 9개·남는 가설(state ERROR가 '하위 실행 뒤 오류'일 가능성)을 한 줄로 올려 Opus가 따로 판정한다. 운영 걸쇠는 그대로.
+- 다음: gemini-hk2b1(Low 보조 프로그램·L1H·H3, docs/claude/gemini-hk2b1-builder-prompt.md) 큐. 소스 계약 '워커에 CreateProcess 없음'을 'Low 실행기 한 곳'으로 좁힘.
+
+검토 완결(23): 원문 확인(probe 20261204-224842.json items H2·I11·subagent_evidence·step_states, dev-runs/gemini-hk2a5 log·fix-1.md, git d47f977) · 미해결 3(state ERROR의 뜻 — 문서에 없음, I11 유도 도구 미시도, C3~C7) · 자료 시점 2026-12-04 22:5x KST.
