@@ -1,7 +1,7 @@
 ---
 id: watch-card-NTSK-2026-11-28
 type: card
-status: "draft (사장 수락 전 — 12/02 예정 실적 뒤 다시 써서 수락 카드로 올린다. 수락 기록은 이 머리말에만 적는다)"
+status: "superseded — 2026-12-04 watch-card-NTSK-2026-12-04.md(v2) 수락(사장 결정 카드 20:17:09 KST)으로 대체. 이 판(임시판)은 수락된 적 없음"
 supersedes: "없음(첫 판)"
 as_of: 2026-11-28
 valid_until: "다음 NTSK 실적 발표(Q3 FY27, 2026-12-02 예정 — 보도 제목, 회사 공지 원문 확인 필요) 뒤 첫 세션"

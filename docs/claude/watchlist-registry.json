@@ -246,10 +246,10 @@
     "mcapNow": 11746897755
    },
    "since": "2026-11-28",
-   "card": "docs/claude/watch-card-NTSK-2026-11-28.md",
+   "card": "docs/claude/watch-card-NTSK-2026-12-04.md",
    "triggerSet": "NT",
    "capExempt": false,
-   "cardStatus": "관심 카드 초안(미수락, 2026-11-28 사용자 결정 편입 — 수락 전)",
+   "cardStatus": "수락(2026-12-04, 관심 카드 v2 — 사장 결정 카드 20:17:09 KST '수락', cmsg_0137MRzn9nuDvvQmVxm6WeX9P2NQKvLSCD7Lzov2s5JM1h; 매수 승인·상품 승인 아님. v1 11/28 임시판은 수락 안 됨)",
    "scoredAt": "2026-11-28",
    "note": "사용자 결정 2026-11-28 14:50 KST 결정 카드(cmsg_0137MRzn9nuDvvQmVxm6WeX9JUxZkfJ9ZXBo9wPrqrsKW3) 'CRWD·MU 빼기' — 발단 사장 직접 입력 14:47 KST \"panw, ntsk를 바로 매수 후보로 올릴 방법 찾아\". 관심 편입은 매수 승인이 아니다(상품 승인 없음, 카드 미수락). 근거 docs/claude/cyber-lead-candidates-2026-11-28.md 10절"
   }
