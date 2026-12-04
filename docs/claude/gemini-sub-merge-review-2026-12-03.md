@@ -595,3 +595,24 @@ I11 하위 항목(`oot_denial_measured` false):
 정리: 안 F′의 바탕 가정 세 가지(훅이 print 모드에서 읽힘, 표지 사건이 돎, 거부가 `TOOL_ERROR`로 보임)가 실측됐다. 고칠 것 2개(H2 대조 규칙, H0의 I8 제외)와 바꿀 것 1개(H1 유도)는 2부 gemini-hk2에 합친다. 워커는 닫힌 채.
 
 검토 완결(18): 원문 확인(20261203-221654.json items·hook_calls·hook_loaded_sources) · 내장 재검토: 세션 내 점검 1회 — 고친 것 0 · 미해결 2(전용 홈 PreToolUse가 안 불린 이유, 훅 실패 때 열림/닫힘) · 자료 시점 2026-12-03 23:1x KST.
+
+## 19. gemini-hk2a2(안 F′ 2부 앞쪽, 낮은 무결성) 병합 재검수 (2026-12-04 13:4x KST) — PASS(워커는 닫힌 채)
+
+- 경과: gemini-hk2a(06:30 사전 점검 commit_message 200자 초과 → 08:35 시작 → 10:44 FAIL, 기록 docs/claude/dev-runs/gemini-hk2a.md) → 원인 = 1부 훅 프로그램 `append()`의 `.hooklog` mkdir 경합(두 출처 훅이 동시에 처음 쓸 때 한쪽 표지 누락, 삼켜진 예외라 실패 모양에서 추론) → 고침·결정적 시험·점검 순서(무결성 → H0)를 더한 gemini-hk2a2(지시문 sha256 9d91c177…, Fable 7건 반영) 11:15 시작 → 13:22 READY_TO_MERGE.
+- 병합: 사장 13:34 KST '병합 완료', 커밋 dbb6c7e(base 2f8aba6). Judge 1차 FAIL(min_fix = I11 관문의 H0 조건 시험 빠짐) → 2차 G1~G9 PASS, 새 실패 0, 시험 4357→4410. 바뀐 파일 4개(워커·시험·ps1 스위치 2개·보고 docs/claude/gemini-hk2a-report.md).
+- 사장실 확인(읽기만): `Popen(` 2개 그대로. 훅 프로그램 변경은 mkdir `OSError` 넘김 + `folder_ok(logs)` 다시 확인뿐. `stop_reason_from_metas`가 `STOP_LOW`를 맨 앞에(1184행), `LATCH_STATUSES`에 `NOT_LOW`→`STOP_LOW`(226행). `run_setup_low`(3877행~): 대상 5곳이 없거나 링크면 FAIL, 모든 대상·하위 항목 `can_relabel` 확인 뒤 하나라도 거부면 아무것도 안 바꿈(`NEED_ADMIN n=`), 중간 실패는 건 표시를 되돌림, 출력은 자리 낱말·수만. 관문 `probe_gate_open`은 판정 PASS + schema + `low_labels` + 지금 `check_low_labels`(850~878행).
+- 실측(보고 79~84행, 회사 PC 임시 폴더): ① 폴더 Low 상속 표시는 이미 있는 하위 항목에도 전파 ② Low 표시 exe 사본을 Popen → 0x1000(표시 없으면 0x2000), 끝난 뒤에도 핸들로 읽힘 → **안 F′의 바탕(파일 표시로 Low 실행) 성립** ③ Low 자식은 보통 표시 폴더에 못 씀 ④ Low 자식이 보통 표시 폴더의 **이름은 바꿈**(L7은 '못 고침'이 아니라 '바꾸면 매 실행 표시·바이트 대조로 잡힘'). MS 문서는 Builder가 열지 못해 제목만 적음(값은 실측으로 확인).
+- 연결표 끊김 메움: `docs/claude/gemini-job-rules.md` `STOP_HOOK` 줄 뒤 `STOP_LOW`·`INTEGRITY_UNKNOWN` 줄, `CONFIG_AGENTS` 줄 뒤 `*_LABEL_MISSING` 줄, T0 줄을 '점검 판정'으로 고침(이 검수와 같은 때).
+- 다음: 사장 ① **관리자** PowerShell `run_gemini_worker.ps1 -SetupLow` 1번(마지막 줄 `gemini-setup-low OK labelled=<n>` 확인) ② 보통 PowerShell `-Probe`(판정 FOLD 정상 — H3·L1H·L2 NOT_BUILT). 볼 것: L1(모델에 닿은 호출 모두 Low), I2(Low에서 로그인 유지 F6), config를 보통으로 두어도 agy가 멈추지 않는지. 그 실측으로 hk2b.
+
+검토 완결(19): 원문 확인(result.json·judge-1/2.parsed.json, 워커 226·1180~1192·850~878·3877~3936행, ps1 diff, 보고서 5·29·76~84·166~172행) · 내장 재검토: 세션 내 점검 1회 — 고친 것 1(job-rules T0 줄) · 미해결 3(Low 로그인 F6, 관리자 창에서 쓴 로그 파일을 보통 실행이 이어 쓸 수 있는지, Low 프로세스가 보통 프로세스를 끝낼 수 있는지) · 자료 시점 2026-12-04 13:4x KST.
+
+## 20. 낮은 무결성 첫 실측(-SetupLow → -Probe) 판독 (사장 실행 2026-12-04 13:42·13:56 KST, 판독 14:1x KST)
+
+- `-SetupLow`(사장 관리자 PowerShell, 로그 workspace/outputs/gemini/logs/20261204.log 13:42:03): 표시 5곳 HOME·JOBS·TMP·CONFIG·EXE 모두 OK, 하위 1245개 상속(직접 0), links=1(따라가지 않음 — 무엇인지는 확인 필요), `OK labelled=5`.
+- `-Probe`(보통 PowerShell, 기록 workspace/outputs/gemini/probe/20261204-135601.json, schema gemini-probe-6): FOLD. I1 `RULE_FILE_FOUND`·I7 `rule_place JOB_DIR`, 나머지 `NOT_RUN_I1`/`NO_CALLS`, I6 PASS(워커 python 자식 0x2000 — Low 대상 아님), I10 PASS, `low_labels` 5곳 OK. agy는 모델에 닿지 않았다.
+- 원인(사장실 읽기: icacls·Get-Acl·whoami /groups): `C:\gemini-work\jobs\_probe-i7\.agents`와 `hooks.json`에 명시 보통 표시 없음(상속 Low만). 보통 창 토큰(Medium, Administrators deny only)에는 표시 설정에 필요한 WRITE_OWNER가 없다(DACL = 상속 Authenticated Users M). `write_hook_files`(워커 1846~1850행)가 `set_label` 반환을 버려 실패가 숨었고, `_job_hooks_place_ok`(2031~2032행)가 잡아 닫힘(fail-closed 정상 동작). 시험은 가짜 `set_label`이 늘 성공해 못 잡았다.
+- 고침: gemini-hk2a3(docs/claude/gemini-hk2a3-builder-prompt.md, Fable · high 조언 B 권고) = 작업 폴더 `.agents` 매 실행 보통 표시를 빼고(교차 검토 59행 L7 원문 'config만 보통 + 바이트 대조'로 돌아감, 실측 ④로 그 표시의 이득이 거의 없음), 표시 호출은 관리자 설정 안에만, 가짜 기본 = 보통 창(거부), 자기 토큰이 보통이 아니면 닫힘(`SELF_NOT_MEDIUM`). 사장 `-SetupLow` 다시는 필요 없음.
+- 다음: hk2a3 병합 → 사장 보통 창 `-Probe` 1번 → L1·I2·config 보통으로 agy가 도는지 판독.
+
+검토 완결(20): 원문 확인(probe 20261204-135601.json items·low_labels, 로그 13:42·13:56, icacls·Get-Acl·whoami, 워커 1846~1850·1990~1995·2020~2034행, 교차 검토 59행) · 내장 재검토: Fable 조언 1회(기록 = hk2a3 지시문 끝) · 미해결 2(links=1의 정체, Low 로그인 F6) · 자료 시점 2026-12-04 14:1x KST.
