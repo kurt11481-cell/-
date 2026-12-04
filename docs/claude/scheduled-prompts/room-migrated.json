@@ -3,16 +3,20 @@
   "note": "사장실로 옮긴 예약과 그 그림자 예약(schedule-to-room-1124c — 그림자도 4절 ⑧ 대조를 받는다)(지침 v2.19 4절 ⑦⑧). 쓰는 주체 = 사장실 대화형 이관 스레드(옮길 때·지시문 바꿀 때, 사장 승인 1건마다), 예약 전용 스레드는 쓰지 않음. body_sha256 = 본문 파일에서 CR을 지운 UTF-8 바이트의 sha256. changes[].at = 승인된 create_trigger/update_trigger 응답의 updated_at 값 그대로. cron = cron_expression 그대로, model = 예약 model 칸 그대로(비었으면 \"\"). README 표의 같은 줄과 함께 고친다.",
   "tasks": [
     {
-      "name": "[그림자] 비서 제안",
+      "name": "비서 제안",
       "trigger_id": "trig_01Gi5iVswMkRqizSt1xbwved",
-      "cron": "CRON_TZ=Asia/Seoul 27 9 * * 1-6",
+      "cron": "CRON_TZ=Asia/Seoul 25 9 * * 1-6",
       "model": "",
-      "body_path": "docs/claude/scheduled-prompts/room/secretary-shadow-body-v1.txt",
-      "body_sha256": "160e5a2590fc6271506a5ed95bbe4ab23dfbb9533d7f3150ba126574dbcc1f5f",
+      "body_path": "docs/claude/scheduled-prompts/room/secretary-room-body-v1.txt",
+      "body_sha256": "542f5253cf4a734a1fc998ffd3668bb3b7178f2440f7ac4f928a29f6226c54ab",
       "changes": [
         {
           "at": "2026-11-28T00:51:11.260006Z",
           "what": "그림자 다시 만들기(새 스레드 그림자 2) — 로더 52139d50…, 사장 카드 2026-11-28 09:50:27 KST"
+        },
+        {
+          "at": "2026-12-04T01:06:37.350953Z",
+          "what": "그림자 → 사장실 판으로 옮김(이름 '비서 제안 (월~토 09:25)', 09:25, 로더 89f2b15c…, 본문 542f5253…) — 판정 PASS(judgment-2026-12-04, ⑤ 해석 통과)·사장 카드 '옮기기 진행' 2026-12-04 10:03:17 KST. 옛 Cowork 예약 trig_01QL11yZhnxCJx7FXfCnRMT4는 같은 때 끔(updated_at 2026-12-04T01:03:30.465186Z)"
         }
       ]
     }
