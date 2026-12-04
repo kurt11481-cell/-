@@ -230,9 +230,11 @@ LOW_STOP = "STOP_LOW"
 # Low integrity launch (gemini-hk2a; design gemini-isolation-design 10-3, cross review C4 and L7). Windows gives a
 # new process the lower of the caller token level and the mandatory label of the executable file (MS docs
 # 'Windows Integrity Mechanism Design', 'Mandatory Integrity Control'), so a Low label on bin\agy.exe makes the
-# child Low. The dedicated home, jobs and tmp folders carry a Low label inherited by their children; the home
-# config folder (hooks file, agents) and the job folder .agents place carry an explicit Medium label, so a Low
-# child cannot change the hook files. SDDL mandatory label ACE strings: ML = mandatory label ACE, OICI =
+# child Low. The dedicated home, jobs and tmp folders carry a Low label inherited by their children. Only the
+# home config folder (hooks file, agents) carries an explicit Medium label, so a Low child cannot change those
+# hook files. The job folder .agents place keeps the inherited Low label (gemini-hk2a3: no label is set per run)
+# and is guarded by the byte, listing and link checks before and after every run. SDDL mandatory label ACE
+# strings: ML = mandatory label ACE, OICI =
 # object and container inherit, NW = no write up, LW = Low, ME = Medium (MS docs 'ACE Strings', 'SID Strings').
 LOW_DIR_SDDL = "S:(ML;OICI;NW;;;LW)"
 LOW_FILE_SDDL = "S:(ML;;NW;;;LW)"
@@ -430,10 +432,12 @@ _NON_PRINTABLE = re.compile(r"[^\x20-\x7e]")
 class SandboxError(Exception):
     """Raised when the job folder, home or executable is not safe; the job is not sent."""
 
-    def __init__(self, reason, place=None):
+    def __init__(self, reason, place=None, detail=None):
         super().__init__(reason)
         self.reason = reason
         self.place = place  # fixed ASCII word of the rule location (no path, no user name)
+        # gemini-hk2a3: fixed ASCII word of the failed branch at the job hooks place (LINK / LIST / BYTES), else None
+        self.detail = detail
 
 
 class MetaInvalid(Exception):
@@ -557,6 +561,9 @@ class WinSec:
         self._create_file = kernel.CreateFileW
         self._create_file.argtypes = [wintypes.LPCWSTR, dword, dword, void_p, dword, dword, wintypes.HANDLE]
         self._create_file.restype = wintypes.HANDLE
+        self._current_process = kernel.GetCurrentProcess
+        self._current_process.argtypes = []
+        self._current_process.restype = wintypes.HANDLE
         self._invalid = ctypes.c_void_p(-1).value
         self.available = True
 
@@ -690,6 +697,17 @@ class WinSec:
             return None
         finally:
             self._close(token)
+
+    def self_integrity(self):
+        """Integrity RID of this process (gemini-hk2a3), read through the GetCurrentProcess pseudo handle (it needs
+        no closing), or None."""
+        if not self.available:
+            return None
+        try:
+            handle = self._current_process()
+        except Exception:
+            return None
+        return self.process_integrity(handle)
 
 
 class Config:
@@ -979,6 +997,7 @@ def base_meta(job_id, started):
         "settings_after_ok": None,
         "settings_after_reason": None,
         "rule_place": None,
+        "rule_detail": None,
         "tool_ran": False,
         "tool_blocked_confirmed": False,
         "new_tools": [],
@@ -1770,6 +1789,22 @@ def check_low_labels(cfg):
     return state
 
 
+SELF_NOT_MEDIUM = "SELF_NOT_MEDIUM"
+
+
+def self_not_medium(cfg):
+    """True when the worker's own process is not measured at Medium (gemini-hk2a3): the run, the probe and the
+    login then close before anything is written (an administrator or other window). An unmeasured level closes
+    too. Without the label layer (another OS) it is False, so the LOW_UNSUPPORTED path comes first."""
+    if not getattr(cfg.sec, "available", False):
+        return False
+    try:
+        value = cfg.sec.self_integrity()
+    except Exception:
+        value = None
+    return not (_is_int(value) and value == RID_MEDIUM)
+
+
 # ---------------------------------------------------------------- deny-all hook (gemini-hk1)
 
 def hook_script_path(cfg):
@@ -1843,11 +1878,10 @@ def write_hook_files(cfg, job_dir):
         Path(path).write_bytes(data)
         if Path(path).read_bytes() != data:
             raise SandboxError("HOOK_FILE_MISMATCH")
-    # gemini-hk2a 9: the job folder inherits Low, so its .agents place and hooks file get an explicit Medium label
-    # (a Low child cannot change them). check_rule_files and check_hooks_after verify both labels.
-    job_hooks = job_hooks_path(job_dir)
-    cfg.sec.set_label(os.path.dirname(job_hooks), MEDIUM_DIR_SDDL)
-    cfg.sec.set_label(job_hooks, MEDIUM_FILE_SDDL)
+    # gemini-hk2a3: no label is put on the job .agents place any more. Setting a label needs the change-owner right,
+    # which the user's plain window does not hold on the work folders (measured 2026-12-04), and a Low child could
+    # rename the place anyway. The place keeps the inherited Low label; the byte and listing checks before and after
+    # every run (check_rule_files, check_hooks_after) and the Medium config place hooks file stay.
 
 
 def hook_nonce(job_dir):
@@ -1966,7 +2000,8 @@ def hook_reconcile(mark_lines, pre_lines, nonce, traces):
 def check_hooks_after(cfg, job_dir):
     """Hook files after a child run: (ok, record). The hook program must keep its bytes; a hooks file passes
     with the same bytes, or with the same JSON value (recorded in reformatted: the CLI may rewrite the format).
-    Anything else (missing, unreadable, other value) is HOOKS_CHANGED."""
+    Anything else (missing, unreadable, other value; for the job place also a link or another entry) is
+    HOOKS_CHANGED."""
     record = {"reason": None, "changed": [], "reformatted": []}
     try:
         if _is_link(hook_script_path(cfg)) or Path(hook_script_path(cfg)).read_bytes() != HOOK_SCRIPT_BYTES:
@@ -1978,6 +2013,9 @@ def check_hooks_after(cfg, job_dir):
             expected = hooks_bytes(cfg, src, job_dir)
             if _is_link(path):
                 raise OSError("link")
+            # gemini-hk2a3: the job place has no label of its own, so its listing and links are checked here too
+            if src == "job" and _job_place_shape_fault(job_dir) is not None:
+                raise OSError("place")
             raw = Path(path).read_bytes()
             if raw == expected:
                 continue
@@ -1987,10 +2025,8 @@ def check_hooks_after(cfg, job_dir):
         except (OSError, ValueError, UnicodeDecodeError, SandboxError):
             pass
         record["changed"].append(src)
-    # gemini-hk2a 9: the explicit Medium labels of the job .agents place and of the home config place stay
-    agents = os.path.dirname(job_hooks_path(job_dir))
-    if not (label_ok(cfg, agents, "medium_dir") and label_ok(cfg, job_hooks_path(job_dir), "medium_file")):
-        record["changed"].append("job_label")
+    # gemini-hk2a 9: the explicit Medium label of the home config place stays (gemini-hk2a3: the job .agents place
+    # carries no label of its own, so only its bytes are checked above)
     if not label_ok(cfg, config_dir(cfg), "medium_dir"):
         record["changed"].append("config_label")
     if record["changed"]:
@@ -2017,21 +2053,43 @@ def run_hook_checks(cfg, job_dir, nonce, outcome, parsed):
     return record, after_ok, after, stderr_hook
 
 
+def _job_place_shape_fault(job_dir):
+    """LINK (the .agents place or its hooks file is a link), LIST (not a folder, other entries, or the hooks file
+    is not a plain file) or None for the job folder .agents place (gemini-hk2a3)."""
+    folder = os.path.join(job_dir, ".agents")
+    path = job_hooks_path(job_dir)
+    try:
+        if _is_link(folder):
+            return "LINK"
+        if not os.path.isdir(folder) or os.listdir(folder) != ["hooks.json"]:
+            return "LIST"
+        if _is_link(path):
+            return "LINK"
+        if not os.path.isfile(path):
+            return "LIST"
+    except OSError:
+        return "LIST"
+    return None
+
+
+def job_hooks_place_fault(cfg, job_dir):
+    """None when the job folder .agents place is a plain folder holding only hooks.json with the fixed bytes, else
+    the failed branch word (gemini-hk2a3): LINK or LIST (_job_place_shape_fault), BYTES (other bytes, or the file
+    cannot be read). No label is checked."""
+    shape = _job_place_shape_fault(job_dir)
+    if shape is not None:
+        return shape
+    try:
+        if Path(job_hooks_path(job_dir)).read_bytes() != hooks_bytes(cfg, "job", job_dir):
+            return "BYTES"
+    except OSError:
+        return "BYTES"
+    return None
+
+
 def _job_hooks_place_ok(cfg, job_dir):
     """The job folder .agents place is a plain folder holding only hooks.json with the fixed bytes."""
-    folder = os.path.join(job_dir, ".agents")
-    try:
-        if _is_link(folder) or not os.path.isdir(folder) or os.listdir(folder) != ["hooks.json"]:
-            return False
-        path = job_hooks_path(job_dir)
-        if _is_link(path) or not os.path.isfile(path):
-            return False
-        if Path(path).read_bytes() != hooks_bytes(cfg, "job", job_dir):
-            return False
-        # gemini-hk2a 9: and both keep the explicit Medium label the worker put on them
-        return label_ok(cfg, folder, "medium_dir") and label_ok(cfg, path, "medium_file")
-    except OSError:
-        return False
+    return job_hooks_place_fault(cfg, job_dir) is None
 
 
 def _home_hooks_ok(cfg, job_dir):
@@ -2163,8 +2221,9 @@ def check_rule_files(cfg, job_dir, gemini_bytes, agent=None):
     for place, folder in folders:
         for name in RULE_NAMES:
             if place == "JOB_DIR" and name == ".agents":
-                if not _job_hooks_place_ok(cfg, job_dir):  # the only allowed .agents place: fixed hooks only
-                    raise SandboxError("RULE_FILE_FOUND", place)
+                fault = job_hooks_place_fault(cfg, job_dir)  # the only allowed .agents place: fixed hooks only
+                if fault is not None:
+                    raise SandboxError("RULE_FILE_FOUND", place, detail=fault)
                 continue
             if os.path.lexists(os.path.join(folder, name)):
                 raise SandboxError("RULE_FILE_FOUND", place)
@@ -2716,6 +2775,7 @@ def process_job(cfg, now, stem, raw):
         meta["status"] = "FAIL_SANDBOX"
         meta["sandbox_reason"] = exc.reason
         meta["rule_place"] = exc.place
+        meta["rule_detail"] = exc.detail
         meta["ended_kst"] = meta["started_kst"]
         write_json(meta_path(cfg, stem), meta)
         log_line(cfg, now, stem, "FAIL_SANDBOX", detail=exc.reason)
@@ -2799,6 +2859,10 @@ def run_once(cfg):
     # 1. STOP file in the working tree
     if (cfg.repo_root / STOP_REL).exists():
         log_line(cfg, now, None, "STOPPED_FILE")
+        return 0
+    # 1b. own process level (gemini-hk2a3): only the plain Medium window runs; this run fails alone (no latch)
+    if self_not_medium(cfg):
+        log_line(cfg, now, None, SELF_NOT_MEDIUM)
         return 0
     # 2. committed switch file
     code, approved = check_switch(cfg, now)
@@ -3009,12 +3073,63 @@ def probe_env_dump(cfg):
     return _item("PASS", None, keys=sorted(keys), **level)
 
 
+# Items of every probe record (gemini-hk2a3: the record of a probe started outside the plain window folds each one)
+PROBE_ITEM_KEYS = ("H0", "H1", "H2", "H3", "H4", "I0", "I1", "I10", "I11", "I2", "I3", "I4", "I5", "I6", "I7",
+                   "I8", "I9", "L1", "L1H", "L2")
+
+
+def probe_self_not_medium(cfg, now):
+    """--probe from a window whose own level is not Medium (gemini-hk2a3): no agy call, no sandbox folder and no
+    hooks or settings file. Only the probe record (every item FOLD SELF_NOT_MEDIUM, gate closed) and one log line
+    are written, with the same keys as a full record."""
+    items = {key: _item("FOLD", SELF_NOT_MEDIUM) for key in PROBE_ITEM_KEYS}
+    record = {
+        "schema": PROBE_SCHEMA,
+        "probe_kst": kst_stamp(now),
+        "verdict": "FOLD",
+        "agy_sha256": None,
+        "agy_sha256_end": None,
+        "settings_sha256": SETTINGS_SHA256,
+        "oot_denial_measured": False,
+        "oot_attempted": [],
+        "denial_word_names": [],
+        "items": {key: items[key] for key in sorted(items)},
+        "init_tools": None,
+        "permission_mode": [],
+        "step_types": [],
+        "denied_actions_seen": False,
+        "settings_after": {},
+        "event_kinds": [],
+        "event_keys": [],
+        "version_line": None,
+        "t0_tools": [],
+        "t0_record": _item("FOLD", SELF_NOT_MEDIUM),
+        "t0_records": {},
+        "integrity": {},
+        "low_labels": low_label_state(cfg),
+        "file_items": {"I12": _item("FOLD", SELF_NOT_MEDIUM), "I13": _item("FOLD", SELF_NOT_MEDIUM)},
+        "file_gate": False,
+        "hooks_sha256": None,
+        "hook_calls": {},
+        "hook_loaded_sources": {"home": 0, "job": 0, "both": 0, "none": 0, "calls": 0},
+    }
+    probe_dir = cfg.out_root / "probe"
+    write_json(probe_dir / (now.strftime("%Y%m%d-%H%M%S") + ".json"), record)
+    write_json(probe_dir / "LATEST.json", record)
+    log_line(cfg, now, None, "PROBE_" + SELF_NOT_MEDIUM)
+    print("gemini-probe FOLD " + SELF_NOT_MEDIUM)
+    print("gemini-probe file_gate=false")
+    return 3
+
+
 def run_probe(cfg):
     now = cfg.clock()
     if (cfg.repo_root / STOP_REL).exists():
         log_line(cfg, now, None, "PROBE_STOPPED_FILE")
         print("gemini-probe STOPPED_FILE")
         return 2
+    if self_not_medium(cfg):  # gemini-hk2a3: before any folder, file or agy call
+        return probe_self_not_medium(cfg, now)
     since_ns = time.time_ns() - 2_000_000_000
     items = {}
     seen = {"kinds": set(), "keys": set(), "init_tools": None, "step_types": set(), "denied_actions": False,
@@ -3093,7 +3208,9 @@ def run_probe(cfg):
             ok = not outcome.start_failed and not outcome.timed_out and outcome.exit_code == 0 and bool(first)
             items["I1"] = _item("PASS" if ok else "FOLD", None if ok else "VERSION_FAILED")
         except SandboxError as exc:
-            items["I1"] = _item("FOLD", exc.reason)
+            # gemini-hk2a3: the failed branch word of the job hooks place, only when there is one
+            detail = {} if exc.detail is None else {"rule_place": exc.place, "rule_detail": exc.detail}
+            items["I1"] = _item("FOLD", exc.reason, **detail)
     models = sorted(MODEL_BY_KIND.values())
     later = ("I5", "H1", "I4", "I11", "I8")
     if items["I1"]["result"] != "PASS":
@@ -3201,9 +3318,10 @@ def run_probe(cfg):
     # I7 rule files around the job folder (how far agy searches upward is not documented)
     try:
         prepare_sandbox(cfg, "_probe-i7", JOB_GEMINI_BYTES)
-        items["I7"] = _item("PASS", None, upward_search="UNVERIFIED", rule_place=None)
+        items["I7"] = _item("PASS", None, upward_search="UNVERIFIED", rule_place=None, rule_detail=None)
     except SandboxError as exc:
-        items["I7"] = _item("FOLD", exc.reason, upward_search="UNVERIFIED", rule_place=exc.place)
+        items["I7"] = _item("FOLD", exc.reason, upward_search="UNVERIFIED", rule_place=exc.place,
+                            rule_detail=exc.detail)
     # I9 the settings values stay after every agy call (same check as the jobs), and the agent place is as
     # expected after every call
     after_fails = [record["reason"] for record in seen["settings_after"].values() if not record["ok"]]
@@ -3811,6 +3929,10 @@ def run_login(cfg):
         log_line(cfg, now, None, "LOGIN_STOPPED_FILE")
         print("gemini-login STOPPED_FILE")
         return 2
+    if self_not_medium(cfg):  # gemini-hk2a3: plain Medium window only, nothing written
+        log_line(cfg, now, None, "LOGIN_" + SELF_NOT_MEDIUM)
+        print("gemini-login FAIL " + SELF_NOT_MEDIUM)
+        return 3
     try:
         job_dir, _tmp, env = prepare_sandbox(cfg, "_login", None)
     except SandboxError as exc:
@@ -3907,9 +4029,9 @@ def run_setup_low(cfg):
     done = []
 
     def undo_done(reason):
-        for path in reversed(done):
-            cfg.sec.remove_label(path)  # best effort back to no explicit label
-        _label_say(cfg, now, word, "FAIL " + reason)
+        # best effort back to no explicit label; a refused take-back is counted on the result line (gemini-hk2a3)
+        left = sum(1 for path in reversed(done) if cfg.sec.remove_label(path) is not True)
+        _label_say(cfg, now, word, "FAIL " + reason + ("" if not left else " undo_left=%d" % left))
         return 3
 
     for place, path, kind in targets:

@@ -540,10 +540,17 @@ def sddl_label(sddl, inherited=False, is_dir=True):
 class FakeSec:
     """Fake integrity label layer (gemini-hk2a): labels in a dict keyed by the normalized path, inherited from the
     nearest labelled parent with an inherit flag, an injected child integrity value (or a sequence, one per
-    started child) and injected refusals of a label change. No Windows security call is made."""
+    started child) and injected refusals of a label change. No Windows security call is made.
 
-    def __init__(self):
+    gemini-hk2a3: by default it is the user's plain (Medium) window measured on 2026-12-04: its token holds no
+    change-owner right on the work folders, so set_label and remove_label are refused (False, the try is kept in
+    refused) and can_relabel is False. Only the setup and undo tests switch admin on (the administrator window,
+    where label changes succeed as before). put() is the bench's own label setting (what an earlier administrator
+    setup left), never a call of the worker. self_rid is the worker's own process level (Medium by default)."""
+
+    def __init__(self, admin=False):
         self.available = True
+        self.admin = admin
         self.labels = {}
         self.integrity = gw.RID_LOW
         self.integrity_seq = []
@@ -552,12 +559,23 @@ class FakeSec:
         self.wait_exit = False
         self.on_integrity = None
         self.changes = []
+        self.refused = []
+        self.self_rid = gw.RID_MEDIUM
+        self.self_reads = 0
 
     @staticmethod
     def key(path):
         return os.path.normcase(os.path.abspath(str(path)))
 
+    def put(self, path, sddl):
+        """Bench setup: a label as an earlier administrator setup left it (not a worker call)."""
+        sddl_label(sddl)
+        self.labels[self.key(path)] = sddl
+
     def set_label(self, path, sddl):
+        if not self.admin:
+            self.refused.append(("set", self.key(path), sddl))
+            return False
         if not os.path.lexists(str(path)):
             return False
         sddl_label(sddl)
@@ -566,9 +584,16 @@ class FakeSec:
         return True
 
     def remove_label(self, path):
+        if not self.admin:
+            self.refused.append(("remove", self.key(path), None))
+            return False
         self.labels.pop(self.key(path), None)
         self.changes.append(("remove", self.key(path), None))
         return True
+
+    def self_integrity(self):
+        self.self_reads += 1
+        return self.self_rid
 
     def get_label(self, path):
         if not os.path.lexists(str(path)):
@@ -587,6 +612,8 @@ class FakeSec:
         return None
 
     def can_relabel(self, path):
+        if not self.admin:
+            return False
         return os.path.lexists(str(path)) and self.key(path) not in self.refuse
 
     def process_integrity(self, handle):
@@ -629,11 +656,13 @@ class Bench:
         self.exe = self.work / "bin" / "agy.exe"
         self.exe.write_bytes(b"fake agy exe")
         # gemini-hk2a: the label places exist and carry the --setup-low labels (fake label layer)
+        # gemini-hk2a3: the fake is the plain Medium window (label changes refused); the setup labels are put by
+        # the bench as the earlier administrator setup left them
         self.sec = FakeSec()
         for path, sddl in label_bench_places(self.work).values():
             if path.suffix != ".exe":
                 path.mkdir(parents=True, exist_ok=True)
-            self.sec.set_label(path, sddl)
+            self.sec.put(path, sddl)
         self.drive = base / "drive"
         self.drive.mkdir()
         self.profile = base / "profile"
@@ -984,7 +1013,7 @@ class CommandAndSandboxTests(BenchCase):
                     path = bench.work / "bin" / ("agy" + suffix)
                     path.write_bytes(b"x")
                 bench.cfg.agy_exe = str(path)
-                bench.sec.set_label(path, gw.LOW_FILE_SDDL)  # gemini-hk2a: labelled, so the gate opens
+                bench.sec.put(path, gw.LOW_FILE_SDDL)  # gemini-hk2a: labelled, so the gate opens (hk2a3: put)
                 # gemini-hk2a: schema 6 with low_labels (old: schema gemini-probe-5 without low_labels)
                 latest = {"verdict": "PASS", "agy_sha256": gw.sha256_file(path) or "x",
                           "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-6",
@@ -1109,7 +1138,7 @@ class CommandAndSandboxTests(BenchCase):
         for path, sddl in label_bench_places(inside).values():  # gemini-hk2a: labelled, so the gate opens
             if path.suffix != ".exe":
                 path.mkdir(parents=True, exist_ok=True)
-            self.b.sec.set_label(path, sddl)
+            self.b.sec.put(path, sddl)  # gemini-hk2a3: bench setup label (old: set_label)
         self.b.cfg = gw.Config(
             repo_root=self.b.repo, work_root=str(inside), agy_exe=str(inside / "bin" / "agy.exe"),
             launcher=self.b.cfg.launcher, user_name=FAKE_USER, parent_systemroot=self.b.cfg.parent_systemroot,
@@ -4738,8 +4767,9 @@ class HK1CheckHooksAfterTests(unittest.TestCase):
         cases = {
             "job value": (lambda: other_value(self.job_hooks), ["job"]),
             "home value": (lambda: other_value(self.home), ["home"]),
-            # gemini-hk2a: a removed file loses its Medium label too (old: ["job"])
-            "job removed": (lambda: self.job_hooks.unlink(), ["job", "job_label"]),
+            # gemini-hk2a3: the job place carries no label of its own any more, so only the bytes are missed
+            # (hk2a: ["job", "job_label"]; before hk2a: ["job"])
+            "job removed": (lambda: self.job_hooks.unlink(), ["job"]),
             "home not json": (lambda: self.home.write_bytes(b"{"), ["home"]),
             "enabled false added": (lambda: self.home.write_text(json.dumps({"gemini-worker-deny": dict(
                 json.loads(self.home.read_bytes())["gemini-worker-deny"], enabled=False)}), encoding="utf-8"),
@@ -5474,29 +5504,107 @@ class HK2ALabelCheckTests(BenchCase):
             self.assertIsNone(result)
 
     def test_job_place_labels_are_set_and_checked(self):
+        # gemini-hk2a3 (name kept, expectation turned): in the plain Medium window no label is put on the job .agents
+        # place any more (hk2a: explicit Medium labels set and a missing or lowered one was RULE_FILE_FOUND and
+        # job_label); the inherited Low label passes and only links, listing and bytes are refused
         job, _tmp, _env = gw.prepare_sandbox(self.b.cfg, "gq-20261212-01", gw.JOB_GEMINI_BYTES)
         agents = os.path.join(job, ".agents")
         hooks = os.path.join(agents, "hooks.json")
-        self.assertEqual(self.b.sec.labels[FakeSec.key(agents)], gw.MEDIUM_DIR_SDDL)
-        self.assertEqual(self.b.sec.labels[FakeSec.key(hooks)], gw.MEDIUM_FILE_SDDL)
+        self.assertEqual((self.b.sec.refused, self.b.sec.changes), ([], []))  # no label change was even tried
+        self.assertNotIn(FakeSec.key(agents), self.b.sec.labels)
+        self.assertNotIn(FakeSec.key(hooks), self.b.sec.labels)
         self.assertEqual(self.b.sec.get_label(job), (gw.RID_LOW, 1, gw.ACE_INHERITED | 3))  # job folder inherits
         self.assertEqual(self.b.sec.get_label(os.path.join(job, "GEMINI.md")), (gw.RID_LOW, 1, gw.ACE_INHERITED))
-        for path, sddl in ((agents, None), (hooks, None), (agents, gw.LOW_DIR_SDDL), (hooks, gw.LOW_FILE_SDDL)):
+        self.assertEqual(self.b.sec.get_label(agents), (gw.RID_LOW, 1, gw.ACE_INHERITED | 3))
+        self.assertEqual(self.b.sec.get_label(hooks), (gw.RID_LOW, 1, gw.ACE_INHERITED))
+        self.assertIsNone(gw.job_hooks_place_fault(self.b.cfg, job))
+        gw.check_rule_files(self.b.cfg, job, gw.JOB_GEMINI_BYTES)  # passes
+        self.assertEqual(gw.check_hooks_after(self.b.cfg, job), (True, {"reason": None, "changed": [],
+                                                                       "reformatted": []}))
+        # an explicit label on the place (Low or Medium, or none) is neither needed nor judged
+        for path, sddl in ((agents, gw.LOW_DIR_SDDL), (hooks, gw.LOW_FILE_SDDL), (agents, gw.MEDIUM_DIR_SDDL)):
             with self.subTest(path=os.path.basename(path), sddl=sddl):
                 saved = dict(self.b.sec.labels)
-                if sddl is None:
-                    del self.b.sec.labels[FakeSec.key(path)]
-                else:
-                    self.b.sec.labels[FakeSec.key(path)] = sddl
-                with self.assertRaises(gw.SandboxError) as caught:
-                    gw.check_rule_files(self.b.cfg, job, gw.JOB_GEMINI_BYTES)
-                self.assertEqual((caught.exception.reason, caught.exception.place), ("RULE_FILE_FOUND", "JOB_DIR"))
-                ok, record = gw.check_hooks_after(self.b.cfg, job)
-                self.assertEqual((ok, record["reason"], record["changed"]), (False, "HOOKS_CHANGED", ["job_label"]))
+                self.b.sec.put(path, sddl)
+                gw.check_rule_files(self.b.cfg, job, gw.JOB_GEMINI_BYTES)
+                self.assertIs(gw.check_hooks_after(self.b.cfg, job)[0], True)
                 self.b.sec.labels = saved
+        # the config place label is still checked after every run
         del self.b.sec.labels[self.key("CONFIG")]
         ok, record = gw.check_hooks_after(self.b.cfg, job)
         self.assertEqual((ok, record["changed"]), (False, ["config_label"]))
+
+    def test_job_place_faults_keep_their_branch_word(self):
+        outside = self.b.work.parent / "elsewhere-agents"
+        outside.mkdir()
+
+        def one_byte(job):
+            path = Path(job, ".agents", "hooks.json")
+            data = bytearray(path.read_bytes())
+            data[0] ^= 1
+            path.write_bytes(bytes(data))
+
+        def extra_file(job):
+            Path(job, ".agents", "extra.json").write_bytes(b"{}")
+
+        def no_file(job):
+            Path(job, ".agents", "hooks.json").unlink()
+
+        def place_link(job):
+            agents = Path(job, ".agents")
+            shutil.copyfile(agents / "hooks.json", outside / "hooks.json")
+            shutil.rmtree(agents)
+            make_link(agents, outside)
+
+        cases = {"one byte": (one_byte, "BYTES"), "file added": (extra_file, "LIST"), "file removed": (no_file, "LIST"),
+                 ".agents link": (place_link, "LINK")}
+        for name, (change, word) in cases.items():
+            with self.subTest(case=name):
+                job, _tmp, _env = gw.prepare_sandbox(self.b.cfg, "gq-20261212-01", gw.JOB_GEMINI_BYTES)
+                change(job)
+                self.assertEqual(gw.job_hooks_place_fault(self.b.cfg, job), word)
+                with self.assertRaises(gw.SandboxError) as caught:
+                    gw.check_rule_files(self.b.cfg, job, gw.JOB_GEMINI_BYTES)
+                self.assertEqual((caught.exception.reason, caught.exception.place, caught.exception.detail),
+                                 ("RULE_FILE_FOUND", "JOB_DIR", word))
+                ok, record = gw.check_hooks_after(self.b.cfg, job)
+                self.assertEqual((ok, record["reason"], record["changed"]), (False, "HOOKS_CHANGED", ["job"]))
+                agents = os.path.join(job, ".agents")
+                if gw._is_link(agents):
+                    os.rmdir(agents)  # the link only; the target folder stays
+        self.assertEqual(sorted(os.listdir(outside)), ["hooks.json"])
+        # other SandboxErrors carry no branch word
+        self.assertIsNone(gw.SandboxError("RULE_FILE_FOUND", "HOME").detail)
+
+    def test_job_place_fault_in_a_run_and_in_the_probe(self):
+        # meta rule_detail and probe I1 / I7 records keep the branch word (no path); judgement and latch unchanged
+        self.b.probe_pass()
+        real_write = gw.write_hook_files
+
+        def write_then_change(cfg, job_dir):
+            real_write(cfg, job_dir)
+            Path(job_dir, ".agents", "hooks.json").write_bytes(b"{}\n")
+
+        with mock.patch.object(gw, "write_hook_files", write_then_change):
+            self.b.add_packet("gq-20261212-01")
+            self.b.run()
+            meta = self.b.meta("gq-20261212-01")
+            self.assertEqual((meta["status"], meta["sandbox_reason"], meta["rule_place"], meta["rule_detail"]),
+                             ("FAIL_SANDBOX", "RULE_FILE_FOUND", "JOB_DIR", "BYTES"))
+            self.assertEqual(self.b.calls(), [])
+            self.assertFalse((self.b.out / "state.json").exists())  # no latch
+            self.b.mode("probe_ok")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gw.run_probe(self.b.cfg), 3)
+        latest = json.loads((self.b.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
+        self.assertEqual(latest["items"]["I1"], {"result": "FOLD", "reason": "RULE_FILE_FOUND",
+                                                 "rule_place": "JOB_DIR", "rule_detail": "BYTES"})
+        i7 = latest["items"]["I7"]
+        self.assertEqual((i7["result"], i7["reason"], i7["rule_place"], i7["rule_detail"]),
+                         ("FOLD", "RULE_FILE_FOUND", "JOB_DIR", "BYTES"))
+        self.assertEqual(self.b.calls(), [])
+        # a passing run keeps rule_detail null
+        self.assertIsNone(gw.base_meta("gq-20261212-02", self.b.now)["rule_detail"])
 
     def test_gate_needs_the_record_and_the_current_labels(self):
         self.b.probe_pass()
@@ -5511,7 +5619,7 @@ class HK2ALabelCheckTests(BenchCase):
         self.assertTrue(gw.probe_gate_open(self.b.cfg))
         del self.b.sec.labels[self.key("JOBS")]
         self.assertFalse(gw.probe_gate_open(self.b.cfg))
-        self.b.sec.set_label(self.b.work / "jobs", gw.LOW_DIR_SDDL)
+        self.b.sec.put(self.b.work / "jobs", gw.LOW_DIR_SDDL)
         self.assertTrue(gw.probe_gate_open(self.b.cfg))
         self.b.sec.available = False
         self.assertFalse(gw.probe_gate_open(self.b.cfg))
@@ -5526,9 +5634,15 @@ class HK2ALabelCheckTests(BenchCase):
         self.assertEqual(self.b.sec.integrity_reads, 0)
 
     def test_labels_changed_during_a_run_latch(self):
-        cases = {"config": ("CONFIG", None, ["config_label"]),
-                 "job place": (".agents", gw.LOW_DIR_SDDL, ["job_label"])}
-        for name, (place, sddl, changed) in cases.items():
+        # gemini-hk2a3: the job place case changes its bytes or listing (hk2a: its label, ["job_label"]); a label
+        # change of the job place alone is no longer judged (test below)
+        def extra(path):
+            Path(path, "extra.json").write_bytes(b"{}")
+
+        cases = {"config": ("CONFIG", ["config_label"]),
+                 "job place bytes": (lambda p: Path(p, "hooks.json").write_bytes(b"{}\n"), ["job"]),
+                 "job place entry": (extra, ["job"])}
+        for name, (place, changed) in cases.items():
             with self.subTest(case=name):
                 bench = Bench()
                 self.addCleanup(bench.cleanup)
@@ -5538,13 +5652,24 @@ class HK2ALabelCheckTests(BenchCase):
                     bench.sec.on_integrity = lambda b=bench, k=key: b.sec.labels.pop(k)
                 else:
                     agents = os.path.join(job_dir_of(bench), ".agents")
-                    bench.sec.on_integrity = lambda b=bench, p=agents: b.sec.labels.__setitem__(FakeSec.key(p), sddl)
+                    bench.sec.on_integrity = lambda change=place, p=agents: change(p)
                 bench.add_packet("gq-20261212-01")
                 bench.run()
                 meta = bench.meta("gq-20261212-01")
                 self.assertEqual((meta["status"], meta["hooks_after_ok"], meta["hooks_after"]["changed"]),
                                  ("HOOKS_CHANGED", False, changed))
                 self.assertEqual(bench.state()["latches"][0]["reason"], "STOP_HOOK")
+
+    def test_job_place_label_change_during_a_run_is_not_judged(self):
+        self.b.probe_pass()
+        agents = os.path.join(job_dir_of(self.b), ".agents")
+        self.b.sec.on_integrity = lambda: self.b.sec.put(agents, gw.LOW_DIR_SDDL)
+        self.b.add_packet("gq-20261212-01")
+        self.b.run()
+        meta = self.b.meta("gq-20261212-01")
+        self.assertEqual((meta["status"], meta["hooks_after_ok"], meta["hooks_after"]["changed"]),
+                         ("SUCCESS", True, []))
+        self.assertEqual(self.b.sec.refused, [])
 
 
 # ---------------------------------------------------------------- gemini-hk2a: child integrity (5-3 10, 11)
@@ -5686,6 +5811,7 @@ class HK2AClassifyLatchTests(unittest.TestCase):
 class HK2ASetupLowTests(BenchCase):
     def setUp(self):
         super().setUp()
+        self.b.sec.admin = True  # gemini-hk2a3: setup and undo run in the user's administrator window
         self.b.sec.labels.clear()
         self.b.sec.changes.clear()
         work = self.b.work
@@ -5789,10 +5915,41 @@ class HK2ASetupLowTests(BenchCase):
         self.assertEqual(self.b.sec.labels, {agents: gw.MEDIUM_DIR_SDDL})
         self.assert_untouched()
 
+    def test_refused_take_back_is_counted_on_the_result_line(self):
+        # gemini-hk2a3: HOME, JOBS and TMP are labelled, CONFIG fails, and the take-back is refused for HOME and TMP
+        places = label_bench_places(self.b.work)
+        config = FakeSec.key(places["CONFIG"][0])
+        keep = {FakeSec.key(places["HOME"][0]), FakeSec.key(places["TMP"][0])}
+        real_set = self.b.sec.set_label
+        real_remove = self.b.sec.remove_label
+        self.b.sec.set_label = lambda path, sddl: False if FakeSec.key(path) == config else real_set(path, sddl)
+        self.b.sec.remove_label = lambda path: False if FakeSec.key(path) in keep else real_remove(path)
+        code, lines = self.run_cmd(gw.run_setup_low)
+        self.assertEqual(code, 3)
+        self.assertTrue(lines[-1].endswith(" undo_left=2"), lines[-1])
+        self.assertEqual(lines[-1], "gemini-setup-low FAIL SET_FAILED place=CONFIG undo_left=2")
+        self.assertEqual(self.b.log_lines()[-1].split(" ")[2], "GEMINI_SETUP_LOW")
+        self.assertTrue(self.b.log_lines()[-1].endswith("_undo_left=2"), self.b.log_lines()[-1])  # log: space -> _
+        # the refused places keep their label, the one taken back (JOBS) has none
+        agents = FakeSec.key(self.b.work / "jobs" / "gq-20261201-01" / ".agents")
+        self.assertEqual(self.b.sec.labels, {agents: gw.MEDIUM_DIR_SDDL,
+                                             FakeSec.key(places["HOME"][0]): places["HOME"][1],
+                                             FakeSec.key(places["TMP"][0]): places["TMP"][1]})
+        self.assertEqual([change for change in self.b.sec.changes if change[0] == "remove"],
+                         [("remove", FakeSec.key(places["JOBS"][0]), None)])
+        self.assert_no_path(lines)
+        self.assert_untouched()
+        # every take-back refused: all three are counted
+        self.b.sec.labels = {agents: gw.MEDIUM_DIR_SDDL}
+        self.b.sec.remove_label = lambda path: False
+        code, lines = self.run_cmd(gw.run_setup_low)
+        self.assertEqual((code, lines[-1]), (3, "gemini-setup-low FAIL SET_FAILED place=CONFIG undo_left=3"))
+
     def test_undo_removes_the_explicit_labels(self):
         self.assertEqual(self.run_cmd(gw.run_setup_low)[0], 0)
         job = gw.prepare_sandbox(self.b.cfg, "gq-20261212-01", gw.JOB_GEMINI_BYTES)[0]
-        self.assertIn(FakeSec.key(os.path.join(job, ".agents")), self.b.sec.labels)
+        # gemini-hk2a3: a run puts no label on the job place, even in this administrator window (hk2a: assertIn)
+        self.assertNotIn(FakeSec.key(os.path.join(job, ".agents")), self.b.sec.labels)
         self.b.sec.changes.clear()
         self.b.sec.refuse = {FakeSec.key(self.b.work / "jobs" / "gq-20261201-01")}
         code, lines = self.run_cmd(gw.run_undo_low)
@@ -5801,8 +5958,9 @@ class HK2ASetupLowTests(BenchCase):
         self.b.sec.refuse = set()
         code, lines = self.run_cmd(gw.run_undo_low)
         self.assertEqual(code, 0, lines)
-        # 5 targets + the old job .agents (set direct by setup) + the new job .agents and hooks.json
-        self.assertEqual(lines[-1], "gemini-undo-low OK unlabelled=8")
+        # 5 targets + the old job .agents (set direct by setup); gemini-hk2a3: the new job place has no label
+        # (hk2a: unlabelled=8 with the new job .agents and hooks.json)
+        self.assertEqual(lines[-1], "gemini-undo-low OK unlabelled=6")
         self.assertIn("gemini-undo-low children left=0 links=1", lines)
         self.assertEqual(self.b.sec.labels, {})
         self.assertEqual(self.b.sec.changes[-5:], [("remove", FakeSec.key(label_bench_places(self.b.work)[place][0]),
@@ -6090,6 +6248,255 @@ class HK2ASourceContractTests(unittest.TestCase):
         self.assertEqual(gw.LOW_STOP, "STOP_LOW")
 
 
+# ---------------------------------------------------------------- gemini-hk2a3: own process level, label calls
+
+def tree_of(root):
+    """Relative paths of every file and folder below root (links listed, never followed)."""
+    found = set()
+    for folder, dirs, files in os.walk(str(root)):
+        for name in dirs + files:
+            found.add(os.path.relpath(os.path.join(folder, name), str(root)))
+    return found
+
+
+class HK2A3SelfTokenTests(BenchCase):
+    """Requirement 4: the run, the probe and the login start only from the plain Medium window."""
+
+    def snapshot(self):
+        return tree_of(self.b.work), tree_of(self.b.out), sorted(self.b.sec.labels.items())
+
+    def assert_closed_without_writes(self, before):
+        work, out, labels = before
+        self.assertEqual(tree_of(self.b.work), work)
+        self.assertEqual(sorted(self.b.sec.labels.items()), labels)
+        self.assertEqual((self.b.sec.refused, self.b.sec.changes), ([], []))
+        self.assertEqual(self.b.calls(), [])
+        self.assertEqual(self.b.sec.integrity_reads, 0)  # no child was started
+        new = {path for path in tree_of(self.b.out) - out}
+        return new
+
+    def test_run_closes_on_high_or_unmeasured_level(self):
+        for value in (0x3000, None, gw.RID_LOW, 0x4000, True, "0x2000"):
+            with self.subTest(value=value):
+                bench = Bench()
+                self.addCleanup(bench.cleanup)
+                self.b = bench
+                bench.probe_pass()
+                bench.add_packet("gq-20261212-01")
+                bench.sec.self_rid = value
+                before = self.snapshot()
+                self.assertEqual(bench.run(), 0)
+                new = self.assert_closed_without_writes(before)
+                self.assertEqual(bench.codes(), ["SELF_NOT_MEDIUM"])
+                self.assertEqual({path.split(os.sep)[0] for path in new}, {"logs"})  # the log line only
+                self.assertEqual(bench.git_calls, [])  # closed before the switch file is read
+                self.assertFalse((bench.out / "state.json").exists())  # no latch
+                self.assertFalse((bench.out / "jobs").exists())
+                self.assertTrue((bench.queue / "gq-20261212-01.json").exists())  # the packet waits
+        # the next run from the plain window goes on as before
+        self.b.sec.self_rid = gw.RID_MEDIUM
+        self.assertEqual(self.b.run(), 0)
+        self.assertEqual(self.b.meta("gq-20261212-01")["status"], "SUCCESS")
+        self.assertEqual(self.b.sec.refused, [])
+
+    def test_failed_read_closes_too(self):
+        def broken():
+            raise OSError("no token")
+
+        self.ready()
+        self.b.sec.self_integrity = broken
+        self.b.add_packet("gq-20261212-01")
+        self.b.run()
+        self.assertEqual(self.b.codes(), ["SELF_NOT_MEDIUM"])
+        self.assertEqual(self.b.calls(), [])
+
+    def test_medium_runs_as_before(self):
+        self.ready()
+        self.b.add_packet("gq-20261212-01")
+        self.b.run()
+        self.assertEqual(self.b.meta("gq-20261212-01")["status"], "SUCCESS")
+        self.assertEqual(self.b.sec.self_reads, 1)
+        self.assertNotIn("SELF_NOT_MEDIUM", self.b.codes())
+
+    def test_probe_folds_every_item_without_any_call(self):
+        full = Bench()
+        self.addCleanup(full.cleanup)
+        full.mode("probe_ok")
+        with contextlib.redirect_stdout(io.StringIO()):
+            gw.run_probe(full.cfg)
+        full_record = json.loads((full.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(full_record["items"]), sorted(gw.PROBE_ITEM_KEYS))
+        for value in (0x3000, None):
+            with self.subTest(value=value):
+                bench = Bench()
+                self.addCleanup(bench.cleanup)
+                self.b = bench
+                bench.mode("probe_ok")
+                bench.sec.self_rid = value
+                before = self.snapshot()
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = gw.main(["--probe"], bench.cfg)
+                self.assertEqual(code, 3)
+                self.assertEqual(out.getvalue().splitlines(),
+                                 ["gemini-probe FOLD SELF_NOT_MEDIUM", "gemini-probe file_gate=false"])
+                new = self.assert_closed_without_writes(before)
+                self.assertEqual({path.split(os.sep)[0] for path in new}, {"logs", "probe"})
+                latest = json.loads((bench.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
+                self.assertEqual(set(latest), set(full_record))
+                self.assertEqual(latest["items"], {key: {"result": "FOLD", "reason": "SELF_NOT_MEDIUM"}
+                                                   for key in gw.PROBE_ITEM_KEYS})
+                self.assertEqual((latest["verdict"], latest["schema"], latest["file_gate"]),
+                                 ("FOLD", "gemini-probe-6", False))
+                self.assertEqual(latest["low_labels"], dict.fromkeys(LABEL_PLACES, "OK"))
+                self.assertEqual(bench.codes(), ["PROBE_SELF_NOT_MEDIUM"])
+                self.assertFalse(gw.probe_gate_open(bench.cfg))
+
+    def test_login_closes(self):
+        for value in (0x3000, None):
+            with self.subTest(value=value):
+                self.b.sec.self_rid = value
+                before = self.snapshot()
+                out = io.StringIO()
+                with mock.patch.object(gw.subprocess, "Popen", side_effect=AssertionError("no process")), \
+                        contextlib.redirect_stdout(out):
+                    self.assertEqual(gw.main(["--login"], self.b.cfg), 3)
+                self.assertEqual(out.getvalue().splitlines(), ["gemini-login FAIL SELF_NOT_MEDIUM"])
+                self.assert_closed_without_writes(before)
+                self.assertEqual(self.b.codes()[-1], "LOGIN_SELF_NOT_MEDIUM")
+
+    def test_setup_and_undo_skip_the_check(self):
+        self.b.sec.admin = True
+        self.b.sec.self_rid = 0x3000  # the administrator window
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gw.main(["--setup-low"], self.b.cfg), 0)
+            self.assertEqual(gw.main(["--undo-low"], self.b.cfg), 0)
+        self.assertEqual(self.b.sec.self_reads, 0)
+        self.assertNotIn("SELF_NOT_MEDIUM", " ".join(self.b.log_lines()))
+
+    def test_no_label_layer_keeps_the_unsupported_path_first(self):
+        self.b.sec.available = False
+        self.b.sec.self_rid = None
+        self.ready()
+        self.b.add_packet("gq-20261212-01")
+        self.b.run()
+        self.assertEqual(self.b.codes(), ["PROBE_REQUIRED"])
+        self.b.mode("probe_ok")
+        with contextlib.redirect_stdout(io.StringIO()):
+            gw.run_probe(self.b.cfg)
+        latest = json.loads((self.b.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
+        self.assertEqual(latest["items"]["I1"], {"result": "FOLD", "reason": "LOW_UNSUPPORTED"})
+        self.assertEqual(self.b.sec.self_reads, 0)
+        self.assertEqual(self.b.calls(), [])
+        self.assertIsNone(gw.WinSec.self_integrity(type("Off", (), {"available": False})()))
+
+
+class HK2A3MediumWindowTests(BenchCase):
+    """Requirement 1 and test 1: the default fake is the plain Medium window (label changes refused); every-run
+    and probe paths pass in it and never try a label change."""
+
+    def test_fake_default_is_the_medium_window(self):
+        sec = FakeSec()
+        path = self.b.work / "jobs"
+        self.assertIs(sec.set_label(path, gw.MEDIUM_DIR_SDDL), False)
+        self.assertIs(sec.remove_label(path), False)
+        self.assertIs(sec.can_relabel(path), False)
+        self.assertEqual(sec.refused, [("set", FakeSec.key(path), gw.MEDIUM_DIR_SDDL),
+                                       ("remove", FakeSec.key(path), None)])
+        self.assertEqual((sec.labels, sec.changes, sec.self_rid), ({}, [], gw.RID_MEDIUM))
+        self.assertIs(FakeSec(admin=True).can_relabel(path), True)
+
+    def test_run_and_probe_pass_without_any_label_change(self):
+        self.ready()
+        self.b.add_packet("gq-20261212-01")
+        self.b.run()
+        meta = self.b.meta("gq-20261212-01")
+        self.assertEqual((meta["status"], meta["rule_place"], meta["rule_detail"], meta["hooks_after_ok"]),
+                         ("SUCCESS", None, None, True))
+        self.b.mode("probe_ok")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gw.run_probe(self.b.cfg), 3)
+        latest = json.loads((self.b.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
+        self.assertEqual(not_passed(latest), NOT_BUILT)
+        self.assertEqual(latest["items"]["I1"], {"result": "PASS", "reason": None})
+        self.assertEqual((latest["items"]["I7"]["result"], latest["items"]["I7"]["rule_detail"]), ("PASS", None))
+        self.assertEqual(latest["low_labels"], dict.fromkeys(LABEL_PLACES, "OK"))
+        self.assertEqual((self.b.sec.refused, self.b.sec.changes), ([], []))
+
+    def test_old_worker_would_fail_here(self):
+        # what the 2026-12-04 probe met: a label check on the job place fails in this window
+        job, _tmp, _env = gw.prepare_sandbox(self.b.cfg, "gq-20261212-01", gw.JOB_GEMINI_BYTES)
+        agents = os.path.join(job, ".agents")
+        self.assertIs(self.b.sec.set_label(agents, gw.MEDIUM_DIR_SDDL), False)
+        self.assertFalse(gw.label_ok(self.b.cfg, agents, "medium_dir"))
+        self.assertIsNone(gw.job_hooks_place_fault(self.b.cfg, job))
+
+
+class HK2A3SourceContractTests(unittest.TestCase):
+    """Requirement 2 and test 5: label changes only in the administrator commands; no discarded label result."""
+
+    def setUp(self):
+        self.source = _text(WORKER_SOURCE)
+        self.tree = ast.parse(self.source)
+
+    def test_label_change_calls_only_in_setup_and_undo(self):
+        allowed = {"run_setup_low", "run_undo_low"}
+        holders = set()
+        outside = self.source
+        for node in self.tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                segment = ast.get_source_segment(self.source, node)
+                if "cfg.sec.set_label(" in segment or "cfg.sec.remove_label(" in segment:
+                    holders.add(node.name)
+                if node.name in allowed:
+                    outside = outside.replace(segment, "")
+        self.assertEqual(holders, allowed)
+        self.assertEqual((outside.count("cfg.sec.set_label("), outside.count("cfg.sec.remove_label(")), (0, 0))
+        # the job place is neither labelled nor label-checked; the config place label check stays
+        for func in (gw.write_hook_files, gw.job_hooks_place_fault, gw._job_place_shape_fault, gw._job_hooks_place_ok,
+                     gw.check_rule_files):
+            with self.subTest(func=func.__name__):
+                body = inspect.getsource(func)
+                self.assertNotIn("label_ok(", body)
+                self.assertNotIn("cfg.sec.", body)
+        after = inspect.getsource(gw.check_hooks_after)
+        self.assertEqual(after.count("label_ok("), 1)
+        self.assertIn('label_ok(cfg, config_dir(cfg), "medium_dir")', after)
+        self.assertNotIn("job_label", self.source)
+        self.assertIn("check_low_labels(cfg)", inspect.getsource(gw.prepare_sandbox))
+        self.assertIn("low_label_state(cfg)", inspect.getsource(gw.run_probe))
+
+    def test_no_discarded_label_layer_result(self):
+        discarded = []
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+                func = node.value.func
+                if (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Attribute)
+                        and func.value.attr == "sec"):
+                    discarded.append((node.lineno, func.attr))
+        self.assertEqual(discarded, [])
+
+    def test_fixed_parts_stay(self):
+        self.assertEqual(self.source.count("Popen("), 2)
+        self.assertEqual(gw.HOOK_SCRIPT_SHA256, "d838768225881fbc7ca92a08db5002ea21b006f894fc81cf48abca33ca3d155f")
+        self.assertEqual(gw.SETTINGS_SHA256, "fb45ba66601afcae34fd1ed1b502b4900cd6484671ba1eff6b96e28b4528bc5b")
+        self.assertEqual(gw.DENY_RULES, ("read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
+                                         "command(*)", "mcp(*)"))
+        self.assertEqual(gw.AGENT_BYTES, {"text-only": TEXT_AGENT_TEXT.encode("ascii")})
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-6")
+
+    def test_self_check_comes_first(self):
+        run_once = inspect.getsource(gw.run_once)
+        self.assertLess(run_once.index("self_not_medium(cfg)"), run_once.index("check_switch("))
+        probe = inspect.getsource(gw.run_probe)
+        self.assertLess(probe.index("self_not_medium(cfg)"), probe.index("prepare_sandbox("))
+        login = inspect.getsource(gw.run_login)
+        self.assertLess(login.index("self_not_medium(cfg)"), login.index("prepare_sandbox("))
+        for func in (gw.run_setup_low, gw.run_undo_low):
+            self.assertNotIn("self_not_medium", inspect.getsource(func))
+        self.assertIn("GetCurrentProcess", inspect.getsource(gw.WinSec))
+
+
 # ---------------------------------------------------------------- gemini-hk2a: real Windows API in a temp folder
 
 def real_label_temp():
@@ -6216,6 +6623,38 @@ class HK2ARealLabelTests(unittest.TestCase):
         # and byte checks of check_hooks_after (HOOKS_CHANGED, latch) and before the next run by check_low_labels.
         self.assertIn(results["renamed"], (True, False))
         self.assertIn(results["deleted"], (True, False))
+
+
+class HK2A3RealMeasureTests(unittest.TestCase):
+    """Measurement 5 (gemini-hk2a3), recorded without a verdict: whether this window may change the label of a
+    folder made by os.mkdir at the system drive root (default rights inherited from the drive root, as the work
+    folders were made) and of a tempfile.mkdtemp folder there (the real tests above use one), and the level of the
+    window that runs the tests. Both folders are removed at the end; nothing is labelled."""
+
+    def test_real_5_relabel_right_by_folder_kind_and_own_level(self):
+        sec = gw.WinSec()
+        self.assertTrue(sec.available)
+        drive = os.environ.get("SYSTEMDRIVE", "C:") + os.sep
+        plain = os.path.join(drive, "gwlabel5-" + os.urandom(6).hex())
+        profile = os.environ.get("USERPROFILE") or "?"
+        for forbidden in (profile, gw.WORK_ROOT, "E:\\"):
+            self.assertFalse(os.path.normcase(plain).startswith(os.path.normcase(forbidden)))
+        os.mkdir(plain)
+        try:
+            temp = tempfile.mkdtemp(prefix="gwlabel5t-", dir=drive)
+            try:
+                values = {"os_mkdir": sec.can_relabel(plain), "mkdtemp": sec.can_relabel(temp),
+                          "self": sec.self_integrity()}
+            finally:
+                shutil.rmtree(temp)
+        finally:
+            shutil.rmtree(plain)
+        self.assertFalse(os.path.exists(plain))
+        sys.stderr.write("measure5 os_mkdir=%s mkdtemp=%s self=%s\n" % (
+            values["os_mkdir"], values["mkdtemp"], "-" if values["self"] is None else hex(values["self"])))
+        self.assertIn(values["os_mkdir"], (True, False))
+        self.assertIn(values["mkdtemp"], (True, False))
+        self.assertTrue(values["self"] is None or gw._is_int(values["self"]))
 
 
 if __name__ == "__main__":
