@@ -626,3 +626,13 @@ I11 하위 항목(`oot_denial_measured` false):
 - 판정: C1·C2(훅 거부) 미충족이 하나 늘었다. 워커는 계속 닫힘. 다음 = 작은 별도 건 gemini-hk2a4(Fable · high 조언): ① 하위가 실제로 떴는지를 양성 증거(subagent_info 안 conversation_id 수, 전용 홈 brain/ 새 대화 폴더 수)로 기록해 SUBAGENT_RAN / PASS / SUB_UNKNOWN을 가르고 ② H0의 '세션 없음'을 '끝까지 온 출력에 단계 0개·num_turns 0'으로 좁히고 ③ 유도한 도구를 안 부른 sub는 UNKNOWN. SUBAGENT_RAN이면 agy 설정으로는 못 막는 것이라 사장 결정(밖에서 끊기 또는 SDK 전환)으로 올리고, hk2b는 그 뒤로 미룬다.
 
 검토 완결(21): 원문 확인(probe 20261204-161357.json items·hook_calls·step_types, 워커 2415~2445·3173·3459~3471·3797~3804행) · 미해결 3(하위 에이전트 안 도구 거부 여부, links=1의 정체, C3~C7) · 자료 시점 2026-12-04 16:3x KST.
+
+## 22. gemini-hk2a4 병합(fd35345) 뒤 실측 판독 (사장 실행 2026-12-04 20:06:48 KST, 판독 20:1x KST)
+
+- 병합: hk2a4 dev-run READY_TO_MERGE(Judge 1차 FAIL 3건 형식 → 2차 PASS, 새 실패 0, 시험 4429→4455, docs/claude/dev-runs/gemini-hk2a4.md), 사장 병합 fd35345. 병합 재검수는 이 절의 실측 확인으로 갈음(판정 불변·기록만이 지시문 목표, Judge G8-3 PASS).
+- 결과: `FOLD H2,H3,I11,L1H,L2`(기록 workspace/outputs/gemini/probe/20261204-200648.json = LATEST.json, schema gemini-probe-7). **H0 PASS**(no_session = `_probe-i8`) — 21절 판정 결함 풀림. H3·L1H·L2 NOT_BUILT.
+- 하위 에이전트 증거(`subagent_evidence`): s2·s5 모두 subagent 단계 1·항목 1인데 **UUID 모양 conversation_id가 없고**(uuid_missing 1 — [정정 20:4x KST] '없음'이 아니라 'UUID 모양 아님', 빈 값인지 다른 모양인지는 미측정, 워커 2444~2465행), 단계 마지막 state = **ERROR**(문서 cli/headless는 state를 'ACTIVE or DONE'으로만 적음, 거부된 다른 단계의 state 대조군 없음), brain/ 새 폴더 1(다른 호출과 같은 부모 대화 1개뿐, parent_found 참), sub_found 0, 표지 3 = 2 + 단계 1(초과 없음). class는 지시문 규칙('UUID 아님 → SUB_UNKNOWN')대로 SUB_UNKNOWN. 모든 호출 brain_new = 1.
+- 읽기: SUBAGENT_RAN 흔적은 하나도 없다. 도구 단계가 ERROR로 끝나고 하위 대화 id가 만들어지지 않았으므로 '훅 거부는 먹혔고 stream이 tool_info.error 대신 subagent_info + state ERROR로 싣는다' 쪽이 유력하다(추론, 하위 대화가 brain/에 폴더를 만드는지는 여전히 확인 필요). 거부된 다른 도구 단계의 state는 기록되지 않아 대조 못 함.
+- 다음: gemini-hk2a5(Fable · high 조언, 기록 = 지시문 끝) = 대조군 state·id 빈 값 여부 등을 더 재고, 그 값이 미리 적은 조건 9개에 모두 맞을 때만 점검에서 `SUB_DENIED`(확인된 거부)로 본다. 점검 전용 잠정 규칙(C9 고정 전, C9 사전 등록에서 Opus가 따로 판정), 운영 작업의 하위 시도는 계속 걸쇠. 워커는 계속 닫힘.
+
+검토 완결(22): 원문 확인(probe 20261204-200648.json subagent_evidence·items I11·H0·H2, dev-runs/gemini-hk2a4.md, git fd35345) · 미해결 3(하위 대화 brain 폴더 여부 — 문서 조합상 지지, 하위 전용 문장 없음, links=1의 정체, C3~C7) · 자료 시점 2026-12-04 20:1x KST.
