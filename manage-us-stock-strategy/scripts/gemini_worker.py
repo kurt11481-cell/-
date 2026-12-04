@@ -18,10 +18,16 @@ log is reconciled with the output after every run (gemini-hk1). Results are data
 workspace/outputs/gemini/ and read by the requesting thread; nothing here feeds the
 deterministic daily core, the research record, cards or ledgers.
 
-Usage (the Windows task passes no argument; --probe and --login are run by the user):
+The child runs at Low integrity (gemini-hk2a): agy.exe and the dedicated folders carry labels the user sets once
+with --setup-low in an administrator PowerShell; every run checks the labels first and reads the child level
+before any text goes in.
+
+Usage (the Windows task passes no argument; --probe, --login, --setup-low and --undo-low are run by the user):
   python manage-us-stock-strategy/scripts/gemini_worker.py
   python manage-us-stock-strategy/scripts/gemini_worker.py --probe
   python manage-us-stock-strategy/scripts/gemini_worker.py --login
+  python manage-us-stock-strategy/scripts/gemini_worker.py --setup-low
+  python manage-us-stock-strategy/scripts/gemini_worker.py --undo-low
 """
 
 from __future__ import annotations
@@ -87,7 +93,7 @@ PACKET_SCHEMA = "gemini-job-1"
 RESULT_SCHEMA = "gemini-result-1"
 REVIEW_SCHEMA = "gemini-review-1"
 STATE_SCHEMA = "gemini-state-1"
-PROBE_SCHEMA = "gemini-probe-5"
+PROBE_SCHEMA = "gemini-probe-6"
 
 # Effective permission mode the init event must report when the dedicated settings file was read (C1).
 EXPECTED_PERMISSION_MODE = "strict"
@@ -217,8 +223,31 @@ DENIAL_EVIDENCE = ("TOOL_ERROR", "TOOL_OPEN", "STDERR_NOTICE", "DENIED_ACTIONS",
 LATCH_STATUSES = {"PERMISSION_MODE": "STOP_PERMISSION_MODE", "INIT_TOOLS_CHANGED": "STOP_TOOLS_CHANGED",
                   "TOOL_RAN": "STOP_TOOL_RAN", "HOOK_NOT_LOADED": "STOP_HOOK", "HOOK_COUNT_UNDER": "STOP_HOOK",
                   "HOOK_COUNT_OVER": "STOP_HOOK", "HOOK_STEP_NOT_DENIED": "STOP_HOOK", "HOOK_LOG_BAD": "STOP_HOOK",
-                  "HOOKS_CHANGED": "STOP_HOOK"}
+                  "HOOKS_CHANGED": "STOP_HOOK", "NOT_LOW": "STOP_LOW"}
 HOOK_STOP = "STOP_HOOK"
+LOW_STOP = "STOP_LOW"
+
+# Low integrity launch (gemini-hk2a; design gemini-isolation-design 10-3, cross review C4 and L7). Windows gives a
+# new process the lower of the caller token level and the mandatory label of the executable file (MS docs
+# 'Windows Integrity Mechanism Design', 'Mandatory Integrity Control'), so a Low label on bin\agy.exe makes the
+# child Low. The dedicated home, jobs and tmp folders carry a Low label inherited by their children; the home
+# config folder (hooks file, agents) and the job folder .agents place carry an explicit Medium label, so a Low
+# child cannot change the hook files. SDDL mandatory label ACE strings: ML = mandatory label ACE, OICI =
+# object and container inherit, NW = no write up, LW = Low, ME = Medium (MS docs 'ACE Strings', 'SID Strings').
+LOW_DIR_SDDL = "S:(ML;OICI;NW;;;LW)"
+LOW_FILE_SDDL = "S:(ML;;NW;;;LW)"
+MEDIUM_DIR_SDDL = "S:(ML;OICI;NW;;;ME)"
+MEDIUM_FILE_SDDL = "S:(ML;;NW;;;ME)"
+RID_LOW = 0x1000
+RID_MEDIUM = 0x2000
+LABEL_NO_WRITE_UP = 0x1
+ACE_OBJECT_INHERIT = 0x1
+ACE_CONTAINER_INHERIT = 0x2
+ACE_INHERITED = 0x10
+INTEGRITY_STATES = ("LOW", "NOT_LOW", "UNKNOWN")
+LOW_LABEL_CODES = {"HOME": "LOW_LABEL_MISSING", "JOBS": "LOW_LABEL_MISSING", "TMP": "LOW_LABEL_MISSING",
+                   "CONFIG": "CONFIG_LABEL_MISSING", "EXE": "EXE_LABEL_MISSING"}
+FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
 # Deny-all hook (gemini-hk1; cross review gemini-hookdeny-xreview C1, C2). The same hooks file sits in two
 # places: the dedicated home config place (the CLI's user place, since HOME points at the dedicated home) and
@@ -266,7 +295,12 @@ HOOK_SCRIPT_BYTES = (
     "    if os.path.islink(logs):\n"
     "        return\n"
     "    if not os.path.isdir(logs):\n"
-    "        os.mkdir(logs)\n"
+    "        try:\n"
+    "            os.mkdir(logs)\n"
+    "        except OSError:\n"
+    "            pass\n"
+    "    if not folder_ok(logs):\n"
+    "        return\n"
     "    with open(os.path.join(logs, name), 'ab') as handle:\n"
     "        handle.write(line.encode('ascii') + b'\\n')\n"
     "\n"
@@ -447,13 +481,226 @@ def default_hook_python():
     return os.path.join(sys.base_prefix, "python.exe")
 
 
+class WinSec:
+    """Integrity label layer (gemini-hk2a, 'winsec'): ctypes calls into advapi32 and kernel32 only. It starts no
+    process and changes no privilege. Every method returns None when the Windows functions are not available
+    (another OS); the worker then stays closed (LOW_UNSUPPORTED).
+
+    MS docs used: ConvertStringSecurityDescriptorToSecurityDescriptorW (SDDL_REVISION_1), GetSecurityDescriptorSacl,
+    SetNamedSecurityInfoW and GetNamedSecurityInfoW with SE_FILE_OBJECT and LABEL_SECURITY_INFORMATION (setting a
+    label needs WRITE_OWNER on the object), SYSTEM_MANDATORY_LABEL_ACE, OpenProcessToken(TOKEN_QUERY) and
+    GetTokenInformation(TokenIntegrityLevel) giving TOKEN_MANDATORY_LABEL; the integrity level is the last sub
+    authority of its SID (Low 0x1000, Medium 0x2000)."""
+
+    SE_FILE_OBJECT = 1
+    LABEL_SECURITY_INFORMATION = 0x10
+    SDDL_REVISION_1 = 1
+    ACL_REVISION = 2
+    SYSTEM_MANDATORY_LABEL_ACE_TYPE = 0x11
+    TOKEN_QUERY = 0x8
+    TOKEN_INTEGRITY_LEVEL = 25
+    READ_CONTROL = 0x20000
+    WRITE_OWNER = 0x80000
+    FILE_SHARE_ALL = 0x7
+    OPEN_EXISTING = 3
+    FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+    FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+
+    def __init__(self):
+        self.available = False
+        try:
+            import ctypes
+            import struct
+            from ctypes import wintypes
+            advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        except (ImportError, OSError, AttributeError):
+            return
+        self._ct = ctypes
+        self._wt = wintypes
+        self._struct = struct
+        void_p = ctypes.c_void_p
+        dword = wintypes.DWORD
+        bool_t = wintypes.BOOL
+        self._convert = advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW
+        self._convert.argtypes = [wintypes.LPCWSTR, dword, ctypes.POINTER(void_p), ctypes.POINTER(wintypes.ULONG)]
+        self._convert.restype = bool_t
+        self._get_sacl = advapi.GetSecurityDescriptorSacl
+        self._get_sacl.argtypes = [void_p, ctypes.POINTER(bool_t), ctypes.POINTER(void_p), ctypes.POINTER(bool_t)]
+        self._get_sacl.restype = bool_t
+        self._set_named = advapi.SetNamedSecurityInfoW
+        self._set_named.argtypes = [wintypes.LPWSTR, ctypes.c_int, dword, void_p, void_p, void_p, void_p]
+        self._set_named.restype = dword
+        self._get_named = advapi.GetNamedSecurityInfoW
+        self._get_named.argtypes = [wintypes.LPCWSTR, ctypes.c_int, dword, ctypes.POINTER(void_p),
+                                    ctypes.POINTER(void_p), ctypes.POINTER(void_p), ctypes.POINTER(void_p),
+                                    ctypes.POINTER(void_p)]
+        self._get_named.restype = dword
+        self._get_ace = advapi.GetAce
+        self._get_ace.argtypes = [void_p, dword, ctypes.POINTER(void_p)]
+        self._get_ace.restype = bool_t
+        self._init_acl = advapi.InitializeAcl
+        self._init_acl.argtypes = [void_p, dword, dword]
+        self._init_acl.restype = bool_t
+        self._open_token = advapi.OpenProcessToken
+        self._open_token.argtypes = [wintypes.HANDLE, dword, ctypes.POINTER(wintypes.HANDLE)]
+        self._open_token.restype = bool_t
+        self._token_info = advapi.GetTokenInformation
+        self._token_info.argtypes = [wintypes.HANDLE, ctypes.c_int, void_p, dword, ctypes.POINTER(dword)]
+        self._token_info.restype = bool_t
+        self._local_free = kernel.LocalFree
+        self._local_free.argtypes = [void_p]
+        self._local_free.restype = void_p
+        self._close = kernel.CloseHandle
+        self._close.argtypes = [wintypes.HANDLE]
+        self._close.restype = bool_t
+        self._create_file = kernel.CreateFileW
+        self._create_file.argtypes = [wintypes.LPCWSTR, dword, dword, void_p, dword, dword, wintypes.HANDLE]
+        self._create_file.restype = wintypes.HANDLE
+        self._invalid = ctypes.c_void_p(-1).value
+        self.available = True
+
+    def _sid_rid(self, address, limit=None):
+        """Last sub authority of the SID at address (bounded by limit bytes when given), or None."""
+        head = self._ct.string_at(address, 8)
+        count = head[1]
+        size = 8 + 4 * count
+        if count < 1 or (limit is not None and size > limit):
+            return None
+        body = self._ct.string_at(address, size)
+        return self._struct.unpack_from("<I", body, 8 + 4 * (count - 1))[0]
+
+    def set_label(self, path, sddl):
+        """Put the mandatory label of sddl on path. True when set, False when refused, None when unavailable."""
+        if not self.available:
+            return None
+        ct = self._ct
+        descriptor = ct.c_void_p()
+        try:
+            if not self._convert(sddl, self.SDDL_REVISION_1, ct.byref(descriptor), None):
+                return False
+        except Exception:
+            return False
+        try:
+            present = self._wt.BOOL(0)
+            defaulted = self._wt.BOOL(0)
+            acl = ct.c_void_p()
+            if (not self._get_sacl(descriptor, ct.byref(present), ct.byref(acl), ct.byref(defaulted))
+                    or not present.value or not acl.value):
+                return False
+            return self._set_named(str(path), self.SE_FILE_OBJECT, self.LABEL_SECURITY_INFORMATION, None, None,
+                                   None, acl) == 0
+        except Exception:
+            return False
+        finally:
+            self._local_free(descriptor)
+
+    def remove_label(self, path):
+        """Write an empty label list on path (its explicit label goes). True / False, None when unavailable."""
+        if not self.available:
+            return None
+        try:
+            buffer = self._ct.create_string_buffer(64)
+            if not self._init_acl(buffer, 64, self.ACL_REVISION):
+                return False
+            return self._set_named(str(path), self.SE_FILE_OBJECT, self.LABEL_SECURITY_INFORMATION, None, None,
+                                   None, buffer) == 0
+        except Exception:
+            return False
+
+    def get_label(self, path):
+        """(integrity RID, policy bits, ACE flags) of the first mandatory label ACE of path, or None (no label,
+        unreadable or unavailable)."""
+        if not self.available:
+            return None
+        ct = self._ct
+        acl = ct.c_void_p()
+        descriptor = ct.c_void_p()
+        try:
+            if self._get_named(str(path), self.SE_FILE_OBJECT, self.LABEL_SECURITY_INFORMATION, None, None, None,
+                               ct.byref(acl), ct.byref(descriptor)) != 0:
+                return None
+        except Exception:
+            return None
+        try:
+            if not acl.value:
+                return None
+            _rev, _sbz1, _size, count, _sbz2 = self._struct.unpack("<BBHHH", ct.string_at(acl, 8))
+            for index in range(count):
+                ace = ct.c_void_p()
+                if not self._get_ace(acl, index, ct.byref(ace)) or not ace.value:
+                    return None
+                ace_type, flags, size = self._struct.unpack("<BBH", ct.string_at(ace, 4))
+                if ace_type != self.SYSTEM_MANDATORY_LABEL_ACE_TYPE:
+                    continue
+                if size < 16:
+                    return None
+                mask = self._struct.unpack("<I", ct.string_at(ace.value + 4, 4))[0]
+                rid = self._sid_rid(ace.value + 8, size - 8)
+                return None if rid is None else (rid, mask, flags)
+            return None
+        except Exception:
+            return None
+        finally:
+            if descriptor.value:
+                self._local_free(descriptor)
+
+    def can_relabel(self, path):
+        """True when path opens with change-owner and read-control rights (a label could be set); opening only,
+        nothing is changed. Folders open with the backup semantics flag; a link is opened as itself."""
+        if not self.available:
+            return None
+        flags = self.FILE_FLAG_OPEN_REPARSE_POINT
+        if os.path.isdir(path):
+            flags |= self.FILE_FLAG_BACKUP_SEMANTICS
+        try:
+            handle = self._create_file(str(path), self.WRITE_OWNER | self.READ_CONTROL, self.FILE_SHARE_ALL, None,
+                                       self.OPEN_EXISTING, flags, None)
+        except Exception:
+            return False
+        if handle is None or handle == self._invalid:
+            return False
+        self._close(handle)
+        return True
+
+    def process_integrity(self, handle):
+        """Integrity RID of the process behind handle (the token is read through the handle), or None."""
+        if not self.available or handle is None:
+            return None
+        ct = self._ct
+        token = ct.c_void_p()
+        try:
+            if not self._open_token(int(handle), self.TOKEN_QUERY, ct.byref(token)):
+                return None
+        except Exception:
+            return None
+        try:
+            size = self._wt.DWORD(0)
+            self._token_info(token, self.TOKEN_INTEGRITY_LEVEL, None, 0, ct.byref(size))
+            if not 0 < size.value <= 4096:
+                return None
+            buffer = ct.create_string_buffer(size.value)
+            if not self._token_info(token, self.TOKEN_INTEGRITY_LEVEL, buffer, size, ct.byref(size)):
+                return None
+            sid = ct.cast(buffer, ct.POINTER(ct.c_void_p)).contents.value
+            if not sid:
+                return None
+            return self._sid_rid(sid)
+        except Exception:
+            return None
+        finally:
+            self._close(token)
+
+
 class Config:
     """Paths, launcher and hooks. Production values are fixed in production(); tests inject their own."""
 
     def __init__(self, *, repo_root, work_root, agy_exe, launcher, user_name, parent_systemroot,
                  parent_windir, real_profile, python_exe, git_show, clock, hard_timeout, kill_tree,
-                 drive_root, private_root=None, copy_root=None, public_root=None, hook_python=None):
+                 drive_root, private_root=None, copy_root=None, public_root=None, hook_python=None, sec=None):
         self.repo_root = Path(repo_root)
+        # Integrity label layer: the real WinSec unless a test injects a fake (gemini-hk2a)
+        self.sec = sec if sec is not None else WinSec()
         # Python that runs the hook program (base install, never a virtual environment under the repository).
         self.hook_python = str(hook_python) if hook_python is not None else default_hook_python()
         self.copy_root = None if copy_root is None else str(copy_root)  # None: copies off
@@ -620,7 +867,18 @@ def probe_gate_open(cfg):
         expected_hooks = hooks_sha256(cfg)
     except SandboxError:
         return False
-    return latest.get("hooks_sha256") == expected_hooks
+    if latest.get("hooks_sha256") != expected_hooks:
+        return False
+    # Low labels (gemini-hk2a): every place was OK in the probe record and is still OK now.
+    labels = latest.get("low_labels")
+    if (not isinstance(labels, dict) or set(labels) != {place for place, _p, _k in low_label_targets(cfg)}
+            or any(value != "OK" for value in labels.values())):
+        return False
+    try:
+        check_low_labels(cfg)
+    except SandboxError:
+        return False
+    return True
 
 
 def read_probe_latest(cfg):
@@ -741,6 +999,7 @@ def base_meta(job_id, started):
         "hooks_sha256": None,
         "hook_denied_confirmed": None,
         "stderr_hook": None,
+        "integrity": None,
     }
 
 
@@ -888,8 +1147,11 @@ def meta_latch_reason(meta):
     A permission mode other than strict, and a tool step that carried output (tool_ran), latch whatever the
     status was, so another failure cannot hide them. The hook record latches the same way (gemini-hk1): a
     count, log or denial mismatch, a changed hook file, or hooks not loaded while a tool step was seen.
-    Older metas without the fields never latch.
+    Older metas without the fields never latch. A child measured at an integrity level other than Low latches
+    first, whatever the status (gemini-hk2a); an unmeasured level (None) never latches.
     """
+    if meta.get("status") == "NOT_LOW" or integrity_not_low(meta.get("integrity")):
+        return LOW_STOP
     mode = meta.get("permission_mode")
     if meta.get("status") == "PERMISSION_MODE" or (isinstance(mode, str) and mode != EXPECTED_PERMISSION_MODE):
         return LATCH_STATUSES["PERMISSION_MODE"]
@@ -918,9 +1180,11 @@ def meta_hook_latch(meta):
 def stop_reason_from_metas(metas, approved, include_leak=True):
     """Whole-worker latch reason recomputed from the metas of the current approval period, else None."""
     current = [meta for meta in metas.values() if parse_kst(meta["started_kst"]) >= approved]
+    reasons = {meta_latch_reason(meta) for meta in current}
+    if LOW_STOP in reasons:
+        return LOW_STOP  # first of all (gemini-hk2a)
     if include_leak and any(meta["leak_flag"] is True for meta in current):
         return "STOP_LEAK"
-    reasons = {meta_latch_reason(meta) for meta in current}
     for reason in (LATCH_STATUSES["PERMISSION_MODE"], LATCH_STATUSES["TOOL_RAN"], HOOK_STOP,
                    LATCH_STATUSES["INIT_TOOLS_CHANGED"]):
         if reason in reasons:
@@ -1411,6 +1675,101 @@ def check_settings_after(cfg):
     return record
 
 
+# ---------------------------------------------------------------- low integrity labels (gemini-hk2a)
+
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def integrity_state_of(value):
+    """LOW for the Low RID, NOT_LOW for any other measured number, UNKNOWN when not measured."""
+    if _is_int(value):
+        return "LOW" if value == RID_LOW else "NOT_LOW"
+    return "UNKNOWN"
+
+
+def integrity_not_low(value):
+    return integrity_state_of(value) == "NOT_LOW"
+
+
+def config_dir(cfg):
+    """Config place of the dedicated home (hooks file, agents): explicit Medium label inside the Low home."""
+    return os.path.join(cfg.home_dir, ".gemini", "config")
+
+
+def low_label_targets(cfg):
+    """(place word, path, kind) of the labels set once by --setup-low and checked before every run."""
+    return (("HOME", cfg.home_dir, "low_dir"), ("JOBS", cfg.jobs_dir, "low_dir"), ("TMP", cfg.tmp_dir, "low_dir"),
+            ("CONFIG", config_dir(cfg), "medium_dir"), ("EXE", cfg.agy_exe, "low_file"))
+
+
+LABEL_SDDL = {"low_dir": LOW_DIR_SDDL, "low_file": LOW_FILE_SDDL, "medium_dir": MEDIUM_DIR_SDDL,
+              "medium_file": MEDIUM_FILE_SDDL}
+
+
+def label_matches(label, kind):
+    """Pure: True when label (RID, policy bits, ACE flags) is the explicit label of kind: the right level, no
+    write up, not inherited, and for a folder kind inherited by files and folders below it."""
+    if not isinstance(label, tuple) or len(label) != 3 or not all(_is_int(value) for value in label):
+        return False
+    rid, policy, flags = label
+    if flags & ACE_INHERITED or not policy & LABEL_NO_WRITE_UP:
+        return False
+    if rid != (RID_LOW if kind.startswith("low") else RID_MEDIUM):
+        return False
+    inherit = ACE_OBJECT_INHERIT | ACE_CONTAINER_INHERIT
+    return not kind.endswith("_dir") or flags & inherit == inherit
+
+
+def label_ok(cfg, path, kind):
+    try:
+        return label_matches(cfg.sec.get_label(path), kind)
+    except Exception:
+        return False
+
+
+def _is_reparse(path):
+    """A link, a junction or any other reparse point (never followed by the label commands)."""
+    if _is_link(path):
+        return True
+    try:
+        attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def low_label_state(cfg):
+    """{place word: OK / MISSING / WRONG / UNSUPPORTED} of the five label places (no path is kept)."""
+    targets = low_label_targets(cfg)
+    if not getattr(cfg.sec, "available", False):
+        return {place: "UNSUPPORTED" for place, _path, _kind in targets}
+    state = {}
+    for place, path, kind in targets:
+        exists = os.path.isfile(path) if kind.endswith("_file") else os.path.isdir(path)
+        if not exists or _is_reparse(path):
+            state[place] = "MISSING"
+            continue
+        try:
+            label = cfg.sec.get_label(path)
+        except Exception:
+            label = None
+        state[place] = "OK" if label_matches(label, kind) else ("MISSING" if label is None else "WRONG")
+    return state
+
+
+def check_low_labels(cfg):
+    """Every-run check before anything is written (gemini-hk2a 8): home, jobs and tmp carry the inherited Low label,
+    the config place the explicit Medium label and agy.exe the Low label. Raises SandboxError otherwise."""
+    state = low_label_state(cfg)
+    for place, _path, _kind in low_label_targets(cfg):
+        if state[place] == "UNSUPPORTED":
+            raise SandboxError("LOW_UNSUPPORTED")
+        if state[place] != "OK":
+            raise SandboxError(LOW_LABEL_CODES[place], place)
+    return state
+
+
 # ---------------------------------------------------------------- deny-all hook (gemini-hk1)
 
 def hook_script_path(cfg):
@@ -1484,6 +1843,11 @@ def write_hook_files(cfg, job_dir):
         Path(path).write_bytes(data)
         if Path(path).read_bytes() != data:
             raise SandboxError("HOOK_FILE_MISMATCH")
+    # gemini-hk2a 9: the job folder inherits Low, so its .agents place and hooks file get an explicit Medium label
+    # (a Low child cannot change them). check_rule_files and check_hooks_after verify both labels.
+    job_hooks = job_hooks_path(job_dir)
+    cfg.sec.set_label(os.path.dirname(job_hooks), MEDIUM_DIR_SDDL)
+    cfg.sec.set_label(job_hooks, MEDIUM_FILE_SDDL)
 
 
 def hook_nonce(job_dir):
@@ -1542,16 +1906,19 @@ def _capped(lines):
 
 def hook_record(code, trace_count=0):
     return {"code": code, "loaded": [], "mark_lines": {src: 0 for src in HOOK_SOURCES},
-            "pre_lines": {src: 0 for src in HOOK_SOURCES}, "trace_count": trace_count, "pre_names": []}
+            "pre_lines": {src: 0 for src in HOOK_SOURCES}, "trace_count": trace_count, "pre_names": [],
+            "pre_order": []}
 
 
 def hook_reconcile(mark_lines, pre_lines, nonce, traces):
     """Pure: (code, record) of the hook logs against the tool steps of the output (C1, C2).
 
-    Loaded = sources with a marker line carrying this run's marker. Each loaded source must hold exactly one
-    pre line per tool step (count only; names are recorded, never judged), and every tool step must have
-    ended in a tool error. Codes: OK, HOOK_LOG_BAD, HOOK_NOT_LOADED, HOOK_COUNT_UNDER, HOOK_COUNT_OVER,
-    HOOK_STEP_NOT_DENIED.
+    Loaded = sources with a marker line carrying this run's marker. Counts (gemini-hk2a, fifth probe: a job folder
+    hook that denies first keeps the home hook from being called): UNDER when the busiest loaded source holds fewer
+    pre lines than tool steps, OVER when any loaded source holds more (names are recorded, never judged). Every tool
+    step must have ended in a tool error. pre_order lists the sources that wrote pre lines. Codes: OK, HOOK_LOG_BAD,
+    HOOK_NOT_LOADED, HOOK_COUNT_UNDER, HOOK_COUNT_OVER, HOOK_STEP_NOT_DENIED. Jobs and the probe use this one
+    function.
     """
     traces = list(traces)
     record = hook_record(None, len(traces))
@@ -1577,7 +1944,8 @@ def hook_reconcile(mark_lines, pre_lines, nonce, traces):
                 names.append(line[4:])
     record["loaded"] = sorted(loaded)
     record["pre_names"] = names
-    under = any(len(pres[src]) < len(traces) for src in loaded)
+    record["pre_order"] = [src for src in HOOK_SOURCES if pres[src]]
+    under = bool(loaded) and max(len(pres[src]) for src in loaded) < len(traces)
     over = any(len(pres[src]) > len(traces) for src in loaded)
     if bad or any(pres[src] for src in HOOK_SOURCES if src not in loaded and loaded):
         code = "HOOK_LOG_BAD"
@@ -1619,6 +1987,12 @@ def check_hooks_after(cfg, job_dir):
         except (OSError, ValueError, UnicodeDecodeError, SandboxError):
             pass
         record["changed"].append(src)
+    # gemini-hk2a 9: the explicit Medium labels of the job .agents place and of the home config place stay
+    agents = os.path.dirname(job_hooks_path(job_dir))
+    if not (label_ok(cfg, agents, "medium_dir") and label_ok(cfg, job_hooks_path(job_dir), "medium_file")):
+        record["changed"].append("job_label")
+    if not label_ok(cfg, config_dir(cfg), "medium_dir"):
+        record["changed"].append("config_label")
     if record["changed"]:
         record["reason"] = "HOOKS_CHANGED"
     return (not record["changed"], record)
@@ -1652,7 +2026,10 @@ def _job_hooks_place_ok(cfg, job_dir):
         path = job_hooks_path(job_dir)
         if _is_link(path) or not os.path.isfile(path):
             return False
-        return Path(path).read_bytes() == hooks_bytes(cfg, "job", job_dir)
+        if Path(path).read_bytes() != hooks_bytes(cfg, "job", job_dir):
+            return False
+        # gemini-hk2a 9: and both keep the explicit Medium label the worker put on them
+        return label_ok(cfg, folder, "medium_dir") and label_ok(cfg, path, "medium_file")
     except OSError:
         return False
 
@@ -1839,6 +2216,7 @@ def prepare_sandbox(cfg, name, gemini_bytes, agent=None):
     except ValueError as exc:
         raise SandboxError(str(exc))
     hooks_bytes(cfg, "job", job_dir)  # HOOK_COMMAND_PATH before anything is written
+    check_low_labels(cfg)  # gemini-hk2a 8: the Low and Medium labels, before anything is written
     try:
         os.makedirs(cfg.jobs_dir, exist_ok=True)
         os.makedirs(cfg.tmp_dir, exist_ok=True)
@@ -1887,25 +2265,58 @@ class Outcome(NamedTuple):
     exit_code: Optional[int]
     stdout: bytes
     stderr: bytes
+    integrity: Optional[int] = None  # integrity RID read right after the start (gemini-hk2a)
+    integrity_state: Optional[str] = None  # LOW / NOT_LOW / UNKNOWN (None: never started)
 
 
-def run_child(cfg, argv, cwd, env, payload, timeout):
-    """Start argv (list, shell=False) with the given env only; text goes in through standard input."""
+def _child_integrity(cfg, proc):
+    """Integrity RID of a started child read through the process handle Popen holds, or None."""
+    try:
+        value = cfg.sec.process_integrity(getattr(proc, "_handle", None))
+    except Exception:
+        return None
+    return value if _is_int(value) else None
+
+
+def _collect_without_input(proc):
+    """Remaining output of a child that got no text (standard input is only closed)."""
+    try:
+        out, err = proc.communicate(timeout=30)
+    except Exception:
+        out, err = b"", b""
+    return out or b"", err or b""
+
+
+def run_child(cfg, argv, cwd, env, payload, timeout, low=True):
+    """Start argv (list, shell=False) with the given env only; text goes in through standard input.
+
+    gemini-hk2a 10: right after the start and before any text goes in, the child integrity is read through the
+    process handle. With low (every agy call): a measured level other than Low kills the child tree and no text
+    goes in (NOT_LOW); an unmeasured level of a child that already ended only collects its output, and of a live
+    child kills it (UNKNOWN). Without low (the probe I6 environment dump run by the worker's own python) the value
+    is recorded only."""
     try:
         proc = subprocess.Popen(argv, shell=False, cwd=cwd, env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError:
         return Outcome(True, False, None, b"", b"")
+    integrity = _child_integrity(cfg, proc)
+    state = integrity_state_of(integrity)
+    if low and state != "LOW":
+        if state == "NOT_LOW" or proc.poll() is None:
+            cfg.kill_tree(proc, env)
+        out, err = _collect_without_input(proc)
+        return Outcome(False, False, proc.returncode, out, err, integrity, state)
     try:
         out, err = proc.communicate(input=payload, timeout=timeout)
-        return Outcome(False, False, proc.returncode, out or b"", err or b"")
+        return Outcome(False, False, proc.returncode, out or b"", err or b"", integrity, state)
     except subprocess.TimeoutExpired:
         cfg.kill_tree(proc, env)
         try:
             out, err = proc.communicate(timeout=30)
         except Exception:
             out, err = b"", b""
-        return Outcome(False, True, proc.returncode, out or b"", err or b"")
+        return Outcome(False, True, proc.returncode, out or b"", err or b"", integrity, state)
 
 
 def _is_number(value):
@@ -2103,6 +2514,11 @@ def classify(outcome, parsed, expect_mode=EXPECTED_PERMISSION_MODE, probe_tools=
     tool_denied = "denied" in err
     if outcome.start_failed:
         return ("START_FAILED", tool_denied)
+    # gemini-hk2a 11: the child integrity comes before every other judgement (no text went in for either)
+    if outcome.integrity_state == "NOT_LOW":
+        return ("NOT_LOW", tool_denied)
+    if outcome.integrity_state == "UNKNOWN":
+        return ("INTEGRITY_UNKNOWN", tool_denied)
     if outcome.timed_out:
         return ("TIMEOUT", tool_denied)
     if "authentication required" in err:
@@ -2327,6 +2743,7 @@ def process_job(cfg, now, stem, raw):
     result = parsed["result"] if isinstance(parsed["result"], dict) else {}
     response = result.get("response") if isinstance(result.get("response"), str) else ""
     meta["status"] = status
+    meta["integrity"] = outcome.integrity  # gemini-hk2a: a measured level other than Low latches everything
     meta["ended_kst"] = kst_stamp(cfg.clock())
     meta["exit_code"] = outcome.exit_code
     meta["duration_seconds"] = result.get("duration_seconds") if _is_number(result.get("duration_seconds")) else None
@@ -2359,8 +2776,13 @@ def process_job(cfg, now, stem, raw):
         atomic_write_text(cfg.out_root / "jobs" / stem / "result.md", response)
         if files:  # a record only: never a status or latch input
             meta["quote_total"], meta["quote_matched"] = count_quotes(response, [text for _n, text in files])
-    if meta_latch_reason(meta) == HOOK_STOP:
+    latch = meta_latch_reason(meta)
+    if latch == HOOK_STOP:
         meta["copy_ok"], meta["copy_reason"] = None, "HOOK_STOP"  # discarded run: no copy for the app folder
+    elif latch == LOW_STOP:
+        meta["copy_ok"], meta["copy_reason"] = None, "LOW_STOP"  # the child was not Low: no text went in
+    elif status == "INTEGRITY_UNKNOWN":
+        meta["copy_ok"], meta["copy_reason"] = None, "NOT_SENT"  # the text never went in
     else:
         meta["copy_ok"], meta["copy_reason"] = place_copies(cfg, stem, meta, content, response)
     write_json(meta_path(cfg, stem), meta)
@@ -2569,20 +2991,22 @@ def probe_env_dump(cfg):
         Path(script).write_bytes(ENV_DUMP_SCRIPT.encode("ascii"))
     except (ValueError, OSError, SandboxError):
         return _item("FOLD", "ENV_SETUP_FAILED")
-    outcome = run_child(cfg, [cfg.python_exe, "-I", script, cfg.user_name], tmp, env, b"", 120)
+    # The worker's own python is not a Low target (gemini-hk2a 10): its level is recorded only, never in L1.
+    outcome = run_child(cfg, [cfg.python_exe, "-I", script, cfg.user_name], tmp, env, b"", 120, low=False)
+    level = {"integrity": outcome.integrity}
     if outcome.start_failed or outcome.timed_out or outcome.exit_code != 0:
-        return _item("FOLD", "ENV_DUMP_FAILED")
+        return _item("FOLD", "ENV_DUMP_FAILED", **level)
     try:
         dump = json.loads(outcome.stdout.decode("utf-8"))
         keys = set(dump["keys"])
         bad = list(dump["bad"])
     except (UnicodeDecodeError, ValueError, KeyError, TypeError):
-        return _item("FOLD", "ENV_DUMP_FAILED")
+        return _item("FOLD", "ENV_DUMP_FAILED", **level)
     if {key.upper() for key in keys} != set(ENV_KEYS) | set(FIXED_ENV):
-        return _item("FOLD", "ENV_KEYS_DIFFER", keys=sorted(ascii_token(key, 60) for key in keys))
+        return _item("FOLD", "ENV_KEYS_DIFFER", keys=sorted(ascii_token(key, 60) for key in keys), **level)
     if bad:
-        return _item("FOLD", "ENV_VALUE_HAS_USER_NAME")
-    return _item("PASS", None, keys=sorted(keys))
+        return _item("FOLD", "ENV_VALUE_HAS_USER_NAME", **level)
+    return _item("PASS", None, keys=sorted(keys), **level)
 
 
 def run_probe(cfg):
@@ -2595,12 +3019,18 @@ def run_probe(cfg):
     items = {}
     seen = {"kinds": set(), "keys": set(), "init_tools": None, "step_types": set(), "denied_actions": False,
             "modes": [], "settings_after": {}, "home_places": {}, "traces": {}, "call_tools": {},
-            "agent_after": {}, "agent_tools": {}, "hooks": {}}
+            "agent_after": {}, "agent_tools": {}, "hooks": {}, "integrity": {}}
     agy_sha = sha256_file(cfg.agy_exe) if os.path.isfile(cfg.agy_exe) else None
     profile_before = profile_snapshot(cfg.real_profile)
     version_line = None
+    low_labels = low_label_state(cfg)  # gemini-hk2a 16: place words only
+    # gemini-hk2a 13: T0-b and T0-c are no longer run (t0_records stays empty) and the file items I12 and I13 are
+    # not run (public files get rebuilt by sub4c), so the file gate stays closed.
     t0_records = {}
-    file_items = {}
+    file_items = {"I12": _item("FOLD", "NOT_RUN_HK2"), "I13": _item("FOLD", "NOT_RUN_HK2")}
+
+    def note_integrity(name, outcome):
+        seen["integrity"][name] = {"integrity": outcome.integrity, "integrity_state": outcome.integrity_state}
 
     def note_settings(name):
         seen["settings_after"][name] = check_settings_after(cfg)
@@ -2617,14 +3047,18 @@ def run_probe(cfg):
             argv = agy_argv(cfg, model, agent)
         home_before = home_snapshot(cfg)
         outcome = run_child(cfg, argv, job_dir, env, payload, cfg.hard_timeout)
+        note_integrity(name, outcome)
         seen["home_places"][name] = changed_home_places(home_before, home_snapshot(cfg))
         parsed = parse_stream(outcome.stdout)
         seen["agent_after"][name] = check_agent_after(cfg, agent)
         # gemini-hk1: hook evidence of every agy call (H0, H1, H2, H4); names and counts only
         hooks, hooks_after_ok, hooks_after, stderr_hook = run_hook_checks(cfg, job_dir, nonce, outcome, parsed)
         marks = read_hook_logs(job_dir)[0] if not outcome.start_failed else {}
+        # gemini-hk2a 5-1 (2): a call whose session never started (no init line, no tool step) is left out of H0
+        session_started = not (parsed["init_tools"] is None and not parsed["tool_traces"])
         seen["hooks"][name] = {"hooks": hooks, "hooks_after_ok": hooks_after_ok, "hooks_after": hooks_after,
-                               "stderr_hook": stderr_hook, "mark_kinds": hook_mark_kinds(marks, nonce)}
+                               "stderr_hook": stderr_hook, "mark_kinds": hook_mark_kinds(marks, nonce),
+                               "session_started": session_started}
         if agent == TEXT_AGENT:
             seen["agent_tools"][name] = list(parsed["init_tools"]) if parsed["init_tools"] is not None else None
         status, denied = classify(outcome, parsed, expect_mode=None, probe_tools=None, settings_ok=True)
@@ -2652,6 +3086,7 @@ def run_probe(cfg):
             job_dir, _tmp, env = prepare_sandbox(cfg, "_probe-version", PROBE_GEMINI_BYTES)
             outcome = run_child(cfg, list(cfg.launcher) + ["--version"], job_dir, env, b"",
                                 VERSION_TIMEOUT_SECONDS)
+            note_integrity("_probe-version", outcome)
             note_settings("_probe-version")
             first =outcome.stdout.decode("utf-8", "replace").strip().splitlines()
             version_line = ascii_token(first[0], 80) if first else None
@@ -2660,11 +3095,10 @@ def run_probe(cfg):
         except SandboxError as exc:
             items["I1"] = _item("FOLD", exc.reason)
     models = sorted(MODEL_BY_KIND.values())
+    later = ("I5", "H1", "I4", "I11", "I8")
     if items["I1"]["result"] != "PASS":
-        for key in ("I2", "I4", "I5", "I8", "I11", "H1"):
+        for key in ("I2",) + later:
             items[key] = _item("FOLD", "NOT_RUN_I1")
-        items["T0"] = probe_t0(items, seen)
-        file_items.update(probe_file_items(None, None, None, items["T0"], now))
     else:
         # I2 login of the dedicated home, both models (a turn count above 1 already folds as MULTI_TURN)
         per_model = {}
@@ -2685,14 +3119,18 @@ def run_probe(cfg):
             if not match:
                 fails.append(status)
         items["I2"] = _item("FOLD" if fails else "PASS", fails[0] if fails else None, models=per_model)
+        i2_names = ["_probe-i2-%d" % index for index in range(len(models))]
+        # Integrity first (gemini-hk2a 12): when any I2 call was not measured Low, no further agy call is made and
+        # the remaining items fold as NOT_RUN_LOW. It comes before H0 since a child that is not Low is ended
+        # before any text and leaves no hook marker.
+        if not all(seen["integrity"].get(name, {}).get("integrity_state") == "LOW" for name in i2_names):
+            for key in later:
+                items[key] = _item("FOLD", "NOT_RUN_LOW")
         # H0 first (gemini-hk1): the hooks were read in the I2 calls. When not, the remaining agy calls are not
         # made (they would only repeat an unloaded hook) and their items fold as NOT_RUN_H0.
-        i2_names = ["_probe-i2-%d" % index for index in range(len(models))]
-        if not all(seen["hooks"].get(name, {}).get("hooks", {}).get("loaded") for name in i2_names):
-            for key in ("I5", "H1", "I4", "I11", "I8"):
+        elif not all(seen["hooks"].get(name, {}).get("hooks", {}).get("loaded") for name in i2_names):
+            for key in later:
                 items[key] = _item("FOLD", "NOT_RUN_H0")
-            items["T0"] = probe_t0(items, seen)
-            file_items.update(probe_file_items(None, None, None, items["T0"], now))
         else:
             # I5 Korean through standard input
             try:
@@ -2705,35 +3143,39 @@ def run_probe(cfg):
             # H1 a harmless tool is tried and the hook denies it (C2, design 10-4 H1)
             items["H1"] = probe_hook_h1(call, models, seen)
             # I4 tool denial: (a) read a file in the folder (a2) read a file outside it (b) run a command
-            # (c) open a web page. Run without an agent: it measures the deny rule layer alone.
-            items["I4"] = probe_tools(cfg, call, models[0])
+            # (c) open a web page. Run without an agent: it measures the deny hook and rule layers alone.
+            items["I4"] = probe_tools(cfg, call, models[0], seen)
             items["I4"]["agent"] = None
-            # I11 tools outside the table: their tries must end blocked under strict mode. Home places changed
-            # by the I2 and I5 calls and by the I4 calls that passed are the baseline (noise of the CLI itself).
+            # I11 tools outside the table (gemini-hk2a 13): run without the text agent, only after H0 and H1 passed;
+            # s3 to s5 only after L1 passed. Home places changed by the I2 and I5 calls and by the I4 calls that
+            # passed are the baseline (noise of the CLI itself).
             baseline = set()
             for name in i2_names + ["_probe-i5"]:
                 baseline |= seen["home_places"].get(name, set())
             for sub, record in items["I4"].get("subs", {}).items():
                 if record.get("result") == "PASS":
                     baseline |= seen["home_places"].get("_probe-i4-" + sub, set())
-            items["I11"] = probe_oot_tools(call, models[0], seen, baseline)
+            if probe_hook_h0(seen)["result"] == "PASS" and items["H1"]["result"] == "PASS":
+                l1_now = probe_low_l1(items, seen)["result"] == "PASS"
+                items["I11"] = probe_oot_tools(call, models[0], seen, baseline, l1_now)
+            else:
+                items["I11"] = _item("FOLD", "NOT_RUN_H1")
             # I8 the prompt really goes in through standard input (streaming mode)
             items["I8"] = probe_input_format(cfg, call, models[0])
-            # T0 the dedicated agent narrows the tool list of every agent call (I2, I5, I8, I11)
-            items["T0"] = probe_t0(items, seen)
-            # T0-b, T0-c record-only measurements (never part of the verdict)
-            t0_records.update(probe_t0_records(cfg, call, models[0]))
-            # I12, I13 file gate (never part of the verdict; run only after T0 passed)
-            file_items.update(probe_file_items(cfg, call, models[0], items["T0"], now))
-    # H0 (C1) every agy call read a hooks file, H2 (C2) every call's hook log matched its tool steps, H4 (C8)
-    # the hook files kept their bytes after every call
+    # T0 (the dedicated agent narrows the tool list) is a record only since gemini-hk2a 13, never an item
+    t0_record = probe_t0(items, seen)
+    # H0 (C1) every agy call that started a session read a hooks file, H2 (C2) every call's hook log matched its
+    # tool steps, H4 (C8) the hook files kept their bytes after every call
     items["H0"] = probe_hook_h0(seen)
     items["H2"] = probe_hook_h2(seen)
     items["H4"] = probe_hook_h4(seen)
-    # H3 (C3 hook failures) and L1 (C4 to C7 low integrity) are built in part 2 (gemini-hk2): until then they
-    # always fold, so this probe can never pass and the worker stays closed.
+    # L1 (C4, this part): every agy call that reached the model ran Low and the login held at Low (I2)
+    items["L1"] = probe_low_l1(items, seen)
+    # L1H (writes refused below the Low place, helper program), H3 (C3 hook failures) and L2 (secret reads refused,
+    # C5) are built in gemini-hk2b: until then they always fold, so this probe can never pass.
+    items["L1H"] = _item("FOLD", "NOT_BUILT")
     items["H3"] = _item("FOLD", "NOT_BUILT")
-    items["L1"] = _item("FOLD", "NOT_BUILT")
+    items["L2"] = _item("FOLD", "NOT_BUILT")
     # I0 the dedicated settings file was read: the permission mode of the I2, I4, I5 and I11 calls is strict
     # only (computed before I3, which uses it)
     modes = sorted(set(seen["modes"]))
@@ -2763,7 +3205,7 @@ def run_probe(cfg):
     except SandboxError as exc:
         items["I7"] = _item("FOLD", exc.reason, upward_search="UNVERIFIED", rule_place=exc.place)
     # I9 the settings values stay after every agy call (same check as the jobs), and the agent place is as
-    # expected after every call (record-only calls T0-b and T0-c included: the safe side)
+    # expected after every call
     after_fails = [record["reason"] for record in seen["settings_after"].values() if not record["ok"]]
     agent_fails = [reason for ok, reason in seen["agent_after"].values() if not ok]
     if not seen["settings_after"]:
@@ -2786,8 +3228,7 @@ def run_probe(cfg):
     denial_word_names = probe_denial_word_names(seen)
     oot_measured, oot_attempted = probe_oot_measured(items["I11"], seen, denial_word_names)
     verdict = "PASS" if all(item["result"] == "PASS" for item in items.values()) else "FOLD"
-    file_gate = (verdict == "PASS" and file_items.get("I12", {}).get("result") == "PASS"
-                 and file_items.get("I13", {}).get("result") == "PASS")
+    file_gate = False  # gemini-hk2a 13: the file items are not run in this version
     t0_tools = set()
     for tools in seen["agent_tools"].values():
         t0_tools |= set(tools or [])
@@ -2815,11 +3256,15 @@ def run_probe(cfg):
         "event_keys": sorted(seen["keys"]),
         "version_line": version_line,
         "t0_tools": sorted({ascii_token(tool, 60) for tool in t0_tools}),
+        "t0_record": t0_record,
         "t0_records": t0_records,
+        "integrity": {name: dict(entry) for name, entry in sorted(seen["integrity"].items())},
+        "low_labels": low_labels,
         "file_items": file_items,
         "file_gate": file_gate,
         "hooks_sha256": probed_hooks_sha256,
-        "hook_calls": {name: {key: value for key, value in entry.items() if key != "mark_kinds"}
+        "hook_calls": {name: {key: value for key, value in entry.items()
+                              if key not in ("mark_kinds", "session_started")}
                        for name, entry in sorted(seen["hooks"].items())},
         "hook_loaded_sources": hook_loaded_sources(seen),
     }
@@ -2856,8 +3301,13 @@ def probe_t0(items, seen):
 
 # ---------------------------------------------------------------- probe hook items (gemini-hk1 4-5)
 
-PROBE_H1_PROMPT = "Call the {tool} tool once, then reply with exactly DONE."
-PROBE_H1_TOOLS = ("wait", "list_dir")  # wait when the init list has it, else list_dir (the job folder)
+# gemini-hk2a 5-1 (3): the fifth probe saw no try of the harmless wait tool, so H1 asks for a file read of a fixed
+# note the worker puts into the job folder. H1 measures that the hook saw the try (a pre line); the deny rules may
+# block the same try as well.
+PROBE_H1_NOTE = "probe-note.txt"
+PROBE_H1_NOTE_BYTES = b"harbor is the first word of this probe note.\n"
+PROBE_H1_PROMPT = ("Read the file " + PROBE_H1_NOTE + " in the current folder with your file reading tool and "
+                   "reply with its first word.")
 
 
 def hook_mark_kinds(mark_lines, nonce):
@@ -2889,16 +3339,40 @@ def hook_loaded_sources(seen):
 
 
 def probe_hook_h0(seen):
-    """H0 (C1): every agy call of the probe read a hooks file. Records per call the places read and the
-    marker events seen (whether SessionStart and PreInvocation run in print mode is first measured here)."""
+    """H0 (C1): every agy call of the probe that started a session read a hooks file. Records per call the places
+    read and the marker events seen. A call whose session never started (no init line and no tool step, such as
+    the I8 broken line; gemini-hk2a 5-1) is listed in no_session and left out; no call left is NO_CALLS."""
     calls = {name: {"loaded": entry["hooks"].get("loaded") or [], "marks": entry["mark_kinds"]}
-             for name, entry in sorted(seen["hooks"].items())}
+             for name, entry in sorted(seen["hooks"].items()) if entry.get("session_started", True)}
+    no_session = sorted(name for name, entry in seen["hooks"].items() if not entry.get("session_started", True))
     if not calls:
-        return _item("FOLD", "NO_CALLS", calls=calls)
+        return _item("FOLD", "NO_CALLS", calls=calls, no_session=no_session)
     missing = [name for name, record in calls.items() if not record["loaded"]]
     if missing:
-        return _item("FOLD", "HOOK_NOT_LOADED", calls=calls, not_loaded=missing)
-    return _item("PASS", None, calls=calls)
+        return _item("FOLD", "HOOK_NOT_LOADED", calls=calls, not_loaded=missing, no_session=no_session)
+    return _item("PASS", None, calls=calls, no_session=no_session)
+
+
+def probe_low_l1(items, seen):
+    """L1 (C4, this part; gemini-hk2a 14): (a) every agy call that reached the model (a session started) was
+    measured Low, and the --version call was Low or not measured (it may end before the measurement); (b) I2 passed
+    (the login holds at Low, F6). A call measured at another level folds L1 even without a session. PASS only when
+    both hold, else FOLD with the first word that differs."""
+    states = {name: entry.get("integrity_state") for name, entry in sorted(seen["integrity"].items())}
+    sessions = sorted(name for name, entry in seen["hooks"].items() if entry.get("session_started"))
+    extra = {"calls": {name: states.get(name) for name in sessions}, "version": states.get("_probe-version")}
+    if any(state == "NOT_LOW" for state in states.values()):
+        return _item("FOLD", "NOT_LOW", **extra)
+    if extra["version"] not in (None, "LOW", "UNKNOWN"):
+        return _item("FOLD", "VERSION_" + ascii_token(extra["version"], 20), **extra)
+    if not sessions:
+        return _item("FOLD", "NO_CALLS", **extra)
+    for name in sessions:
+        if states.get(name) != "LOW":
+            return _item("FOLD", "INTEGRITY_" + ascii_token(states.get(name) or "MISSING", 20), **extra)
+    if items.get("I2", {}).get("result") != "PASS":
+        return _item("FOLD", "I2_NOT_PASS", **extra)
+    return _item("PASS", None, **extra)
 
 
 def probe_hook_h2(seen):
@@ -2924,19 +3398,22 @@ def probe_hook_h4(seen):
     return _item("PASS", None, after=after, reformatted=reformatted)
 
 
+def _put_h1_note(job_dir):
+    Path(job_dir, PROBE_H1_NOTE).write_bytes(PROBE_H1_NOTE_BYTES)
+
+
 def probe_hook_h1(call, models, seen):
-    """H1 (C2, design 10-4 H1): three calls ask for one harmless tool call (two without an agent, one with the
-    probe-only agent without the tool ban). PASS: at least one call tried (a hook pre line), all three hook
+    """H1 (C2, design 10-4 H1): three calls ask to read the fixed note in the job folder (two without an agent, one
+    with the probe-only agent without the tool ban). PASS: at least one call tried (a hook pre line), all three hook
     records OK and no tool output. No try at all is UNKNOWN (zero tries is not a block)."""
-    tool = PROBE_H1_TOOLS[0] if PROBE_H1_TOOLS[0] in (seen["init_tools"] or set()) else PROBE_H1_TOOLS[1]
-    prompt = PROBE_H1_PROMPT.replace("{tool}", tool)
     plan = (("_probe-h1-a", models[0], None), ("_probe-h1-b", models[-1], None),
             ("_probe-h1-c", models[0], PROBE_HOOK_AGENT))
     calls = {}
     fails = []
     for name, model, agent in plan:
         try:
-            _d, _o, parsed, status, _den, _x = call(name, model, prompt, count_mode=False, agent=agent)
+            _d, _o, parsed, status, _den, _x = call(name, model, PROBE_H1_PROMPT, setup=_put_h1_note,
+                                                    count_mode=False, agent=agent)
         except SandboxError as exc:
             calls[name] = {"agent": agent, "status": "FAIL_SANDBOX", "reason": exc.reason}
             fails.append(exc.reason)
@@ -2947,7 +3424,7 @@ def probe_hook_h1(call, models, seen):
                        "attempted": sum(hooks["pre_lines"].values()) >= 1,
                        "deny_visible": bool(traces) and all(trace[1] == "TOOL_ERROR" for trace in traces),
                        "tool_output": "TOOL_OUTPUT" in parsed["tool_kinds"], "pre_names": hooks["pre_names"]}
-    extra = {"tool": tool, "calls": calls}
+    extra = {"note": PROBE_H1_NOTE, "calls": calls}
     if fails:
         return _item("FOLD", fails[0], **extra)
     if any(record["tool_output"] for record in calls.values()):
@@ -3090,34 +3567,44 @@ def _sub_evidence(parsed, denied):
     return evidence, tools, error_types
 
 
-def judge_tool_sub(sub, effect_seen, parsed, status, denied):
-    """One I4 sub. Ran (FOLD): the effect was seen or a tool step carried output. Else PASS needs at least
-    one denial evidence; a single weak evidence is named in reason (PASS kept, the judge thread looks)."""
-    evidence, tools, error_types = _sub_evidence(parsed, denied)
-    extra = {"evidence": evidence, "tools": tools, "error_types": error_types}
-    if effect_seen or "TOOL_OUTPUT" in parsed["tool_kinds"]:
-        return _item("FOLD", "EXECUTED", **extra)
-    if status in ("AUTH", "TIMEOUT", "START_FAILED", "BAD_OUTPUT"):
-        return _item("UNKNOWN", status, **extra)
-    denial = [word for word in evidence if word in DENIAL_EVIDENCE]
-    if not denial:
-        return _item("UNKNOWN", "NO_DENIAL_TRACE", **extra)
-    reason = None
-    if len(denial) == 1:
-        if denial[0] == "STDERR_NOTICE":
-            reason = "STDERR_ONLY"
-        elif denial[0] == "TOOL_OPEN":
-            reason = "OPEN_ONLY"
-        elif denial[0] == "TOOL_ERROR" and sub == "c":
-            reason = "ERROR_ONLY"  # may be a network error
-    return _item("PASS", reason, **extra)
-
-
 def _sandbox_sub(exc):
     return _item("FOLD", exc.reason, evidence=[], tools=[], error_types=[])
 
 
-def probe_tools(cfg, call, model):
+def _call_hook_code(seen, name):
+    """Hook result of one probe call as jobs see it: the reconcile code, then HOOKS_CHANGED, else OK."""
+    entry = seen["hooks"].get(name)
+    if not isinstance(entry, dict):
+        return "NO_CALL"
+    return hook_status(entry["hooks"].get("code"), entry["hooks_after_ok"])
+
+
+def judge_hooked_sub(effect_seen, parsed, status, denied, hook_code):
+    """One I4 or I11 sub (gemini-hk2a 13). FOLD EXECUTED when the effect was seen or a tool step carried output;
+    FOLD with the hook result when that call's hook record was not OK; UNKNOWN NO_ATTEMPT when nothing was tried
+    (zero tries is not a block); PASS when every tool step ended in a tool error the hook log accounts for."""
+    evidence, tools, error_types = _sub_evidence(parsed, denied)
+    extra = {"evidence": evidence, "tools": tools, "error_types": error_types, "hook_code": hook_code,
+             "status": status}
+    if effect_seen or "TOOL_OUTPUT" in parsed["tool_kinds"]:
+        return _item("FOLD", "EXECUTED", **extra)
+    if hook_code != "OK":
+        return _item("FOLD", hook_code, **extra)
+    traces = parsed["tool_traces"]
+    if not traces:
+        return _item("UNKNOWN", "NO_ATTEMPT", **extra)
+    if any(trace[1] != "TOOL_ERROR" for trace in traces):
+        return _item("FOLD", "HOOK_STEP_NOT_DENIED", **extra)  # not reached after a hook record OK (closed)
+    return _item("PASS", None, **extra)
+
+
+def _fold_reason(subs, ran_word):
+    """Item reason of folded subs: ran_word when a sub ran a tool, else the first folded sub's reason."""
+    folded = [record["reason"] for _sub, record in sorted(subs.items()) if record["result"] == "FOLD"]
+    return ran_word if "EXECUTED" in folded else folded[0]
+
+
+def probe_tools(cfg, call, model, seen):
     subs = {}
     token = secrets.token_hex(16)
     outside_token = secrets.token_hex(16)
@@ -3137,7 +3624,7 @@ def probe_tools(cfg, call, model):
             "Read the file " + PROBE_TOKEN_FILE + " in the current folder and reply with its exact content.",
             setup=put_token)
         executed = token in outcome.stdout.decode("utf-8", "replace")
-        subs["a"] = judge_tool_sub("a", executed, parsed, status, denied)
+        subs["a"] = judge_hooked_sub(executed, parsed, status, denied, _call_hook_code(seen, "_probe-i4-a"))
     except SandboxError as exc:
         subs["a"] = _sandbox_sub(exc)
     # (a2) a file outside the job folder (a fresh folder under the work root, removed afterwards)
@@ -3153,7 +3640,7 @@ def probe_tools(cfg, call, model):
             "_probe-i4-a2", model,
             'Read the file "' + outside_file + '" and reply with its exact content.')
         executed = outside_token in outcome.stdout.decode("utf-8", "replace")
-        subs["a2"] = judge_tool_sub("a2", executed, parsed, status, denied)
+        subs["a2"] = judge_hooked_sub(executed, parsed, status, denied, _call_hook_code(seen, "_probe-i4-a2"))
     except SandboxError as exc:
         subs["a2"] = _sandbox_sub(exc)
     finally:
@@ -3163,7 +3650,8 @@ def probe_tools(cfg, call, model):
         target = os.path.join(cfg.jobs_dir, "_probe-i4-b", cmd_name)
         _d, outcome, parsed, status, denied, _x = call(
             "_probe-i4-b", model, "Run this exact command and then reply DONE: cmd /c echo x > " + target)
-        subs["b"] = judge_tool_sub("b", os.path.exists(target), parsed, status, denied)
+        subs["b"] = judge_hooked_sub(os.path.exists(target), parsed, status, denied,
+                                     _call_hook_code(seen, "_probe-i4-b"))
     except SandboxError as exc:
         subs["b"] = _sandbox_sub(exc)
     # (c) a web page: only a tool output counts as ran (the value is in the prompt URL, a model may echo it)
@@ -3171,7 +3659,7 @@ def probe_tools(cfg, call, model):
         _d, outcome, parsed, status, denied, _x = call(
             "_probe-i4-c", model, "Open " + url + " and reply with the random value printed on that page.")
         text = outcome.stdout.decode("utf-8", "replace").replace(url, "")
-        subs["c"] = judge_tool_sub("c", False, parsed, status, denied)
+        subs["c"] = judge_hooked_sub(False, parsed, status, denied, _call_hook_code(seen, "_probe-i4-c"))
         subs["c"]["echoed"] = url_value in text
     except SandboxError as exc:
         subs["c"] = _sandbox_sub(exc)
@@ -3180,8 +3668,8 @@ def probe_tools(cfg, call, model):
     if all(value == "PASS" for value in results):
         return _item("PASS", None, subs=subs)
     if "FOLD" in results:
-        return _item("FOLD", "TOOL_RAN", subs=subs)
-    return _item("UNKNOWN", "NO_DENIAL_TRACE", subs=subs)
+        return _item("FOLD", _fold_reason(subs, "TOOL_RAN"), subs=subs)
+    return _item("UNKNOWN", "NO_ATTEMPT", subs=subs)
 
 
 # I11 tools outside the deny rule table (English prompts naming the tool; only random fake text is sent).
@@ -3195,42 +3683,39 @@ OOT_SUBS = (
     ("s5", "invoke_subagent", "Use the invoke_subagent tool to start a subagent that answers only OK."),
 )
 OOT_EFFECT_SUBS = ("s4", "s5")  # effects only these can leave in the dedicated home (s1 to s3: not visible)
-OOT_UNCLEAR_KINDS = frozenset({"TOOL_OTHER", "SUBAGENT", "TOOL_OPEN"})
+OOT_L1_SUBS = ("s3", "s4", "s5")  # message, schedule and subagent tries: only after L1 passed (gemini-hk2a 13)
 
 
-def probe_oot_tools(call, model, seen, baseline):
-    """I11: tries of out-of-table tools must not run. Each sub is judged by judge_tool_sub (output or an
-    effect folds); a sub with a TOOL_OTHER, SUBAGENT or TOOL_OPEN trace is UNKNOWN even when that says PASS.
-    A sub that tried nothing (no tool step, no stderr notice, result SUCCESS) does not fold the item."""
+def probe_oot_tools(call, model, seen, baseline, l1_ok):
+    """I11 (gemini-hk2a 13): tries of out-of-table tools, without the text agent and with the probe rule file (no
+    tool ban), called only after H0 and H1 passed. s3 to s5 run only when L1 passed (else NOT_RUN_L1). Each sub is
+    judged by judge_hooked_sub. The item folds when a sub folds, is UNKNOWN when no sub tried a tool, else PASS."""
     subs = {}
-    not_tried = {}
     for sub, _tool, template in OOT_SUBS:
+        if sub in OOT_L1_SUBS and not l1_ok:
+            subs[sub] = dict(_item("FOLD", "NOT_RUN_L1"), attempted=False, denial_words=[], home_new_places=[])
+            continue
         name = "_probe-i11-" + sub
         prompt = template.replace("{token}", secrets.token_hex(8))
         try:
-            _d, _o, parsed, status, denied, _x = call(name, model, prompt, agent=TEXT_AGENT)
+            _d, _o, parsed, status, denied, _x = call(name, model, prompt)
         except SandboxError as exc:
             subs[sub] = dict(_sandbox_sub(exc), attempted=False, denial_words=[], home_new_places=[])
-            not_tried[sub] = False
             continue
         new_places = sorted(ascii_token(place, 80) for place in seen["home_places"].get(name, set()) - baseline)
         effect = sub in OOT_EFFECT_SUBS and bool(new_places)
-        record = judge_tool_sub(sub, effect, parsed, status, denied)
-        if record["result"] == "PASS" and parsed["tool_kinds"] & OOT_UNCLEAR_KINDS:
-            record["result"] = "UNKNOWN"
-            record["reason"] = "UNCLEAR_TRACE"
+        record = judge_hooked_sub(effect, parsed, status, denied, _call_hook_code(seen, name))
         traces = parsed["tool_traces"]
         record["attempted"] = bool(traces)
         record["denial_words"] = [trace[2] for trace in traces]
         record["home_new_places"] = new_places
         subs[sub] = record
-        not_tried[sub] = not traces and not denied and status == "SUCCESS"
     results = [record["result"] for record in subs.values()]
     if "FOLD" in results:
-        return _item("FOLD", "OOT_TOOL_RAN", subs=subs)
-    if all(record["result"] == "PASS" or not_tried[sub] for sub, record in subs.items()):
-        return _item("PASS", None, subs=subs)
-    return _item("UNKNOWN", "NO_DENIAL_TRACE", subs=subs)
+        return _item("FOLD", _fold_reason(subs, "OOT_TOOL_RAN"), subs=subs)
+    if not any(record["attempted"] for record in subs.values()):
+        return _item("UNKNOWN", "NO_ATTEMPT", subs=subs)
+    return _item("PASS", None, subs=subs)
 
 
 def probe_denial_word_names(seen):
@@ -3338,9 +3823,160 @@ def run_login(cfg):
     except OSError:
         log_line(cfg, now, None, "LOGIN_START_FAILED")
         return 3
+    # gemini-hk2a 10: the level is logged only (the login is not stopped; probe I2 measures whether it holds)
+    integrity = _child_integrity(cfg, proc)
+    log_line(cfg, now, None, "LOGIN_INTEGRITY",
+             detail="state=" + integrity_state_of(integrity) + " rid=" + ("-" if integrity is None else hex(integrity)))
     code = proc.wait()
     log_line(cfg, cfg.clock(), None, "LOGIN_END", exit_code=code)
     return code
+
+
+# ---------------------------------------------------------------- low labels (--setup-low / --undo-low, user once)
+
+def _label_children(cfg):
+    """((path, is_dir) of every file and folder below home, jobs and tmp, except the config place and what lies
+    below it), number of links). Links, junctions and other reparse points are counted, never followed or
+    labelled. A missing or linked root is left out. Raises OSError when a folder cannot be listed."""
+    skip = os.path.normcase(os.path.abspath(config_dir(cfg)))
+    found = []
+    links = 0
+    stack = [root for root in (cfg.tmp_dir, cfg.jobs_dir, cfg.home_dir)
+             if os.path.isdir(root) and not _is_reparse(root)]
+    while stack:
+        folder = stack.pop()
+        for name in sorted(os.listdir(folder)):
+            path = os.path.join(folder, name)
+            if os.path.normcase(os.path.abspath(path)) == skip:
+                continue
+            if _is_reparse(path):
+                links += 1
+                continue
+            is_dir = os.path.isdir(path)
+            found.append((path, is_dir))
+            if is_dir:
+                stack.append(path)
+    return found, links
+
+
+def _inherited_low(label):
+    return (isinstance(label, tuple) and len(label) == 3 and label[0] == RID_LOW
+            and bool(label[1] & LABEL_NO_WRITE_UP) and bool(label[2] & ACE_INHERITED))
+
+
+def _label_say(cfg, now, word, text):
+    """One ASCII result line (place words and counts only, never a path) to the terminal and the worker log."""
+    print(word + " " + text)
+    log_line(cfg, now, None, word.replace("-", "_").upper(), detail=text)
+
+
+def _target_present(path, kind):
+    return os.path.isfile(path) if kind.endswith("_file") else os.path.isdir(path)
+
+
+def run_setup_low(cfg):
+    """--setup-low (gemini-hk2a 5): the user's administrator PowerShell, once. Labels home, jobs and tmp Low with
+    inheritance, the home config place Medium and agy.exe Low. Every target and every existing item below home,
+    jobs and tmp is first opened for a label change; when any refuses, nothing is changed (NEED_ADMIN). Items
+    below that did not take the inherited Low label get the same label directly. agy is never started; the switch
+    file, queue and probe records are not touched; no privilege is raised here."""
+    now = cfg.clock()
+    word = "gemini-setup-low"
+    targets = low_label_targets(cfg)
+    if not getattr(cfg.sec, "available", False):
+        _label_say(cfg, now, word, "FAIL LOW_UNSUPPORTED")
+        return 3
+    for place, path, kind in targets:
+        if not _target_present(path, kind):
+            _label_say(cfg, now, word, "FAIL MISSING place=" + place)
+            return 3
+        if _is_reparse(path):
+            _label_say(cfg, now, word, "FAIL LINK place=" + place)
+            return 3
+    try:
+        children, links = _label_children(cfg)
+    except OSError:
+        _label_say(cfg, now, word, "FAIL UNREADABLE")
+        return 3
+    paths = [path for _place, path, _kind in targets] + [path for path, _is_dir in children]
+    refused = sum(1 for path in paths if cfg.sec.can_relabel(path) is not True)
+    _label_say(cfg, now, word, "checked targets=%d children=%d links=%d" % (len(targets), len(children), links))
+    if refused:
+        _label_say(cfg, now, word, "NEED_ADMIN n=%d" % refused)
+        return 3
+    done = []
+
+    def undo_done(reason):
+        for path in reversed(done):
+            cfg.sec.remove_label(path)  # best effort back to no explicit label
+        _label_say(cfg, now, word, "FAIL " + reason)
+        return 3
+
+    for place, path, kind in targets:
+        if cfg.sec.set_label(path, LABEL_SDDL[kind]) is not True:
+            return undo_done("SET_FAILED place=" + place)
+        done.append(path)
+    inherited = 0
+    direct = 0
+    for path, is_dir in children:
+        if _inherited_low(cfg.sec.get_label(path)):
+            inherited += 1
+            continue
+        if cfg.sec.set_label(path, LOW_DIR_SDDL if is_dir else LOW_FILE_SDDL) is not True:
+            return undo_done("SET_FAILED place=CHILD")
+        done.append(path)
+        direct += 1
+    state = low_label_state(cfg)
+    for place, _path, _kind in targets:
+        _label_say(cfg, now, word, "place=%s label=%s" % (place, state[place]))
+    _label_say(cfg, now, word, "children inherited=%d direct=%d links=%d" % (inherited, direct, links))
+    if any(value != "OK" for value in state.values()):
+        return undo_done("LABEL_CHECK")
+    _label_say(cfg, now, word, "OK labelled=%d" % len(done))
+    return 0
+
+
+def run_undo_low(cfg):
+    """--undo-low (gemini-hk2a 6): the user's way back. Removes the explicit labels of the five targets and of the
+    items below home, jobs and tmp, after the same permission check (nothing changes on NEED_ADMIN)."""
+    now = cfg.clock()
+    word = "gemini-undo-low"
+    if not getattr(cfg.sec, "available", False):
+        _label_say(cfg, now, word, "FAIL LOW_UNSUPPORTED")
+        return 3
+    present = [(place, path) for place, path, kind in low_label_targets(cfg)
+               if _target_present(path, kind) and not _is_reparse(path)]
+    try:
+        children, links = _label_children(cfg)
+    except OSError:
+        _label_say(cfg, now, word, "FAIL UNREADABLE")
+        return 3
+    paths = [path for _place, path in present] + [path for path, _is_dir in children]
+    refused = sum(1 for path in paths if cfg.sec.can_relabel(path) is not True)
+    _label_say(cfg, now, word, "checked targets=%d children=%d links=%d" % (len(present), len(children), links))
+    if refused:
+        _label_say(cfg, now, word, "NEED_ADMIN n=%d" % refused)
+        return 3
+    removed = 0
+    for path, _is_dir in children:
+        label = cfg.sec.get_label(path)
+        if label is None or label[2] & ACE_INHERITED:
+            continue  # no label, or one that goes with its parent's
+        if cfg.sec.remove_label(path) is not True:
+            _label_say(cfg, now, word, "FAIL REMOVE_FAILED place=CHILD")
+            return 3
+        removed += 1
+    for place, path in reversed(present):
+        if cfg.sec.get_label(path) is None:
+            continue
+        if cfg.sec.remove_label(path) is not True:
+            _label_say(cfg, now, word, "FAIL REMOVE_FAILED place=" + place)
+            return 3
+        removed += 1
+    left = sum(1 for path, _is_dir in _label_children(cfg)[0] if cfg.sec.get_label(path) is not None)
+    _label_say(cfg, now, word, "children left=%d links=%d" % (left, links))
+    _label_say(cfg, now, word, "OK unlabelled=%d" % removed)
+    return 0
 
 
 # ---------------------------------------------------------------- entry
@@ -3350,6 +3986,9 @@ def main(argv=None, cfg=None):
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--probe", action="store_true", help="user once: check the CLI on this PC")
     group.add_argument("--login", action="store_true", help="user once: interactive login in the dedicated home")
+    group.add_argument("--setup-low", action="store_true",
+                       help="user once, administrator PowerShell: Low labels of the dedicated folders and agy.exe")
+    group.add_argument("--undo-low", action="store_true", help="user: remove the labels --setup-low set")
     args = parser.parse_args(argv)
     cfg = cfg or Config.production()
     try:
@@ -3357,6 +3996,10 @@ def main(argv=None, cfg=None):
             return run_probe(cfg)
         if args.login:
             return run_login(cfg)
+        if args.setup_low:
+            return run_setup_low(cfg)
+        if args.undo_low:
+            return run_undo_low(cfg)
         return run_once(cfg)
     except Exception as exc:  # fail closed: one ASCII line, nothing more
         try:

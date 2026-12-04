@@ -2,6 +2,8 @@
 param(
     [switch]$Probe,
     [switch]$Login,
+    [switch]$SetupLow,
+    [switch]$UndoLow,
     [string]$RepositoryRoot = "",
     [string]$PythonPath = ""
 )
@@ -11,7 +13,8 @@ param(
 # Runs gemini_worker.py once. The worker writes its own ASCII log under workspace\outputs\gemini\logs and sends
 # nothing unless the committed switch file, the probe result and every stop check allow it.
 # This wrapper reads and sets no process setting value; the worker builds the child settings itself.
-# Exit code = the Python exit code; 3 when the worker cannot start; 2 when both switches are given.
+# Exit code = the Python exit code; 3 when the worker cannot start; 2 when more than one switch is given.
+# -SetupLow / -UndoLow (gemini-hk2a): the user's administrator PowerShell, once (labels only, agy is not started).
 
 $ErrorActionPreference = "Stop"
 if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {
@@ -30,7 +33,7 @@ function Write-WrapperLine {
     Add-Content -LiteralPath $logPath -Value ($started.ToString("yyyy-MM-ddTHH:mm:ss") + " - " + $Text) -Encoding ASCII
 }
 
-if ($Probe -and $Login) {
+if (@($Probe, $Login, $SetupLow, $UndoLow | Where-Object { $_.IsPresent }).Count -gt 1) {
     Write-WrapperLine "WRAPPER_FAIL BOTH_SWITCHES exit=2"
     exit 2
 }
@@ -58,6 +61,8 @@ if ([string]::IsNullOrWhiteSpace($PythonPath) -or -not (Test-Path -LiteralPath $
 $arguments = @($scriptPath)
 if ($Probe) { $arguments += "--probe" }
 if ($Login) { $arguments += "--login" }
+if ($SetupLow) { $arguments += "--setup-low" }
+if ($UndoLow) { $arguments += "--undo-low" }
 
 Set-Location -LiteralPath $resolvedRepository
 $previousErrorActionPreference = $ErrorActionPreference
