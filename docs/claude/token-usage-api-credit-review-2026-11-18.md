@@ -238,3 +238,10 @@ sources: "세션 기록 조회(get_session·list_events) 2026-11-18 09:11~09:20 
 - 사장이 전한 다른 사용자 사례(10:22 KST) 대조: Fable = 기획·설계·마무리 검수, Opus = 구현(채택할 만함, 개발 큐 Judge는 CLAUDE.md대로 Opus) · Fable 노력 high까지(11-1 F5와 같음, 이 프로젝트 실측 없음) · 'Opus 최대 < Fable 중간'·'프롬프트는 영어로'는 공식 근거를 찾지 못함(확인 필요, 기존 예약 지시문은 바꾸지 않음) · `/advisor` 꼭 도입(사장 뜻) → A1을 시험에서 도입으로 바꾼다.
 - `/advisor` 확인(사장 화면 캡처 11:19 KST): 회사PC Claude Code에서 `/advisor fable` → "Advisor set to Fable 5.2". 프로젝트 스레드에서는 "/advisor 명령어는 프로젝트에서 사용할 수 없습니다". 11-4의 확인 필요 1건이 닫힘. 남은 확인: 이 설정이 그 PC의 Claude Code 전체(하위 작업자·개발 큐 `-p` 실행)에 물려지므로 사용 크레딧 쪽 사용량이 느는지 `/usage`로 본다. 늘면 `/advisor opus`.
 - API 시범: llm-iccheck 2~6일차 채점 완료(llm-iccheck-score.md 4절, 6거래일 14%, 판정은 10거래일 뒤). llm-news 사전 등록 v1 두 파일과 Builder 지시문(llm-news-builder-prompt.md, 내장 재검토 1회·지적 13건 반영)을 docs/claude에 올림. 큐 등록은 Cowork 몫.
+
+## 13. 캐시 재는 법 덧붙임 (2026-12-04 KST, token-tips-review-2026-12-04.md 도입 3번, 사장 "도입 진행해줘" 21:47 KST)
+
+- 회사PC Claude Code: `/usage`의 'Prompt cache (main)' 줄(v2.1.251+)이 적중률·놓친 횟수·지금 따뜻한지·놓친 원인(v2.1.260+)을 보여 준다. 메인 대화만 재고 `/clear` 때 초기화된다(code.claude.com costs 42~54행).
+- 회사PC `/usage` 집계는 그 PC의 기록만이라 **사장실 스레드 사용량은 들어가지 않는다**(costs 70행).
+- 사장실 스레드: get_session의 external_metadata.usage(cache_read_tokens·cache_write_tokens)를 본다. 1시간/5분 구분은 그 스레드 세션 기록의 `ephemeral_1h_input_tokens`·`ephemeral_5m_input_tokens`로 본다(12/04 실측: 메인 전부 1시간, 하위 작업자 전부 5분).
+- 바닥 비용(12/04 실측 1건): 빈 새 스레드 첫 요청 약 12만 토큰, Fable 조언 작업자 첫 요청 약 7만 토큰. 무엇이 차지하는지는 확인 필요.

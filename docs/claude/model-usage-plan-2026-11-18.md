@@ -131,7 +131,7 @@ summary: 다른 사용자 사례(Fable 5.2 = 기획·설계·검수, Opus 5.5 = 
 
 - Fable 사용분이 사장 요금제에서 포함 한도인지 사용 크레딧인지(4절 '먼저 할 확인').
 - 개발 큐 `-p` 실행과 Cowork 예약에 조언이 실제로 붙는지.
-- Fable 5.2에서 추론 노력을 바꿀 때 캐시가 유지되는지(CLAUDE.md 126~127행은 Opus 5.5·Sonnet 5.5만 적음).
+- ~~Fable 5.2에서 추론 노력을 바꿀 때 캐시가 유지되는지~~ → 확인됨(2026-12-04, 공식 문서 code.claude.com prompt-caching 99행: 구독·API 키에서 Fable 5.1 이후·Opus 5.5·Sonnet 5.5·Haiku 5.5는 노력을 바꿔도 캐시 유지. Bedrock·게이트웨이 제외, 회사PC Claude Code는 v2.1.260+일 때. 근거 token-tips-review-2026-12-04.md 2절). CLAUDE.md 147행에 Fable·Haiku를 더하는 것은 CLAUDE.md 정리 안건.
 - 'Opus 최대 < Fable 중간', '영어 프롬프트가 낫다'의 근거(사례뿐).
 - 회사PC 폴더 스레드가 열 때의 모델 지정을 따르지 않는 것이 지금도 그런지(10/27 기록 + 오늘 이 스레드 1건).
 
