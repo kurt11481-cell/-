@@ -1,7 +1,7 @@
 ---
 id: watch-card-NTSK-2026-12-04
 type: card
-status: "수락 (2026-12-04 20:17:09 KST 사장 결정 카드 'NTSK 관심 카드 v2를 현행으로 수락할까요?' → '수락', cmsg_0137MRzn9nuDvvQmVxm6WeX9P2NQKvLSCD7Lzov2s5JM1h). 관심 카드 — 매수 승인·상품 승인 아님"
+status: "수락 (2026-12-04 20:17:09 KST 사장 결정 카드 'NTSK 관심 카드 v2를 현행으로 수락할까요?' → '수락', cmsg_0137MRzn9nuDvvQmVxm6WeX9P2NQKvLSCD7Lzov2s5JM1h). 관심 카드 — 매수 승인·상품 승인 아님. **2026-12-05부터 관심 제외로 쉬는 카드** — 사장 직접 입력 2026-12-05 22:34 KST '선택카드를 A로 바꿔줘'로 관심 명단 NTSK → NET 사용자 교체, NTSK는 채점 후보로. 다시 관심에 넣을 때는 새 판 카드 필요"
 supersedes: "watch-card-NTSK-2026-11-28 (v1 임시판, 수락 안 됨)"
 as_of: 2026-12-04
 valid_until: "다음 NTSK 실적 발표(Q4 FY27, 미공지 — 직전 회계연도 같은 분기 Q4 FY26의 8-K 2.02는 2026-03-11) 뒤 첫 세션"

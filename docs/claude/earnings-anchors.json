@@ -404,6 +404,20 @@
     "note": "8-K item 2.02 filing date (after close; call 17:00 ET — first reaction session 2026-12-03, 10th session 2026-12-16). Added 2026-12-04 on NTSK card v2 acceptance (decision card 20:17:09 KST)",
     "source_url": "https://www.sec.gov/Archives/edgar/data/2063196/000119312526485197/ntsk-20261202.htm"
    }
+  ],
+  "NET": [
+   {
+    "session": "2026-08-06",
+    "kind": "SEC_FILING",
+    "note": "8-K item 2.02 (Q2 2026, Ex.99.1 dated 2026-08-06)",
+    "source_url": "https://www.sec.gov/Archives/edgar/data/1477333/000147733326000053/q226exhibit991.htm"
+   },
+   {
+    "session": "2026-11-05",
+    "kind": "SEC_FILING",
+    "note": "8-K item 2.02 (Q3 2026, after close — first reaction session 2026-11-06, 10th session 2026-11-20). Added 2026-12-05 on NET card v1 acceptance (user input 22:34 KST)",
+    "source_url": "https://www.sec.gov/Archives/edgar/data/1477333/000147733326000060/q326exhibit991.htm"
+   }
   ]
  },
  "order_authority": false
