@@ -71,7 +71,7 @@ authority: "권한 표지 4종 줄 변경 없음 · 키움 호출 없음 · 정�
 5. 보고서 (a)~(d)와 연결표가 있다.
 
 ```dev-run
-{"task_id": "ic-corecalc5", "class": "general", "builder_model": "opus", "builder_effort": "high", "max_turns": 100, "builder_timeout_min": 60, "allowed_paths": ["manage-us-stock-strategy/scripts/ic_core_values.py", "manage-us-stock-strategy/tests/test_ic_core_values.py", "docs/claude/ic-corecalc5-report.md"], "target_tests": ["test_ic_core_values*.py"], "commit_message": "fix(ic-corecalc5): apply adds core hit/pending triggers missing from the integrated check run document to that symbol's block (five existing item keys); values schema 1.2 carries trigger names; source contract line-ending check no longer depends on checkout CRLF"}
+{"task_id": "ic-corecalc5", "class": "general", "builder_model": "opus", "builder_effort": "high", "max_turns": 100, "builder_timeout_min": 60, "allowed_paths": ["manage-us-stock-strategy/scripts/ic_core_values.py", "manage-us-stock-strategy/tests/test_ic_core_values.py", "docs/claude/ic-corecalc5-report.md"], "target_tests": ["test_ic_core_values*.py"], "commit_message": "fix(ic-corecalc5): apply adds core hit/pending triggers missing from the run document (five item keys); values schema 1.2 with trigger names; line-ending source check works on CRLF checkouts"}
 ```
 
 조언 기록: 사양 1~4는 ic-corecalc4와 같다(그 판 조언 Fable medium 6건 반영). 사양 5는 이 판에서 더함.
