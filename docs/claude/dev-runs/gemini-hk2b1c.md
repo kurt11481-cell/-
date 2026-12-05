@@ -45,4 +45,9 @@
 
 VERDICT: PASS
 
+## 병합
+
+- 병합 시각(UTC): 2026-12-05T12:50:58Z
+- 병합 커밋: `7216ef4c2293a1bf9bb574a10249dc981454980b` · 방식: rebase
+
 (이 파일은 tools/dev_pipeline/devpipe.py가 씁니다. 판정 근거는 workspace/outputs/dev-runs/gemini-hk2b1c/ 의 원본 기록입니다.)
