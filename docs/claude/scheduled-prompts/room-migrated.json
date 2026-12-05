@@ -7,8 +7,8 @@
       "trigger_id": "trig_01Gi5iVswMkRqizSt1xbwved",
       "cron": "CRON_TZ=Asia/Seoul 25 9 * * 1-6",
       "model": "",
-      "body_path": "docs/claude/scheduled-prompts/room/secretary-room-body-v1.txt",
-      "body_sha256": "542f5253cf4a734a1fc998ffd3668bb3b7178f2440f7ac4f928a29f6226c54ab",
+      "body_path": "docs/claude/scheduled-prompts/room/secretary-room-body-v2.txt",
+      "body_sha256": "a826429eea63bf6fa35b883d5865b6a0664ee60f8e087d5dc76db62a4b4fab24",
       "changes": [
         {
           "at": "2026-11-28T00:51:11.260006Z",
@@ -17,6 +17,10 @@
         {
           "at": "2026-12-04T01:06:37.350953Z",
           "what": "그림자 → 사장실 판으로 옮김(이름 '비서 제안 (월~토 09:25)', 09:25, 로더 89f2b15c…, 본문 542f5253…) — 판정 PASS(judgment-2026-12-04, ⑤ 해석 통과)·사장 카드 '옮기기 진행' 2026-12-04 10:03:17 KST. 옛 Cowork 예약 trig_01QL11yZhnxCJx7FXfCnRMT4는 같은 때 끔(updated_at 2026-12-04T01:03:30.465186Z)"
+        },
+        {
+          "at": "2026-12-05T01:35:29.742274Z",
+          "what": "본문 v1 → v2(㉴ 사장 메모 줄 뺌·㉵ 기록 낡음 추가, 로더 fa5f1aea…, 본문 a826429e…) — 사장 카드 '승인: 비서 제안 v2 교체' 2026-12-05 10:34:30 KST, obs-shrink-1125"
         }
       ]
     }
