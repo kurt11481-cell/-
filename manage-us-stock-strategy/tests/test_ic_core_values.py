@@ -157,7 +157,8 @@ def values_document(shock="open", **over):
 
 
 def trimmed(triggers):
-    return [{key: trigger.get(key) for key in ("id", "group", "side", "state", "previous_state", "new", "source")}
+    return [{key: trigger.get(key) for key in ("id", "group", "name", "side", "state", "previous_state", "new",
+                                               "source")}
             for trigger in triggers]
 
 
@@ -300,7 +301,10 @@ class OutputContractTests(unittest.TestCase):
         self.assertTrue(text.isascii())
         for forbidden in ("evaluate_session(", "write_json", "bridge", "kiwoom_query"):
             self.assertNotIn(forbidden, text)
-        self.assertNotIn(b"\r\n", SCRIPT.read_bytes())
+        data = SCRIPT.read_bytes()
+        self.assertNotIn(b"\r", data.replace(b"\r\n", b""))
+        if b"\r\n" in data:
+            self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -564,6 +568,7 @@ class ApplyBasicTests(unittest.TestCase):
         # 2 BE aliases, C1- if it differs, shock open, rg1 (open event: RG1 no), account RREC, rg2..rg4 not ok
         self.assertEqual(counts["changed"], 2 + (expected_c1 != "hit") + 3 + gate_changes)
         self.assertTrue(line.startswith(f"APPLIED changed {counts['changed']} same {counts['same']} "
+                                        f"added {counts['added']} "
                                         f"kept {len(counts['kept'])} missing {len(counts['missing'])}"))
 
     def test_bare_common_id_resolves_through_the_card_alias(self):
@@ -587,11 +592,224 @@ class ApplyOfficialFactTests(unittest.TestCase):
         self.assertEqual(json.dumps(changed["triggers"][2]["items"][:2], ensure_ascii=False),
                          json.dumps(run["triggers"][2]["items"][:2], ensure_ascii=False))
         self.assertEqual(changed["triggers"][2]["items"][2]["state"], "hit")
-        self.assertEqual(changed["triggers"][0]["items"][-1], {"id": "C7-", "state": "hit"})
+        self.assertEqual([item for item in changed["triggers"][0]["items"] if item["id"] == "C7-"],
+                         [{"id": "C7-", "state": "hit"}])
         for label in ("FB:C7-", "FB:C7+·BE9", "BE:C7-"):
             self.assertIn(label, counts["kept"])
         self.assertNotIn("C7-", ic.state_lines(document["symbols"], document["shock"], document["buy_cells"],
                                                document["m6"], document["excluded"]))
+
+
+# ---------------------------------------------------------------------------------------------
+# ic-corecalc5: core hit / review / pending triggers missing from the run document are added
+# ---------------------------------------------------------------------------------------------
+
+ADDED_LABEL = "코어 계산 추가"
+ADDED_KEYS = {"id", "label", "name", "note", "state"}
+
+
+def wanted(document, code, present=()):
+    """Core triggers apply adds to an empty block of `code`: hit/review/pending, not excluded, not present."""
+    return [trigger for trigger in document["symbols"][code]["triggers"]
+            if not ic._excluded_trigger(trigger, document["excluded"])
+            and trigger["state"] in ("hit", "review", "pending") and trigger["id"] not in present]
+
+
+def core_trigger(document, code, rule_id):
+    return next(trigger for trigger in document["symbols"][code]["triggers"] if trigger["id"] == rule_id)
+
+
+def added_items(block):
+    return [item for item in block.get("items") or [] if isinstance(item, dict) and item.get("label") == ADDED_LABEL]
+
+
+def fb_run_with_all_but_c4(document):
+    """Account block plus an FB block that already lists every other FB trigger apply would add."""
+    others = [trigger["id"] for trigger in wanted(document, "FB") if trigger["id"] != "C4-"]
+    return {"date": AS_OF, "basis": f"{EVAL} TEST_ONLY", "status": [{"label": "점검 상태", "value": "정상"}],
+            "triggers": [{"code": "FB", "quiet": "조용함 TEST_ONLY",
+                          "items": [{"id": rule_id, "state": "none"} for rule_id in others]},
+                         {"code": ACCOUNT, "items": [{"id": "RREC", "state": "none"}]}],
+            "buyReq": {"rows": []},
+            "shock": {"open": False, "rg": {"rg1": True, "rg2": True, "rg3": True, "rg4": True}}}
+
+
+class ApplyAddTests(unittest.TestCase):
+    def test_missing_core_hit_is_appended_with_five_keys(self):
+        kwargs = compute_kwargs()
+        document = values_document()
+        trigger = core_trigger(document, "FB", "C4-")
+        self.assertEqual(trigger["state"], "hit")
+        direct = next(item for item in direct_symbol(kwargs, "FB")["triggers"] if item["id"] == "C4-")
+        self.assertEqual(trigger["name"], direct["name"])
+        self.assertEqual(trigger["name"], rules.GROUP_NAMES[trigger["group"]])
+        run = fb_run_with_all_but_c4(document)
+        changed, counts = ic.apply_values(run, document)
+        block = changed["triggers"][0]
+        self.assertEqual(counts["added"], 1)
+        self.assertEqual(block["items"][-1], {"id": "C4-", "label": ADDED_LABEL, "name": direct["name"], "note": "",
+                                              "state": "hit"})
+        self.assertEqual(set(block["items"][-1]), ADDED_KEYS)
+        self.assertEqual(len(block["items"]), len(run["triggers"][0]["items"]) + 1)
+        self.assertNotIn("FB:C4-", counts["missing"])
+        self.assertEqual(len(run["triggers"][0]["items"]), len(block["items"]) - 1)  # the input is not changed
+        self.assertEqual(block["quiet"].encode("utf-8"), "조용함 TEST_ONLY".encode("utf-8"))
+        self.assertEqual(set(block), {"code", "quiet", "items"})
+        self.assertEqual(set(changed), set(run))
+
+    def test_pending_is_added_as_near_and_review_as_hit(self):
+        document = copy.deepcopy(values_document())
+        pending = next(trigger for trigger in document["symbols"]["FB"]["triggers"]
+                       if trigger["state"] == "none" and not ic._excluded_trigger(trigger, document["excluded"]))
+        pending["state"] = "pending"
+        self.assertEqual(core_trigger(document, "SP", "C8+")["state"], "review")
+        run = basic_run()
+        run["triggers"] += [{"code": "FB", "items": []}, {"code": "SP", "items": []}]
+        changed, counts = ic.apply_values(run, document)
+        fb = {item["id"]: item for item in changed["triggers"][2]["items"]}
+        sp = {item["id"]: item for item in changed["triggers"][3]["items"]}
+        self.assertEqual(fb[pending["id"]], {"id": pending["id"], "label": ADDED_LABEL,
+                                             "name": pending["name"] or pending["id"], "note": "", "state": "near"})
+        self.assertEqual(fb["C4-"]["state"], "hit")
+        self.assertEqual(sp["C8+"]["state"], "hit")
+        self.assertEqual(sp["C8+"]["label"], ADDED_LABEL)
+        self.assertEqual([item["id"] for item in changed["triggers"][2]["items"]],
+                         [trigger["id"] for trigger in wanted(document, "FB")])
+        self.assertEqual([item["id"] for item in changed["triggers"][3]["items"]],
+                         [trigger["id"] for trigger in wanted(document, "SP")])
+        for code in ("FB", "SP"):
+            self.assertFalse([label for label in counts["missing"] if label.startswith(f"{code}:")])
+        self.assertEqual(counts["added"], sum(len(added_items(block)) for block in changed["triggers"]))
+
+    def test_name_falls_back_to_the_id(self):
+        document = copy.deepcopy(values_document())
+        core_trigger(document, "FB", "C4-")["name"] = None
+        run = fb_run_with_all_but_c4(document)
+        changed, _counts = ic.apply_values(run, document)
+        self.assertEqual(changed["triggers"][0]["items"][-1]["name"], "C4-")
+
+    def test_no_block_or_no_items_list_stays_missing(self):
+        document = values_document()
+        run = basic_run()
+        changed, counts = ic.apply_values(run, document)
+        self.assertIn("FB:C4-", counts["missing"])                 # no FB block: none is created
+        self.assertEqual([block["code"] for block in changed["triggers"]], [block["code"] for block in run["triggers"]])
+        for items in ("TEST_ONLY", None, {"id": "C4-"}):
+            run = basic_run()
+            run["triggers"].append({"code": "FB", "items": items})
+            changed, counts = ic.apply_values(run, document)
+            self.assertIn("FB:C4-", counts["missing"], items)
+            self.assertEqual(changed["triggers"][2], {"code": "FB", "items": items})
+        run = basic_run()
+        run["triggers"].append({"code": "FB", "quiet": "TEST_ONLY"})
+        changed, counts = ic.apply_values(run, document)
+        self.assertIn("FB:C4-", counts["missing"])
+        self.assertEqual(changed["triggers"][2], {"code": "FB", "quiet": "TEST_ONLY"})  # no items key is created
+
+    def test_first_block_only_and_no_duplicates(self):
+        document = values_document()
+        run = basic_run()
+        run["triggers"] += [{"code": "FB", "items": []}, {"code": "FB", "items": [{"id": "XX1", "state": "none"}]}]
+        changed, counts = ic.apply_values(run, document)
+        first, second = changed["triggers"][2], changed["triggers"][3]
+        self.assertEqual([item["id"] for item in first["items"]], [trigger["id"] for trigger in wanted(document, "FB")])
+        self.assertEqual(second, {"code": "FB", "items": [{"id": "XX1", "state": "none"}]})
+        ids = [item["id"] for item in first["items"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertNotIn("FB:C4-", counts["missing"])
+        # A first block without an items list keeps it missing even when a later block has one.
+        run = basic_run()
+        run["triggers"] += [{"code": "FB", "items": "TEST_ONLY"}, {"code": "FB", "items": []}]
+        changed, counts = ic.apply_values(run, document)
+        self.assertIn("FB:C4-", counts["missing"])
+        self.assertEqual(changed["triggers"][3], {"code": "FB", "items": []})
+
+    def test_excluded_groups_ids_and_ungrouped_triggers_are_not_added(self):
+        document = copy.deepcopy(values_document())
+        for trigger in document["symbols"]["FB"]["triggers"]:
+            if trigger["group"] in ic.EXCLUDED_GROUPS:
+                trigger["state"] = "hit"
+        extra = {"group": "trend_break", "name": "TEST_ONLY", "side": "-", "state": "hit", "previous_state": "none",
+                 "new": True, "source": "card"}
+        document["symbols"]["FB"]["triggers"] += [{**extra, "id": "S2"}, {**extra, "id": "BE2"},
+                                                  {**extra, "id": "ZZ1", "group": None}]
+        self.assertIn(("NOCARD", "review"), [(t["id"], t["state"]) for t in document["symbols"]["HN"]["triggers"]])
+        self.assertTrue([t for t in document["symbols"]["FB"]["triggers"] if t["group"] in ic.EXCLUDED_GROUPS])
+        run = basic_run()
+        run["triggers"] += [{"code": "FB", "items": []}, {"code": "HN", "items": []}]
+        changed, counts = ic.apply_values(run, document)
+        fb_ids = [item["id"] for item in changed["triggers"][2]["items"]]
+        for rule_id in ("C7-", "C7+", "S2", "BE2", "ZZ1"):
+            self.assertNotIn(rule_id, fb_ids)
+            self.assertNotIn(f"FB:{rule_id}", counts["missing"])
+        self.assertIn("C4-", fb_ids)
+        self.assertNotIn("NOCARD", [item["id"] for item in changed["triggers"][3]["items"]])
+        self.assertNotIn("HN:NOCARD", counts["missing"])
+
+    def test_aliases_and_replaced_ids_already_present_are_not_added(self):
+        document = values_document()
+        self.assertEqual(core_trigger(document, "BE", "BE5")["state"], "hit")
+        for items in ([{"id": "C5+·BE5", "state": "none"}], [{"id": "C5+", "state": "none"}],
+                      [{"id": "BE5", "state": "none"}]):
+            run = basic_run()
+            run["triggers"][0]["items"] = copy.deepcopy(items)
+            changed, counts = ic.apply_values(run, document)
+            block = changed["triggers"][0]["items"]
+            self.assertEqual(block[0]["state"], "hit", items)
+            self.assertNotIn("BE5", [item["id"] for item in added_items({"items": block})], items)
+            self.assertNotIn("C5+", [item["id"] for item in added_items({"items": block})], items)
+            self.assertNotIn("BE:BE5", counts["missing"], items)
+            self.assertEqual([item["id"] for item in added_items({"items": block})],
+                             [trigger["id"] for trigger in wanted(document, "BE", {"BE5"})], items)
+
+    def test_quiet_string_is_left_byte_for_byte(self):
+        document = values_document()
+        run = fb_run_with_all_but_c4(document)
+        run["triggers"][0]["quiet"] = "조용함 — 코어 hit 없음 TEST_ONLY"
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            values_path, sha = write_values(folder, document)
+            code, line, _run_path, out_path = run_apply(folder, run, values_path, sha)
+            self.assertEqual(code, 0, line)
+            applied = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(applied["triggers"][0]["quiet"].encode("utf-8"), run["triggers"][0]["quiet"].encode("utf-8"))
+        self.assertEqual(applied["triggers"][0]["items"][-1]["label"], ADDED_LABEL)
+        self.assertRegex(line, r"^APPLIED changed \d+ same \d+ added 1 kept \d+ missing \d+")
+
+
+class SchemaAndLineTests(unittest.TestCase):
+    def test_values_schema_and_trigger_names(self):
+        document = values_document()
+        self.assertEqual(ic.SCHEMA, "ic-core-values-1.2")
+        self.assertEqual(document["schema"], "ic-core-values-1.2")
+        for code, item in document["symbols"].items():
+            for trigger in item["triggers"]:
+                self.assertIn("name", trigger, (code, trigger["id"]))
+        self.assertEqual(core_trigger(document, "HN", "NOCARD")["name"], "카드 없음")
+
+    def test_apply_refuses_the_previous_schema(self):
+        document = {**values_document(), "schema": "ic-core-values-1.1"}
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            values_path, sha = write_values(folder, document)
+            code, line, _run_path, out_path = run_apply(folder, basic_run(), values_path, sha)
+            self.assertEqual(code, ic.EXIT_APPLY_REFUSED, line)
+            self.assertEqual(line, "")
+            self.assertFalse(out_path.exists())
+
+    def test_output_line_shape(self):
+        document = values_document()
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            values_path, sha = write_values(folder, document)
+            code, line, _run_path, _out_path = run_apply(folder, basic_run(), values_path, sha)
+        self.assertEqual(code, 0, line)
+        self.assertRegex(line, r"^APPLIED changed \d+ same \d+ added \d+ kept \d+ missing \d+( \[.*\])?\n$")
+        _changed, counts = ic.apply_values(basic_run(), document)
+        self.assertTrue(line.startswith(f"APPLIED changed {counts['changed']} same {counts['same']} "
+                                        f"added {counts['added']} kept {len(counts['kept'])} "
+                                        f"missing {len(counts['missing'])} "))
+        self.assertEqual(json.loads(line.split(" ", 11)[11]), counts["missing"])
 
 
 def buy_rows(codes, s4, s5):
@@ -758,6 +976,52 @@ class CompareSafetyTests(unittest.TestCase):
             self.assertEqual(set(applied["shock"]), set(run["shock"]))
             self.assertEqual(set(applied["shock"]["rg"]), set(run["shock"]["rg"]))
             self.assertTrue(all(isinstance(value, bool) for value in applied["shock"]["rg"].values()))
+
+    def test_added_items_compare_as_same_and_schema_valid(self):
+        kwargs = compute_kwargs("open")
+        document = values_document("open")
+        decision = self.decision(kwargs)
+        run = self.wrong_run(document)
+        emptied = ("FB", "PR", "SP")
+        for block in run["triggers"]:
+            if block["code"] in emptied:
+                block["items"] = []
+        self.assertIn(EVAL, run["basis"])                       # timing False
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            values_path, sha = write_values(folder, document)
+            code, line, _run_path, out_path = run_apply(folder, run, values_path, sha)
+            self.assertEqual(code, 0, line)
+            applied = json.loads(out_path.read_text(encoding="utf-8"))
+        added = {(block["code"], item["id"]): item for block in applied["triggers"] for item in added_items(block)}
+        self.assertIn(("FB", "C4-"), added)
+        self.assertIn(("PR", "C6+"), added)
+        self.assertIn(("SP", "C8+"), added)
+        self.assertEqual(set(added), {(code, trigger["id"]) for code in emptied for trigger in wanted(document, code)})
+        self.assertRegex(line, rf"^APPLIED changed \d+ same \d+ added {len(added)} kept \d+ missing \d+")
+        for item in added.values():
+            self.assertEqual(set(item), ADDED_KEYS)
+        registry = {code: entry for code, entry in registry_entries().items()}
+        block = compare_module.compare(decision, applied, registry, True)
+        self.assertEqual(block["status"], "COMPARED")
+        self.assertFalse(block["llm_run"]["incomplete"])
+        found = {item["item_key"]: item for item in block["items"]}
+        for code, rule_id in added:
+            group = core_trigger(document, code, rule_id)["group"]
+            self.assertEqual(found[f"{code}:{group}"]["category"], "B1", (code, rule_id, group))
+        for symbol, result in decision["symbols"].items():
+            for group in result["groups"]:
+                if group not in ic.EXCLUDED_GROUPS:
+                    self.assertEqual(found[f"{symbol}:{group}"]["category"], "B1", (symbol, group))
+        # Without the added items the emptied blocks differ from the core (the test would catch a no-op add).
+        before = compare_module.compare(decision, run, registry, True)
+        before_found = {item["item_key"]: item for item in before["items"]}
+        self.assertTrue(any(before_found[f"{code}:{core_trigger(document, code, rule_id)['group']}"]["category"]
+                            != "B1" for code, rule_id in added if added[(code, rule_id)]["state"] == "hit"))
+        compare_document = {"schema_version": compare_module.COMPARE_SCHEMA_VERSION, "run_day_kst": AS_OF,
+                            "evaluation_session": EVAL, **block, "streak": 0, "required": 5,
+                            "explained_errors": []}
+        self.assertEqual(validate_instance(compare_document, compare_module.COMPARE_SCHEMA), [])
 
 
 if __name__ == "__main__":

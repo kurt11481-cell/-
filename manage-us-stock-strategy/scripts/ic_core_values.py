@@ -10,9 +10,11 @@ Read only. Two commands:
           for cells 4 and 5 only) and prints one JSON document to standard output. It writes no file.
   apply   Standard library only. Checks the sha256 of a values output file (the same bytes are then parsed),
           and writes a copy of a dashboard run document with the price-trigger states, the account shock gate
-          and buy-requirement cells 4 and 5 taken from it. Only existing keys are changed; the input is not
-          changed. Cells that depend on today's official facts (shock open, RG1, the account RREC item, cell 5)
-          move only towards blocking.
+          and buy-requirement cells 4 and 5 taken from it. Only existing keys are changed, with one addition: a
+          core trigger that is hit, review or pending and has no item in the first run-document block of its
+          symbol is appended to that block's existing "items" list (five keys: id, label, name, note, state).
+          No block or other key is created; the input is not changed. Cells that depend on today's official
+          facts (shock open, RG1, the account RREC item, cell 5) move only towards blocking.
 
 No new formula, threshold or constant is written here: every judged value is a return value of a core function.
 Official-fact groups (good_news_drop, bad_news_rise), NOCARD, the LLM-only ids and triggers without a group are
@@ -32,7 +34,7 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-SCHEMA = "ic-core-values-1.1"
+SCHEMA = "ic-core-values-1.2"
 SCRIPTS = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS.parents[1]
 KST = ZoneInfo("Asia/Seoul")
@@ -45,6 +47,8 @@ ALIAS_SEPARATOR = chr(0x00B7)  # the middle dot between aliases of one run-docum
 STATE_MAP = {"hit": "hit", "review": "hit", "pending": "near", "none": "none", "unk": "unk"}
 ALIAS_RANK = {"hit": 3, "near": 2, "unk": 1, "none": 0}
 BLOCK_RANK = {"hit": 3, "unk": 2, "near": 1, "none": 0}
+ADDED_STATES = ("hit", "review", "pending")  # core trigger states that apply adds when the run document lacks them
+ADDED_LABEL = "\ucf54\uc5b4 \uacc4\uc0b0 \ucd94\uac00"  # label of an item added by apply (escaped: ASCII source)
 FIXED = "IC_CORE_VALUES"  # placeholder of the buy_requirements arguments that cells 4 and 5 do not read
 EXIT_FAIL = 2
 EXIT_APPLY_REFUSED = 3
@@ -163,8 +167,8 @@ def compute(*, evaluation_session: str, calendar: dict[str, Any], bars: dict[str
                 replaced[common] = trigger["id"]
         symbols_out[symbol] = {
             "status": result["status"], "reasons": list(result["reasons"]), "indicators": result["indicators"],
-            "triggers": [{key: trigger.get(key) for key in ("id", "group", "side", "state", "previous_state", "new",
-                                                             "source")} for trigger in result["triggers"]],
+            "triggers": [{key: trigger.get(key) for key in ("id", "group", "name", "side", "state", "previous_state",
+                                                             "new", "source")} for trigger in result["triggers"]],
             "groups": {group: item["state"] for group, item in sorted(result["groups"].items())},
             "replaced": dict(sorted(replaced.items())),
             "c8": rules.c8_thresholds(entry or None, multipliers.get(symbol)),
@@ -397,7 +401,7 @@ class ApplyRefused(RuntimeError):
 
 
 def _counts() -> dict[str, Any]:
-    return {"changed": 0, "same": 0, "kept": [], "missing": []}
+    return {"changed": 0, "same": 0, "added": 0, "kept": [], "missing": []}
 
 
 def _alias_state(alias: str, triggers: dict[str, dict[str, Any]], replaced: dict[str, str],
@@ -420,11 +424,13 @@ def _apply_triggers(run: dict[str, Any], values: dict[str, Any], counts: dict[st
     excluded = values["excluded"]
     blocks = [block for block in run.get("triggers") or [] if isinstance(block, dict)]
     present: dict[str, set[str]] = {}
+    first_block: dict[str, dict[str, Any]] = {}
     for block in blocks:
         code = block.get("code")
         symbol = values["symbols"].get(code)
         if symbol is None:
             continue
+        first_block.setdefault(code, block)  # document order: missing items are added to this block only
         triggers = {trigger["id"]: trigger for trigger in symbol["triggers"]}
         replaced = symbol.get("replaced") or {}
         seen = present.setdefault(code, set())
@@ -450,11 +456,21 @@ def _apply_triggers(run: dict[str, Any], values: dict[str, Any], counts: dict[st
                 item["state"] = target
                 counts["changed"] += 1
     for code in sorted(values["symbols"]):
+        seen = present.setdefault(code, set())
+        block = first_block.get(code)
+        items = block.get("items") if block is not None else None
         for trigger in values["symbols"][code]["triggers"]:
-            if _excluded_trigger(trigger, excluded) or trigger.get("state") not in ("hit", "review", "pending"):
+            if _excluded_trigger(trigger, excluded) or trigger.get("state") not in ADDED_STATES:
                 continue
-            if trigger["id"] not in present.get(code, set()):
-                counts["missing"].append(f"{code}:{trigger['id']}")
+            if trigger["id"] in seen:
+                continue
+            if not isinstance(items, list):
+                counts["missing"].append(f"{code}:{trigger['id']}")  # no block or no items list: nothing created
+                continue
+            items.append({"id": trigger["id"], "label": ADDED_LABEL, "name": trigger.get("name") or trigger["id"],
+                          "note": "", "state": STATE_MAP[trigger["state"]]})
+            seen.add(trigger["id"])
+            counts["added"] += 1
 
 
 def _more_blocking(core_rank: int, run_rank: int, write: Callable[[], None], label: str,
@@ -588,7 +604,7 @@ def _apply_buy_cells(run: dict[str, Any], values: dict[str, Any], counts: dict[s
 
 
 def apply_values(run: dict[str, Any], values: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """(changed copy of the run document, counts {changed, same, kept, missing}); `run` is not changed."""
+    """(changed copy of the run document, counts {changed, same, added, kept, missing}); `run` is not changed."""
     out = copy.deepcopy(run)
     counts = _counts()
     _apply_triggers(out, values, counts)
@@ -632,8 +648,8 @@ def run_apply(args: argparse.Namespace, *, out: Any = None, err: Any = None) -> 
         err.write(f"APPLY_REFUSED {type(exc).__name__}:{exc}\n")
         return EXIT_APPLY_REFUSED
     Path(args.out).write_text(json.dumps(changed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    line = (f"APPLIED changed {counts['changed']} same {counts['same']} kept {len(counts['kept'])} "
-            f"missing {len(counts['missing'])}")
+    line = (f"APPLIED changed {counts['changed']} same {counts['same']} added {counts['added']} "
+            f"kept {len(counts['kept'])} missing {len(counts['missing'])}")
     if counts["missing"]:
         line += " " + json.dumps(counts["missing"])
     out.write(line + "\n")
