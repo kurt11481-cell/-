@@ -1,0 +1,15 @@
+# fixed 2026-12-05 KST
+# the weekly run, new version: the checks that review3 B-1 to B-5 left to a person are done by the code.
+# independent review record: review4/ (two reports, the answers, and a check of the last changes)
+# the download is still fetch_weekly.py (fetch), the forecasts and scores are still the functions of fm2_weekly.py:
+# the six fixed files below are restated from forward-rule.sha256 and layer3.sha256, unchanged.
+# the hash of scripts/fm_weekly_run.py (which pins the hash of this list) is in weekly-run.sha256.
+9da94a4937233f16f7b9c97a45ddcd428d403ecc62afdbe6a089f35b6a78803a  scripts/fetch_weekly_v2.py
+f820d2a478371695199c5381eee8e077389bf221341fa57929b0d78c2b8c898d  scripts/fm2_weekly_v3.py
+f9efcc932effbdc17b7eeaa0d43ca6fff72f73dccacbc3a622be043cdc49a3b7  scripts/fm_weekly_test.py
+47562537698602c09b4576b32d85b59ddafca770f2c4d1142cb7035f5eb9280f  scripts/fm2_weekly.py
+835f757c8679468beec3cf23ae591fdb966d984fe404a869396e955f1fa1f570  scripts/fetch_weekly.py
+5b098dd5dba6428c02935c6c8e060fb61ff66f263e0e5945150c3f3ea0abb72d  scripts/fm2.py
+2ceee559c43c5f4ceead34689ca4e52ab456267facc7af928dbf6a4ca8c287d3  scripts/fm1.py
+88a63c7e16a34f79094a015be2177c59f62721cadee287160fd5672c94b122b9  scripts/fm3_weekly.py
+da12b05575e5af89945b94cd32d1428c0344b6f6b73224dd77216bfde4773fef  scripts/fm3_shadow.py

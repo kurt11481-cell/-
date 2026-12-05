@@ -1,0 +1,217 @@
+--- v3dev/fm_weekly_test.py.r2fix	2026-12-05 06:11:34.729664501 +0000
++++ v3dev/scripts/fm_weekly_test.py	2026-12-05 06:46:53.964912514 +0000
+@@ -2,18 +2,21 @@
+ """Tests of fetch_weekly_v2.py, fm2_weekly_v3.py and pieces of fm_weekly_run.py on the kept weekly inputs
+ (no network; the project is only read).
+ 
+-  A  the New York clock, the closed window, safe_asof with old and new bars without a close, the history check
+-     (the _VIX response of 2026-11-23 against the one of 2026-11-14), cut-off responses, failed fetches
++  A  the New York clock, the closed window, safe_asof with bars without a close (US files, rate files, files that
++     are not US-listed), the history check (the _VIX response of 2026-11-23 against the one of 2026-11-14; losses
++     that add up over several kept folders), cut-off responses, failed fetches
+   B  fm2_weekly_v3.py: the nine lines of the 2026-12-05 run are made again from the kept inputs and a copy of the
+      ledger as it was before that run, and compared with the lines fm2_weekly.py (version 2) wrote; every refusal
+-  C  fm_weekly_run.py: a step that runs out of time, keeping the fetched folder, the order of the kept folders
++  C  fm_weekly_run.py: a step that runs out of time or is not started, keeping the fetched folder, the order of the
++     kept folders, the run lock, the ledger against the last finished run, a finished run of the same closed
++     window, the commit list of mirror-ack
+ 
+ A fetch is replayed by giving fetch_weekly_v2.run a function that reads a kept file, and the time of the real fetch.
+ 
+ usage: python3 -I -B fm_weekly_test.py <project_dir> <tmp_dir> [<fm2_cache_dir_of_asof_2026-12-04>]
+   without the cache folder the learner stage is run in <tmp_dir> (about two minutes with --jobs 4)
+ """
+-import sys, os, json, copy, shutil, datetime
++import sys, os, io, json, copy, shutil, hashlib, datetime, contextlib
+ sys.dont_write_bytecode = True
+ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+ import fm2
+@@ -102,6 +105,10 @@
+     ok('window: Friday 23:59 closed-window is False, Saturday 00:00 True, Sunday 23:59 True, Monday 07:59 True, Monday 08:00 False',
+        [fw.closed_window(ny(s)) for s in ('2026-12-04 23:59', '2026-12-05 00:00', '2026-12-06 23:59', '2026-12-07 07:59', '2026-12-07 08:00')]
+        == [False, True, True, True, False])
++    ok('window start: Saturday 00:00 from Saturday to Monday 07:59, the day itself before 08:00 Tuesday to Friday, none outside',
++       [str(fw.window_start(ny(s))) for s in ('2026-12-04 23:59', '2026-12-05 00:05', '2026-12-06 00:05', '2026-12-07 07:59', '2026-12-07 08:00',
++                                               '2026-12-08 00:10', '2026-12-11 07:59')]
++       == ['None', '2026-12-05 00:00:00', '2026-12-05 00:00:00', '2026-12-05 00:00:00', 'None', '2026-12-08 00:00:00', '2026-12-11 00:00:00'])
+     # --- the real fetch of 2026-12-05 14:03 KST, replayed ---
+     v1 = json.load(open(os.path.join(wk('2026-12-04'), 'MANIFEST.json')))
+     W, man = fetch(tmp, 'a1', wk('2026-12-04'), '2026-12-05 05:03', prev=wk('2026-11-27'), extra=['_VIX', '_GSPC'])
+@@ -136,19 +143,36 @@
+     v1rule = lambda m: ([d for d in sorted(set.intersection(*[set(m['files'][k]['recent_valid']) for k in m['us_files']]))
+                          if not m['recent_null_days'] or d < m['recent_null_days'][0]] or [None])[-1]
+     _, man = fetch(tmp, 'a7', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: set_close(j, '2026-12-01', None) if s == '_N225' else j)
+-    ok('a 4-day-old bar without a close (Asia): no longer holds safe_asof back', man['usable'] and man['safe_asof'] == '2026-12-04'
+-       and man['stale_null_days'] == ['2026-12-01'] and v1rule(man) == '2026-11-30', 'fetch_weekly.py rule would give %s' % v1rule(man))
++    ok('a 4-day-old bar without a close (Asia): does not hold safe_asof back, and is told', man['usable'] and man['safe_asof'] == '2026-12-04'
++       and man['non_us_null_days'] == {'pool/_N225.json': ['2026-12-01']} and v1rule(man) == '2026-11-30', 'fetch_weekly.py rule would give %s' % v1rule(man))
+     _, man = fetch(tmp, 'a8', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: set_close(j, '2026-12-01', None) if s == '_TNX' else j)
+-    ok('a 4-day-old bar without a close in one US file: refused, the other US files have that day (review4 2)',
+-       man['refused'] == ['us_days_agree'] and man['us_days_differ'] == {'idx/_TNX.json': ['2026-12-01']} and man['safe_asof'] is None, str(man['refused']))
++    ok('a 4-day-old bar without a close in a rate file: taken (fm2.py fills a rate from the day before; round 2, C6)',
++       man['usable'] and man['safe_asof'] == '2026-12-04' and man['recent_null_days'] == ['2026-12-01'] and not man['us_days_differ']
++       and not man['non_us_null_days'] and len(man['us_day_files']) == 18 and 'idx/_TNX.json' not in man['us_day_files'], str(man['refused']))
++    _, man = fetch(tmp, 'a8b', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: set_close(j, '2026-12-04', None) if s == '_TNX' else j)
++    ok('the newest close of a rate file missing (as on 2016-11-11): not usable, no stepping back',
++       man['refused'] == ['safe_asof_is_us_last_bar'] and man['safe_asof_unchecked'] == '2026-12-03' and man['us_last_bar'] == '2026-12-04', str(man['refused']))
+     _, man = fetch(tmp, 'a9', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: set_close(j, '2026-12-02', None) if s == '_HSI' else j)
+-    ok('a 3-day-old bar without a close (Asia): still waited for, so the fetch is not usable (safe_asof would be 12-01, review4 1)',
+-       man['refused'] == ['safe_asof_is_us_last_bar'] and man['safe_asof'] is None and man['safe_asof_unchecked'] == '2026-12-01'
+-       and man['pending_null_days'] == ['2026-12-02'], str(man['refused']))
++    ok('a 3-day-old bar without a close (Asia): no longer waited for (round 2, C7); told',
++       man['usable'] and man['safe_asof'] == '2026-12-04' and man['non_us_null_days'] == {'pool/_HSI.json': ['2026-12-02']}, str(man['refused']))
++    _, man = fetch(tmp, 'a9b', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: set_close(j, '2026-12-04', None) if s in ('_HSI', '_KS11') else j)
++    ok('Friday bars without a close in two Asian files: the Saturday run is not blocked; told',
++       man['usable'] and man['safe_asof'] == '2026-12-04' and man['non_us_null_days'] == {'pool/_HSI.json': ['2026-12-04'], 'pool/_KS11.json': ['2026-12-04']})
+     _, man = fetch(tmp, 'a10', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: set_close(j, '2026-12-04', None) if s == 'XLE' else j)
+     ok('the newest close of one US pool file not filled yet: refused (it would step back to 12-03 with Friday known)',
+        man['refused'] == ['safe_asof_is_us_last_bar', 'us_days_agree'] and man['safe_asof_unchecked'] == '2026-12-03'
+-       and man['us_last_bar'] == '2026-12-04' and man['pending_null_days'] == ['2026-12-04'], str(man['refused']))
++       and man['us_last_bar'] == '2026-12-04' and man['us_unfilled_days'] == ['2026-12-04'], str(man['refused']))
++    us0 = lambda stem: stem in fw.IDX or not stem.startswith('_')
++    _, man = fetch(tmp, 'a10x', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: set_close(j, '2026-12-04', None) if us0(s) else j)
++    ok('the Friday close not filled in yet in ANY US file (bars are there, without a close): refused, not asof Thursday (round 2, C1)',
++       man['refused'] == ['safe_asof_is_us_last_bar'] and man['safe_asof_unchecked'] == '2026-12-03' == man['us_last_bar']
++       and man['us_unfilled_days'] == ['2026-12-04'] and man['safe_asof'] is None, str(man['refused']))
++    _, man = fetch(tmp, 'a10y', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: set_close(j, '2026-11-26', None) if us0(s) else j)
++    ok('a bar without a close in every US file BEFORE the newest bar (as a holiday row would be): not an unfilled session',
++       man['usable'] and man['safe_asof'] == '2026-12-04' and man['us_unfilled_days'] == [])
++    _, man = fetch(tmp, 'a10z', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: drop_bar(j, '2026-12-04') if us0(s) else j)
++    ok('known limit, written in the header: no Friday bar at all in any US file is not seen (asof Thursday)',
++       man['usable'] and man['safe_asof'] == '2026-12-03')
+     # --- review4: runs that would have written a line after its first day was known, or a wrong score ---
+     monday = lambda s, j: set_close(add_bar(j, '2026-12-07'), '2026-12-07', None) if s == '_SOX' else add_bar(j, '2026-12-07')
+     _, man = fetch(tmp, 'a10b', wk('2026-12-04'), '2026-12-08 05:10', edit=monday)
+@@ -175,6 +199,30 @@
+         return j
+     _, man = fetch(tmp, 'a10h', wk('2026-12-04'), '2026-12-05 05:03', edit=six, prev=wk('2026-11-27'))
+     ok('six past days lost in a pool file that is not US-listed: refused', man['refused'] == ['history_not_shrunk'] and man['history']['pool/_N225.json']['missing'] == 6)
++    wkA = os.path.join(tmp, 'prev_minus3')                 # a kept week in which _N225 had already lost three days
++    if os.path.exists(wkA):
++        shutil.rmtree(wkA)
++    os.makedirs(os.path.join(wkA, 'pool'))
++    jA = json.load(open(os.path.join(wk('2026-11-27'), 'pool', '_N225.json')))
++    for d in d1[-40:-37]:
++        drop_bar(jA, d)
++    json.dump(jA, open(os.path.join(wkA, 'pool', '_N225.json'), 'w'))
++    _, man = fetch(tmp, 'a10i', wk('2026-12-04'), '2026-12-05 05:03', edit=six, prev=[wkA, wk('2026-11-27')])
++    h = man['history']['pool/_N225.json']
++    ok('three days lost last week and three more this week: six against the week before, refused (round 2, C2)',
++       man['refused'] == ['history_not_shrunk'] and h['missing'] == 3 and h['prev'] == 'prev_minus3' and h['worst_missing'] == 6
++       and h['worst_prev'] == '2026-11-27' and len(h['worst_missing_days']) == 6, str(h))
++    _, man = fetch(tmp, 'a10j', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: [drop_bar(j, d) for d in d1[-40:-37]] and j if s == '_N225' else j,
++                   prev=[wkA, wk('2026-11-27')])
++    ok('the same three days still lost, none new: taken, and told with the week it is counted from',
++       man['usable'] and man['history']['pool/_N225.json']['missing'] == 0 and man['history']['pool/_N225.json']['worst_missing'] == 3)
++    r1 = sorted(fw.valid(json.load(open(os.path.join(wk('2026-12-04'), 'idx', '_IRX.json')))))
++    def rate(n):
++        return lambda s, j: [drop_bar(j, d) for d in r1[-40:-40 + n]] and j if s == '_IRX' else j
++    _, man = fetch(tmp, 'a10k', wk('2026-12-04'), '2026-12-05 05:03', edit=rate(2), prev=wk('2026-11-27'))
++    ok('two past days lost in a rate file: taken, and told', man['usable'] and man['history']['idx/_IRX.json']['worst_missing'] == 2)
++    _, man = fetch(tmp, 'a10l', wk('2026-12-04'), '2026-12-05 05:03', edit=rate(6), prev=wk('2026-11-27'))
++    ok('six past days lost in a rate file: refused', man['refused'] == ['history_not_shrunk'] and man['history']['idx/_IRX.json']['missing'] == 6)
+     # --- history: the _VIX response of 2026-11-23 ---
+     odd = json.load(open(os.path.join(wk('2026-11-20'), 'extra', '_VIX.json'))); good = json.load(open(os.path.join(wk('2026-11-13'), 'extra', '_VIX.json')))
+     d = fw.history_diff(good, odd)
+@@ -293,7 +341,11 @@
+     open(led, 'wb').write(before)
+     r, why = run_v3(W6, cache, led, runs, '2026-12-05 05:05')
+     ok('a manifest whose safe_asof is not the newest US bar: refused', r is None and 'newest bar of the US files' in why, why)
+-    ok('no refusal wrote anything (each ledger is as before, no result file)', len(UNTOUCHED) == 9 and all(UNTOUCHED) and not os.path.exists(runs), str(UNTOUCHED))
++    m6 = json.load(open(os.path.join(W, 'MANIFEST.json'))); m6['us_unfilled_days'] = ['2026-12-04']
++    json.dump(m6, open(os.path.join(W6, 'MANIFEST.json'), 'w'))
++    r, why = run_v3(W6, cache, led, runs, '2026-12-05 05:05')
++    ok('a manifest that lists a US close not filled in: refused', r is None and 'not filled in' in why, why)
++    ok('no refusal wrote anything (each ledger is as before, no result file)', len(UNTOUCHED) == 10 and all(UNTOUCHED) and not os.path.exists(runs), str(UNTOUCHED))
+     # --- the run of 2026-12-05 again ---
+     open(led, 'wb').write(before)
+     if not cache:
+@@ -305,6 +357,8 @@
+     ok('the nine lines equal the lines fm2_weekly.py wrote, field by field (all but code and written_at)',
+        len(mine) == 9 and all(strip(a) == strip(b) for a, b in zip(mine, rows[n0:n0 + 9])))
+     ok('the lines before them are untouched, byte by byte', open(led, 'rb').read().startswith(before))
++    ok('the result gives the size and the hash of the ledger after the run',
++       r['ledger_bytes'] == os.path.getsize(led) and r['ledger_sha256'] == hashlib.sha256(open(led, 'rb').read()).hexdigest())
+     ok('code says which files made a line', all(m['code']['weekly'] == v2.sha(v3.__file__)[:16] and m['code']['weekly_base'] == '47562537698602c0'
+                                                  and m['code']['fm2'] == rows[n0]['code']['fm2'] for m in mine))
+     res = json.load(open(os.path.join(runs, 'fm2_weekly_2026-12-04.json')))
+@@ -392,10 +446,77 @@
+     wrong = r.keep(W, dest2, dict(want, **{'pool/Y.json': '0' * 64}))
+     wr.time.sleep = real_sleep
+     ok('keeping: a file that cannot be read back leaves no folder with the name', wrong == ['pool/Y.json'] and not os.path.exists(dest2))
+-    old = wr.STEP_TIMEOUT; wr.STEP_TIMEOUT = 2
++    r.clock0 = wr.time.time() - (wr.TOTAL_LIMIT - wr.RESERVE - 2)       # two seconds of the run are left for a step
+     rc, out = r.sh('slow', ['-c', 'import time; print("begun", flush=True); time.sleep(30)'])
+-    wr.STEP_TIMEOUT = old
+     ok('a step that runs out of time: stopped, what it printed is kept, exit 124 (review4 4)', rc == 124 and 'begun' in out and 'stopped: the step took longer' in out, repr(out[:60]))
++    r.clock0 = wr.time.time() - (wr.TOTAL_LIMIT - wr.RESERVE - 100)
++    rc, out = r.sh('long', ['-c', 'print("begun")'], need=wr.NEED['fm3_run'])
++    ok('a step with less time left than it needs is not started (exit 125): the shadow run is not cut off (round 2, C5)',
++       rc == 125 and out == '' and r.info['steps'][-1] == {'step': 'long', 'exit': 125, 'seconds': 0})
++    r.clock0 = wr.time.time() - wr.TOTAL_LIMIT
++    rc, out = r.sh('verify', ['-c', 'print("books OK")'], floor=45)
++    ok('the check after the shadow run is given time even at the limit', rc == 0 and 'books OK' in out)
++    # --- the run lock (round 2, C4) ---
++    os.makedirs(P, exist_ok=True)
++    r1 = wr.Run(P, os.path.join(tmp, 'c_work'), 1); r2 = wr.Run(P, os.path.join(tmp, 'c_work'), 1)
++    first = r1.lock(); second = r2.lock()
++    ok('lock: the first run takes it, a second run is told who holds it', first is None and second is not None and 'seconds ago' in second, str(second))
++    r1.unlock()
++    ok('lock: given back at the end, the next run takes it', not os.path.exists(os.path.join(P, wr.LOCK)) and r2.lock() is None)
++    r2.unlock()
++    old = (r2.t0 - datetime.timedelta(seconds=wr.LOCK_STALE + 60)).strftime('%Y%m%dT%H%M%SZ')
++    open(os.path.join(P, wr.LOCK), 'w').write('%s pid 1\n' % old)
++    ok('lock: the lock of a run that died (older than LOCK_STALE) is taken over', r2.lock() is None and open(os.path.join(P, wr.LOCK)).read().startswith(r2.stamp))
++    r2.unlock()
++    # --- the ledger against the last finished run (round 2, D6) ---
++    raw = b'{"a": 1}\n{"b": 2}\n'; h = lambda b: hashlib.sha256(b).hexdigest()
++    last = {'asof': '2026-01-09', 'finished': 'x', 'ledger_bytes': 9, 'ledger_sha256': h(raw[:9])}
++    ok('ledger: begins with the bytes the last finished run left (lines added after it are fine); no finished run yet: nothing to compare',
++       wr.ledger_prefix(raw, last) is None and wr.ledger_prefix(raw, None) is None and wr.ledger_prefix(raw, {'asof': 'x'}) is None)
++    ok('ledger: an earlier line changed, or the ledger got shorter: a person must look',
++       'first 9 bytes' in wr.ledger_prefix(b'{"a": 7}\n{"b": 2}\n', last) and 'first 9 bytes' in wr.ledger_prefix(raw[:5], last))
++    # --- a finished run of the same closed window (round 2, C3) ---
++    asof = '2026-12-04'
++    rows = [{'type': 'forecast', 'id': '%s|%s|%d' % (asof, t, hz), 'start_day': asof} for t in v2.TARGETS for hz in fm2.HORIZONS]
++    os.makedirs(os.path.join(P, 'layer3', 'runs'), exist_ok=True); os.makedirs(os.path.join(P, 'scripts', 'runs'), exist_ok=True)
++    shp = os.path.join(P, 'layer3', 'runs', 'shadow_%s.json' % asof)
++    json.dump({'skipped': {}}, open(shp, 'w'))
++    with open(os.path.join(P, 'scripts', 'runs', 'RUNLOG.jsonl'), 'w') as f:
++        f.write(json.dumps({'status': 'refused', 'started_utc': '2026-12-05T04:05:00Z'}) + '\n')
++        f.write(json.dumps({'status': 'done', 'asof': asof, 'started_utc': '2026-12-05T05:05:00Z'}) + '\n{"status": "do')   # and a cut-off line
++    reg = {'last_run_asof': asof}
++    def at(now, rows=rows, reg=reg):
++        x = wr.Run(P, os.path.join(tmp, 'c_work'), 1); x.t0 = T(now)
++        return x.done_in_window(rows, reg)
++    ok('done on Saturday: the Sunday and the Monday 14:05 KST runs have nothing to do and fetch nothing',
++       at('2026-12-06 05:05') == asof and at('2026-12-07 05:05') == asof and at('2026-12-05 05:30') == asof)
++    ok('done on Saturday: a run on Tuesday (another window), or while the market may be open, fetches', at('2026-12-08 05:10') is None and at('2026-12-07 14:00') is None)
++    ok('done on Saturday, but lines of that day are not in the ledger, or the books say another day: fetches',
++       at('2026-12-06 05:05', rows=rows[:-1]) is None and at('2026-12-06 05:05', reg={'last_run_asof': '2026-11-27'}) is None)
++    json.dump({'skipped': {'c01': 'no extra file'}}, open(shp, 'w'))
++    ok('done on Saturday with a challenger that was not scored: the Sunday run fetches and tries again', at('2026-12-06 05:05') is None)
++    # --- the commit list of mirror-ack (round 2, D5) ---
++    M = os.path.join(tmp, 'c_mirror'); S = os.path.join(tmp, 'c_staged')
++    for d in (M, S):
++        if os.path.exists(d):
++            shutil.rmtree(d)
++        os.makedirs(os.path.join(d, 'layer3'))
++    for name, text in (('forecast-ledger.jsonl', 'L'), ('layer3/LOG.jsonl', 'A'), ('layer3/REGISTRY.json', 'B')):
++        for d in (M, S):
++            open(os.path.join(d, name), 'w').write(text)
++    now = datetime.datetime.now(UTC); iso = lambda t: t.strftime('%Y-%m-%dT%H:%M:%SZ')
++    json.dump({'copied': {'layer3/LOG.jsonl': h(b'A'), 'layer3/REGISTRY.json': h(b'B'), 'old/file': 'x'},
++               'recorded_at': {'layer3/LOG.jsonl': iso(now - datetime.timedelta(days=3)), 'layer3/REGISTRY.json': iso(now - datetime.timedelta(days=20))}},
++              open(os.path.join(M, wr.STATE), 'w'))
++    wait = wr.MOUNT_WAIT; wr.MOUNT_WAIT = 0; buf = io.StringIO()
++    with contextlib.redirect_stdout(buf):
++        wr.cmd_mirror_ack(M, S, 'E:\\repo\\docs\\claude\\forecast-model-1110', os.path.join(tmp, 'c_pending'))
++    wr.MOUNT_WAIT = wait
++    res = json.loads(buf.getvalue().strip().splitlines()[-1][7:])
++    listed = open(res['pending']['stagedPath'], encoding='utf-8').read().splitlines()[1:]
++    ok('mirror-ack: the commit list names the file recorded now and the one recorded 3 days ago, not the one of 20 days ago',
++       res['recorded'] == 1 and listed == [wr.COPY_PREFIX + 'forecast-ledger.jsonl', wr.COPY_PREFIX + 'layer3/LOG.jsonl']
++       and res['pending']['devicePath'] == 'E:\\repo\\docs\\claude\\_pending\\' + os.path.basename(res['pending']['stagedPath']), str(listed))
+ 
+ 
+ def main():

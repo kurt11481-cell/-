@@ -1,0 +1,76 @@
+--- v3dev/fm2_weekly_v3.py.r2fix	2026-12-05 06:09:22.697856801 +0000
++++ v3dev/scripts/fm2_weekly_v3.py	2026-12-05 06:43:03.575398555 +0000
+@@ -9,17 +9,18 @@
+ 
+   - asof is not typed in. It is the safe_asof of <W>/MANIFEST.json, and that manifest must be one written by
+     fetch_weekly_v2.py, marked usable, with every input file still having the hash it had at the fetch.
+-  - asof must be the newest bar of the US files of that fetch (review4 1), the fetch must have begun in a window in
+-    which the US market is closed, and the run must begin at most MAX_AGE_HOURS after the fetch began, inside the
+-    same window (fetch_weekly_v2.closed_window). So no US session of which the fetch saw a bar lies between the
+-    close of asof and the writing of the lines (the README rule "do not type last Friday as asof once the market
+-    has reopened"). Not covered: a session that is over but had no bar yet in any US file at the fetch (no
+-    exchange calendar is used).
++  - asof must be the newest bar of the US files of that fetch whose days count, with no bar without a close after
++    it (review4 1; round 2, C1), the fetch must have begun in a window in which the US market is closed, and the run
++    must begin at most MAX_AGE_HOURS after the fetch began, inside the same window (fetch_weekly_v2.closed_window).
++    So no US session of which the fetch saw a bar lies between the close of asof and the writing of the lines (the
++    README rule "do not type last Friday as asof once the market has reopened"). Not covered: a session that is
++    over but had no bar at all yet in any of those files at the fetch (no exchange calendar is used).
+   - An asof earlier than the newest start day in the ledger is refused (B-3). There is no --forward-start.
+   - A ledger whose last line is cut off, or that holds a line that is not JSON, is refused before anything is
+     computed (B-5). Nothing repairs a ledger here: a person looks at it.
+   - New lines are added with one write and the file size is checked after it. A ledger that changed while the run
+-    was computing is refused.
++    was computing is refused. The size and the hash of the ledger after the run are in the result ("ledger_bytes",
++    "ledger_sha256"): the weekly driver checks before its next run that the ledger still begins with those bytes.
+   - A forecast line that stands in the ledger below a line with a later start day ("written out of order", B-3) is
+     listed and left out of the forward sums. Lines whose start day is no longer in the target's series are listed
+     as unscorable instead of being passed over silently (B-5).
+@@ -90,8 +91,9 @@
+         raise Refused('MANIFEST.json was not written by fetch_weekly_v2.py (gate_version %r)' % man.get('gate_version'))
+     if not man.get('usable') or not man.get('safe_asof'):
+         raise Refused('the fetch is marked not usable: %s' % ', '.join(man.get('refused') or ['no safe_asof']))
+-    if man['safe_asof'] != man.get('us_last_bar'):
+-        raise Refused('safe_asof %s is not the newest bar of the US files (%s)' % (man['safe_asof'], man.get('us_last_bar')))
++    if man['safe_asof'] != man.get('us_last_bar') or man.get('us_unfilled_days'):
++        raise Refused('safe_asof %s is not the newest bar of the US files (%s; closes not filled in: %s)'
++                      % (man['safe_asof'], man.get('us_last_bar'), man.get('us_unfilled_days')))
+     need = ['pool/%s.json' % s for s, _, _ in fm2.UNIVERSE] + ['idx/%s.json' % s for s in fw.IDX]
+     for k in need:
+         f = man['files'].get(k); p = os.path.join(W, k)
+@@ -143,7 +145,7 @@
+         os.close(fd)
+     if size != len(raw) + len(blob):
+         raise RuntimeError('ledger size after the write is %d, expected %d: a person must look at the ledger' % (size, len(raw) + len(blob)))
+-    return sha_bytes(raw + blob)
++    return sha_bytes(raw + blob), size
+ 
+ 
+ def forward_sums(allrows, late):
+@@ -197,7 +199,7 @@
+     new_fc = [r for r in issued if r['id'] not in have]
+     new_sc = v2.score_matured(ledger + new_fc, idx_dir, asof)
+     new = new_fc + new_sc
+-    ledger_sha = append(ledger_path, raw, new) if new else sha_bytes(raw)
++    ledger_sha, ledger_bytes = append(ledger_path, raw, new) if new else (sha_bytes(raw), len(raw))
+     allrows = ledger + new
+     late, top = out_of_order(allrows)
+     led, scores = forward_sums(allrows, set(late))
+@@ -224,7 +226,7 @@
+            'pool_forward': pool, 'states': {str(h): states[h] for h in states},
+            'state_note': 'state.date is the last pool grid day the learner had seen; it can be earlier than the start day of a line',
+            'displayed': 'FM2',
+-           'ledger': {'path': os.path.basename(ledger_path), 'sha256': ledger_sha,
++           'ledger': {'path': os.path.basename(ledger_path), 'sha256': ledger_sha, 'bytes': ledger_bytes,
+                       'forecast_lines': len([r for r in allrows if r['type'] == 'forecast']),
+                       'score_lines': len(scores), 'new_forecasts': len(new_fc), 'new_scores': len(new_sc),
+                       'forward_scored_by_h': led, 'out_of_order_ids': late, 'unscorable_ids': lost},
+@@ -251,7 +253,7 @@
+         print(' WARNING', w)
+     print('written', outp)
+     return {'status': 'written' if new else 'nothing_new', 'asof': asof, 'new_forecasts': len(new_fc), 'new_scores': len(new_sc),
+-            'ledger_lines': len(allrows), 'ledger_sha256': ledger_sha, 'out': outp, 'warnings': warnings}
++            'ledger_lines': len(allrows), 'ledger_sha256': ledger_sha, 'ledger_bytes': ledger_bytes, 'out': outp, 'warnings': warnings}
+ 
+ 
+ if __name__ == '__main__':

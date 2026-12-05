@@ -1,0 +1,6 @@
+# fixed 2026-12-05 KST
+# the script that runs the weekly order, and the two lists whose hashes it pins. The prompt of the scheduled
+# task "예측 모형 주간 실행" checks the first hash before it starts the script.
+9813cc7df22d3c255ba56d6710a92f147fda0c670433f4274edfbb82ae6c3584  scripts/fm_weekly_run.py
+87209cab988c621d959453a4bc46752ef9c8d10edad76eba0864cde5611a6998  weekly-v3.sha256
+99d392514e8df637e11f9053a7dc51916c52dfb06ee3510016ecd80129832bb8  forward-rule.sha256

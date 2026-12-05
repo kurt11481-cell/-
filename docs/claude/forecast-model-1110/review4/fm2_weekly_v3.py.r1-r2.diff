@@ -1,0 +1,65 @@
+--- v3dev/fm2_weekly_v3.py.r1	2026-12-05 06:09:04.970231990 +0000
++++ build/scripts/fm2_weekly_v3.py	2026-12-05 06:18:37.520667746 +0000
+@@ -9,9 +9,12 @@
+ 
+   - asof is not typed in. It is the safe_asof of <W>/MANIFEST.json, and that manifest must be one written by
+     fetch_weekly_v2.py, marked usable, with every input file still having the hash it had at the fetch.
+-  - The run must begin at most MAX_AGE_HOURS after the fetch began, and inside the same window in which the US market
+-    is closed (fetch_weekly_v2.closed_window). So no US session opens between the close of asof and the writing
+-    of the lines (the README rule "do not type last Friday as asof once the market has reopened").
++  - asof must be the newest bar of the US files of that fetch (review4 1), the fetch must have begun in a window in
++    which the US market is closed, and the run must begin at most MAX_AGE_HOURS after the fetch began, inside the
++    same window (fetch_weekly_v2.closed_window). So no US session of which the fetch saw a bar lies between the
++    close of asof and the writing of the lines (the README rule "do not type last Friday as asof once the market
++    has reopened"). Not covered: a session that is over but had no bar yet in any US file at the fetch (no
++    exchange calendar is used).
+   - An asof earlier than the newest start day in the ledger is refused (B-3). There is no --forward-start.
+   - A ledger whose last line is cut off, or that holds a line that is not JSON, is refused before anything is
+     computed (B-5). Nothing repairs a ledger here: a person looks at it.
+@@ -29,7 +32,7 @@
+ usage: python3 -I -B fm2_weekly_v3.py <W> <cache_dir> <ledger_jsonl> <runs_dir> [--jobs N]
+   writes <runs_dir>/fm2_weekly_<asof>.json (or ..._rerun-<UTC time>.json when that file exists and lines were added)
+ exit:  0 lines written, or nothing left to write for this asof; 2 refused (nothing was written); 1 error
+-The last line printed is "RESULT " and one JSON object.
++The last line printed is "RESULT " and one JSON object (status written, nothing_new, refused or error).
+ """
+ import sys, os, json, hashlib, datetime
+ sys.dont_write_bytecode = True
+@@ -87,6 +90,8 @@
+         raise Refused('MANIFEST.json was not written by fetch_weekly_v2.py (gate_version %r)' % man.get('gate_version'))
+     if not man.get('usable') or not man.get('safe_asof'):
+         raise Refused('the fetch is marked not usable: %s' % ', '.join(man.get('refused') or ['no safe_asof']))
++    if man['safe_asof'] != man.get('us_last_bar'):
++        raise Refused('safe_asof %s is not the newest bar of the US files (%s)' % (man['safe_asof'], man.get('us_last_bar')))
+     need = ['pool/%s.json' % s for s, _, _ in fm2.UNIVERSE] + ['idx/%s.json' % s for s in fw.IDX]
+     for k in need:
+         f = man['files'].get(k); p = os.path.join(W, k)
+@@ -230,11 +235,15 @@
+            'warnings': warnings}
+     os.makedirs(runs_dir, exist_ok=True)
+     outp = os.path.join(runs_dir, 'fm2_weekly_%s.json' % asof)
+-    if os.path.exists(outp):                    # a result of this asof is kept as it was written
+-        outp = os.path.join(runs_dir, 'fm2_weekly_%s_rerun-%s.json' % (asof, now.strftime('%Y%m%dT%H%M%SZ'))) if new else None
++    if os.path.exists(outp):                    # a result of this asof is kept as it was written,
++        try:                                    # unless it cannot be read (a run that stopped while writing it)
++            json.load(open(outp, encoding='utf-8')); whole = True
++        except ValueError:
++            whole = False
++        if whole:
++            outp = os.path.join(runs_dir, 'fm2_weekly_%s_rerun-%s.json' % (asof, now.strftime('%Y%m%dT%H%M%SZ'))) if new else None
+     if outp:
+-        with open(outp, 'w') as f:
+-            json.dump(res, f, ensure_ascii=False, indent=1)
++        fw.write_atomic(outp, json.dumps(res, ensure_ascii=False, indent=1).encode('utf-8'))
+     print('asof', asof, '| new forecast lines', len(new_fc), '| new score lines', len(new_sc))
+     for h in fm2.HORIZONS:
+         print(' pool forward h=%d' % h, pool[str(h)])
+@@ -253,3 +262,8 @@
+         print('REFUSED:', ex)
+         print('RESULT ' + json.dumps({'status': 'refused', 'reason': str(ex)}, ensure_ascii=False))
+         sys.exit(2)
++    except Exception as ex:                     # a fault: say so in the same form (lines may or may not have been added)
++        import traceback
++        traceback.print_exc(file=sys.stdout)
++        print('RESULT ' + json.dumps({'status': 'error', 'reason': '%s: %s' % (type(ex).__name__, ex)}, ensure_ascii=False))
++        sys.exit(1)

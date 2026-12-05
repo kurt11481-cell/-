@@ -1,0 +1,222 @@
+--- v3dev/fm_weekly_run.py.r1	2026-12-05 06:00:48.565532234 +0000
++++ build/scripts/fm_weekly_run.py	2026-12-05 06:18:37.775951806 +0000
+@@ -6,19 +6,25 @@
+ "how to make", layer3/README.md "weekly run order") and stops at the first step that does not go through:
+ 
+   0. the hash lists of the fixed code, the layer-3 books ('verify') and the ledger are checked     -> else "person"
+-  1. fetch_weekly_v2.py into <work_dir>/W (with the last kept week as --prev, the extras of the
+-     challengers in shadow as --extra)                                                           -> else "refused"
++     (forward-rule.sha256 and weekly-v3.sha256 must also be the very lists this file was fixed with, PINNED: code
++     that changed, with a list written anew to match it, does not run. The hash of this file is in weekly-run.sha256
++     and in the prompt of the scheduled task, which checks it before it starts this file)
++  1. fetch_weekly_v2.py into <work_dir>/W (with the kept weeks, newest first, as --prev, and the
++     extras of the challengers in shadow as --extra)                                             -> else "refused"
+   2. nothing to do when the ledger has this asof's lines and the shadow run of this asof scored
+      every challenger                                                                            -> "already_done"
+   3. the fetched folder is kept under scripts/inputs/weekly/<asof>/ BEFORE anything is written
+-     (forward rule 6); a second fetch of the same asof is kept as <asof>_rerun-<UTC time>/
++     (forward rule 6); a second fetch of the same asof is kept as <asof>_rerun-<UTC time>/. It is copied as
++     <name>.part, read back, and renamed: a folder with its name is whole
+   4. fm2_weekly_v3.py on the kept folder (adds the forecast and score lines to the ledger)        -> else "refused"
+   5. fm3_weekly.py run on the same folder and the same fm2 cache, then fm3_weekly.py verify       -> else "person"
+   6. the record of the run: scripts/runs/weekly_<asof>.log.txt (what the steps printed), .sha256 (the files of
+      this run; check with sha256sum -c from the project folder), .summary.json, and one line in scripts/runs/RUNLOG.jsonl
+ 
+ Never done here: registering a challenger, 'close', 'rebuild', an adoption, a judgement, any repair of the ledger or
+-the books. What a person must look at is listed under "attention" in the summary.
++the books. What a person must look at is listed under "attention" in the summary (the lines of the shadow run that
++ask for a person, challengers that were not scored, warnings of fm2_weekly_v3.py, past days that differ from the
++kept files, a week without a run).
+ 
+ status (in the last line printed, "RESULT " and one JSON object) and exit code:
+   done 0          the week is written          already_done 0   nothing was left to do; nothing was written
+@@ -42,13 +48,18 @@
+ sys.path.insert(0, HERE)
+ 
+ CODE_LISTS = ['forward-rule.sha256', 'layer3.sha256', 'weekly-v3.sha256']     # checked before every run
+-ALL_LISTS = ['fm1-prereg.sha256', 'fm2-prereg.sha256'] + CODE_LISTS + ['results.sha256']
++PINNED = {'forward-rule.sha256': '99d392514e8df637e11f9053a7dc51916c52dfb06ee3510016ecd80129832bb8',      # the sha256 of the lists themselves, as they were when this
++          'weekly-v3.sha256': 'cb1380de9294cba2c16043ec42baca47da3f37d0e72e81faf5ae005a705c7f37'}            # file was fixed (layer3.sha256 is not pinned: a new menu adds to it)
++ALL_LISTS = ['fm1-prereg.sha256', 'fm2-prereg.sha256'] + CODE_LISTS + ['weekly-run.sha256', 'results.sha256']
+ ATTENTION_WORDS = ('PERSON DECISION NEEDED', 'DECISION CARD NEEDED', 'was ended')
+ MIRROR = ['forecast-ledger.jsonl', 'layer3/**', 'scripts/runs/**', 'scripts/inputs/weekly/*/MANIFEST.json',
+           'scripts/inputs/weekly/*/MANIFEST_EXTRA.json', 'scripts/inputs/options/MANIFEST.jsonl']
+ COPY_PREFIX = 'docs/claude/forecast-model-1110/'      # where the copy lives in the company repository
+ STATE = 'mirror-state.json'       # which kept files the copy has (path -> sha256), written by mirror-ack
+-STEP_TIMEOUT = 1800               # seconds one step may take
++STEP_TIMEOUT = 1800      # seconds one step may take
++PREV_WEEKS = 8           # kept folders handed to the fetch for the history check (a file is compared with the newest that has it)
++GAP_DAYS = 10            # more calendar days than this between two forecast days means that a week was missed
++MOUNT_WAIT = 10          # seconds before a file written to the shared folder can be read by the copy tools
+ UTC = datetime.timezone.utc
+ 
+ 
+@@ -78,12 +89,19 @@
+     return bad
+ 
+ 
++def pinned_lists(P):
++    """The pinned lists that are missing or are not the files this script was fixed with."""
++    return ['%s: not the list this script was fixed with' % n for n, h in sorted(PINNED.items())
++            if not os.path.exists(os.path.join(P, n)) or sha(os.path.join(P, n)) != h]
++
++
+ class Run:
+     def __init__(self, P, work, jobs):
+         self.P = os.path.abspath(P); self.work = os.path.abspath(work); self.jobs = jobs
+         self.t0 = datetime.datetime.now(UTC); self.stamp = self.t0.strftime('%Y%m%dT%H%M%SZ')
+         self.log = ['fm_weekly_run.py run, started %s' % kst(self.t0)]
+-        self.info = {'started': kst(self.t0), 'asof': None, 'attention': [], 'steps': []}
++        self.info = {'started': kst(self.t0), 'weekday_kst': (self.t0 + datetime.timedelta(hours=9)).strftime('%a'),
++                     'asof': None, 'attention': [], 'steps': []}
+ 
+     def p(self, *rel):
+         return os.path.join(self.P, *rel)
+@@ -95,13 +113,40 @@
+             r = subprocess.run([sys.executable, '-I', '-B'] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=STEP_TIMEOUT)
+             rc, out = r.returncode, r.stdout
+         except subprocess.TimeoutExpired as ex:
+-            rc, out = 124, (ex.stdout or '') + '\nstopped: the step took longer than %d seconds' % STEP_TIMEOUT
++            o = ex.stdout or ''                         # bytes here, even with text=True
++            o = o.decode('utf-8', 'replace') if isinstance(o, bytes) else o
++            rc, out = 124, o + '\nstopped: the step took longer than %d seconds' % STEP_TIMEOUT
+         self.log += ['', '$ ' + ' '.join(args), out.rstrip(), '[exit %d, %.0f s]' % (rc, time.time() - t)]
+         self.info['steps'].append({'step': name, 'exit': rc, 'seconds': round(time.time() - t)})
+         return rc, out
+ 
++    def kept_weeks(self):
++        """The kept input folders, newest first. A folder gets its name only after its copy was read back (keep)."""
++        ds = [d for d in glob.glob(self.p('scripts', 'inputs', 'weekly', '*'))
++              if os.path.isdir(d) and not d.endswith('.part') and os.path.exists(os.path.join(d, 'MANIFEST.json'))]
++        return sorted(ds, reverse=True)
++
++    def keep(self, W, dest, want):
++        """Copies the fetched folder to <dest>.part, reads the copy back, and only then gives it its name.
++        Returns the files that could not be read back (empty: kept)."""
++        part = dest + '.part'
++        if os.path.exists(part):
++            shutil.rmtree(part)
++        shutil.copytree(W, part)
++        for where in (part, dest):
++            for attempt in range(7):                    # the shared folder can show a new file late
++                wrong = [k for k, h in want.items() if not os.path.exists(os.path.join(where, k)) or sha(os.path.join(where, k)) != h]
++                if not wrong:
++                    break
++                time.sleep(5)
++            if wrong:
++                return wrong
++            if where == part:
++                os.rename(part, dest)
++        return []
++
+     def preflight(self):
+-        bad = [b for n in CODE_LISTS for b in check_list(self.P, n)]
++        bad = [b for n in CODE_LISTS for b in check_list(self.P, n)] + pinned_lists(self.P)
+         if not os.path.samefile(HERE, self.p('scripts')):
+             bad.append('this script does not run from the scripts folder of the project')
+         rc, out = self.sh('verify', [os.path.join(HERE, 'fm3_weekly.py'), 'verify', self.p('layer3')])
+@@ -165,12 +210,12 @@
+         # 1. fetch
+         reg = json.load(open(self.p('layer3', 'REGISTRY.json'), encoding='utf-8'))
+         stems = sorted({v for c in reg['challengers'] if c['status'] == 'shadow' for v in c['extras'].values()})
+-        kept = sorted(d for d in glob.glob(self.p('scripts', 'inputs', 'weekly', '*')) if os.path.exists(os.path.join(d, 'MANIFEST.json')))
++        kept = self.kept_weeks()[:PREV_WEEKS]
+         W = os.path.join(self.work, 'W')
+         if os.path.exists(W):
+             shutil.rmtree(W)
+         os.makedirs(W)
+-        args = [os.path.join(HERE, 'fetch_weekly_v2.py'), W] + (['--prev', kept[-1]] if kept else []) + (['--extra'] + stems if stems else [])
++        args = [os.path.join(HERE, 'fetch_weekly_v2.py'), W] + (['--prev'] + kept if kept else []) + (['--extra'] + stems if stems else [])
+         rc, out = self.sh('fetch', args)
+         mp = os.path.join(W, 'MANIFEST.json')
+         man = json.load(open(mp)) if os.path.exists(mp) else None
+@@ -178,7 +223,14 @@
+             if man:
+                 os.makedirs(self.p('scripts', 'runs'), exist_ok=True)
+                 shutil.copyfile(mp, self.p('scripts', 'runs', 'weekly_refused_%s.MANIFEST.json' % self.stamp))
+-            return self.finish('refused', reason='fetch: ' + (', '.join(man['refused']) if man and man.get('refused') else 'no manifest (exit %d)' % rc))
++            why = ', '.join(man['refused']) if man and man.get('refused') else 'no manifest (exit %d)' % rc
++            if man:
++                lost = {k: d['missing_days'] for k, d in man.get('history', {}).items() if d['missing'] and not k.startswith('extra/')}
++                more = [('failed', man.get('failed')), ('no close yet', man.get('pending_null_days')),
++                        ('US files differ', man.get('us_days_differ')), ('lost past days', lost),
++                        ('newest US bar', man.get('us_last_bar')), ('safe_asof', man.get('safe_asof_unchecked'))]
++                why += ' (%s)' % '; '.join('%s %s' % (a, json.dumps(b, ensure_ascii=False)) for a, b in more if b)
++            return self.finish('refused', reason='fetch: ' + why[:600])
+         asof = man['safe_asof']; self.info['asof'] = asof; self.info['fetched_at'] = man['fetched_at']
+         hist = {k: {a: d[a] for a in ('missing', 'added', 'changed', 'max_rel_change', 'fetches')} for k, d in man.get('history', {}).items()}
+         # 2. anything left to do?
+@@ -191,25 +243,22 @@
+             return self.finish('already_done', reason='the ledger and the shadow run of %s are complete' % asof)
+         if asof < top:
+             return self.finish('refused', reason='the fetched safe_asof %s is earlier than the newest start day in the ledger (%s)' % (asof, top))
++        day = lambda t: datetime.date(*map(int, t.split('-')))
++        gap = (day(asof) - day(top)).days if top else 0
+         # 3. keep the inputs before anything is written
+         dest = self.p('scripts', 'inputs', 'weekly', asof)
+         if os.path.exists(dest):
+             dest += '_rerun-' + self.stamp
+-        shutil.copytree(W, dest)
+         want = {'MANIFEST.json': sha(mp)}
+         want.update({k: f['sha256'] for k, f in man['files'].items()})
+         mx = os.path.join(W, 'MANIFEST_EXTRA.json')
+         if os.path.exists(mx):
+             want['MANIFEST_EXTRA.json'] = sha(mx)
+             want.update({k: f['sha256'] for k, f in json.load(open(mx))['files'].items()})
+-        for attempt in range(7):                        # the shared folder can show a new file late
+-            wrong = [k for k, h in want.items() if not os.path.exists(os.path.join(dest, k)) or sha(os.path.join(dest, k)) != h]
+-            if not wrong:
+-                break
+-            time.sleep(5)
+-        self.info['kept_inputs'] = os.path.relpath(dest, self.P); self.info['_kept'] = dest
++        wrong = self.keep(W, dest, want)
+         if wrong:
+             return self.finish('failed', reason='the kept copy of the inputs could not be read back: %s' % ', '.join(wrong[:5]))
++        self.info['kept_inputs'] = os.path.relpath(dest, self.P); self.info['_kept'] = dest
+         # 4. the ledger
+         cache = os.path.join(self.work, 'cache_fm2'); chc = os.path.join(self.work, 'ch_cache')
+         before = set(glob.glob(self.p('scripts', 'runs', 'fm2_weekly_%s*.json' % asof)))
+@@ -236,7 +285,7 @@
+                                       os.path.join(dest, 'idx'), os.path.join(dest, 'extra'), asof, cache, chc, outp, '--jobs', str(self.jobs)])
+         if rc != 0 or not os.path.exists(outp):
+             tail = (out.strip().splitlines() or [''])[-1][:400]
+-            person = 'books stopped' in out or 'books refused' in out
++            person = 'books stopped' in out or 'books refused' in out or rc == 124     # stopped while it may have been saving
+             return self.finish('person' if person else 'failed', reason='fm3_weekly run stopped (exit %d): %s' % (rc, tail),
+                                attention=['layer-3 books: %s (layer3/README.md says what to do; this script does not rebuild)' % tail] if person else [])
+         rc, out = self.sh('verify', [os.path.join(HERE, 'fm3_weekly.py'), 'verify', self.p('layer3')])
+@@ -252,6 +301,8 @@
+         if sh3.get('next_menu'):
+             att.append('a menu challenger can be registered: %s (layer3/README.md step 4; not done by this script)' % sh3['next_menu'])
+         att += r2.get('warnings', [])
++        if gap > GAP_DAYS:
++            att.append('no forecast was written between %s and %s (%d days): at least one weekly run is missing' % (top, asof, gap))
+         att += ['past days of %s differ from the kept file of the last run: %s' % (k, json.dumps(d)) for k, d in hist.items()
+                 if d['missing'] or d['added']]
+         if man['extra']['failed'] or man['extra']['rejected']:
+@@ -268,7 +319,7 @@
+ def cmd_check(P):
+     P = os.path.abspath(P)
+     lists = ALL_LISTS + sorted(os.path.relpath(f, P) for f in glob.glob(os.path.join(P, 'scripts', 'runs', 'weekly_*.sha256')))
+-    bad = [b for n in lists for b in check_list(P, n)]
++    bad = [b for n in lists for b in check_list(P, n)] + pinned_lists(P)
+     r = subprocess.run([sys.executable, '-I', '-B', os.path.join(HERE, 'fm3_weekly.py'), 'verify', os.path.join(P, 'layer3')],
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+     if r.returncode != 0 or 'books OK' not in r.stdout:
+@@ -319,6 +370,8 @@
+     info = {'status': 'upload' if todo else 'in_sync', 'files': len(todo), 'bytes': sum(x['bytes'] for x in todo),
+             'stage_first': [x['devicePath'] for x in todo if x['known']],
+             'commit': [{'stagedPath': x['stagedPath'], 'devicePath': x['devicePath'], 'known': x['known']} for x in todo]}
++    if todo:
++        time.sleep(MOUNT_WAIT)
+     print('RESULT ' + json.dumps(info, ensure_ascii=False))
+     return 0
+ 
+@@ -357,6 +410,7 @@
+             f.write(text)
+         repo_docs = device_root.rstrip('\\/').rsplit('\\', 1)[0]
+         info['pending'] = {'stagedPath': os.path.join(pdir, name), 'devicePath': repo_docs + '\\_pending\\' + name, 'lines': len(acked) + 1}
++        time.sleep(MOUNT_WAIT)
+     print('RESULT ' + json.dumps(info, ensure_ascii=False))
+     return 0
+ 

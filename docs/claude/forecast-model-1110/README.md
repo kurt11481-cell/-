@@ -25,6 +25,8 @@
 | fm2-prereg.sha256 | 2026-11-10 10:04 | FM-2 사전 등록, fm2.py, fm1.py, boot_calib.py, 가짜 자료 점검 결과, 입력 25개 | 028bd179b7f2fbe00f5e3df6bc626e41099b52b0737632f96d744fef4cd4040e |
 | forward-rule.sha256 | 2026-11-10 11:23 | 전진 채점 규칙, fm2_weekly.py, fetch_weekly.py, fm2.py, fm1.py | 99d392514e8df637e11f9053a7dc51916c52dfb06ee3510016ecd80129832bb8 |
 | layer3.sha256 | 2026-11-10 22:23 | 3층 장치 규칙, fm3_shadow.py, fm3_weekly.py, fm3_itest.py, fetch_extra.py, fetch_options.py, 메뉴 1판(MENU.json · vixr.py), fm2_weekly.py, fm2.py, fm1.py | bd8d5a3f2be744238a09fdd261e63e2a33f7759d34015bd22d25c8fd8d5daeab |
+| weekly-v3.sha256 | 2026-12-05 16:56 | 주간 실행 새 판 3개(fetch_weekly_v2.py · fm2_weekly_v3.py · fm_weekly_test.py)와 그것이 부르는 고정본 6개(fm2_weekly.py · fetch_weekly.py · fm2.py · fm1.py · fm3_weekly.py · fm3_shadow.py) | 87209cab988c621d959453a4bc46752ef9c8d10edad76eba0864cde5611a6998 |
+| weekly-run.sha256 | 2026-12-05 16:56 | 주간 순서를 한 명령으로 돌리는 fm_weekly_run.py와, 그 안에 적힌 두 목록(weekly-v3.sha256 · forward-rule.sha256)의 해시 | 971fc8130c1535aeb8de90e838dfbb1cbbd0cc5d89fab54da41c25569dfbbb6c |
 
 - 문서 커밋 확인(2026-11-10 23:51 KST): 6a7d1ec(2026-11-10 23:30:11 KST — 결정 기록과 앞의 닻 3개) · 66bbc34(2026-11-10 23:30:16 KST — 3층 장치와 layer3.sha256). 커밋 안에서도 닻 4개의 sha256이 위 표와 같다. 전체 번호는 설계서 8-2절에 있다.
 - results.sha256은 결과·통계 파일의 해시 모음이다. 결과가 늘면 다시 쓰므로 고정 닻이 아니다.
@@ -45,6 +47,10 @@
 | review3/reviewed_v1/ · reviewed_v2/ · reviewed_v3/ | 재검토자가 읽은 옛 판(1 = 첫 검토, 2 = 고친 곳만 다시 본 검토, 3 = 좁은 확인이 읽은 fm3_weekly.py). 보관용이고 쓰지 않는다 |
 | review3/reviewer/ · reviewer2/ · reviewer3/ | 재검토자의 작업 파일 가운데 스크립트·로그·나쁜 도전자(첫 검토 · 2차 · 좁은 확인) |
 | review3/r3check/ | 2차 검토의 발견을 고친 뒤 내가 돌린 확인 시험의 스크립트·로그(logs/), 좁은 확인 뒤 최종 코드로 다시 돌린 기록(logs_final/), 검토자에게 준 변경 내역(r3_*.diff)과 그 뒤의 변경(r4_weekly.diff) |
+| review4/REPORT.md · REVIEW2.md · REVIEW3.md | 4차 독립 재검토 전문 — 주간 실행 새 판(받기 확인 · 원장 쓰기 · 한 명령 실행기)과 예약 지시문. 1회차 · 2회차 · 바뀐 곳만 본 3회차 |
+| review4/RESPONSE.md | 지적마다 무엇을 어떻게 고쳤는지(회차별 표) |
+| review4/의 .diff | 회차 사이에 바뀐 코드. r1-r2는 1회차가 본 판에서 2회차가 본 판까지, r2-r3은 2회차가 본 판에서 고정한 판까지 |
+| schedule/ | 예약 지시문 2개 · 예약 작업 변경 제안서(2026-12-05) · 전용 스레드 첫 준비 안내. 예약은 사장이 직접 친 승인 한 줄 뒤에만 만든다 |
 
 ## 사본에 없는 것과 이름이 다른 것
 
@@ -57,5 +63,5 @@
 ## 실행할 때 (클라우드에서만)
 
 - `python3 -I -B`로 돌린다. `-B`가 없으면 해시 고정 폴더에 `__pycache__`가 써진다.
-- 주간 실행 순서는 forecast-ledger.README.md '만드는 법'과 layer3/README.md에 있다. asof는 받은 자료의 MANIFEST.json에 있는 safe_asof만 쓴다.
+- 주간 실행은 한 명령이다: forecast-ledger.README.md '한 명령으로 돌리는 법'(2026-12-05부터). 그 명령을 쓸 수 없을 때의 옛 손 순서는 같은 문서 '만드는 법 — 옛 손 순서'와 layer3/README.md에 있다. asof는 받은 자료의 MANIFEST.json에 있는 safe_asof만 쓴다.
 - 자료는 13:00~22:00 KST에만 받는다(미국 장이 열려 있는 동안 받지 않는다).

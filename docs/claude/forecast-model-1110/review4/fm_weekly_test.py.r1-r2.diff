@@ -1,0 +1,196 @@
+--- v3dev/fm_weekly_test.py.r1	2026-12-05 06:09:04.972196060 +0000
++++ build/scripts/fm_weekly_test.py	2026-12-05 06:18:37.520696316 +0000
+@@ -1,10 +1,12 @@
+ #!/usr/bin/env python3
+-"""Tests of fetch_weekly_v2.py and fm2_weekly_v3.py on the kept weekly inputs (no network; the project is only read).
++"""Tests of fetch_weekly_v2.py, fm2_weekly_v3.py and pieces of fm_weekly_run.py on the kept weekly inputs
++(no network; the project is only read).
+ 
+   A  the New York clock, the closed window, safe_asof with old and new bars without a close, the history check
+      (the _VIX response of 2026-11-23 against the one of 2026-11-14), cut-off responses, failed fetches
+   B  fm2_weekly_v3.py: the nine lines of the 2026-12-05 run are made again from the kept inputs and a copy of the
+      ledger as it was before that run, and compared with the lines fm2_weekly.py (version 2) wrote; every refusal
++  C  fm_weekly_run.py: a step that runs out of time, keeping the fetched folder, the order of the kept folders
+ 
+ A fetch is replayed by giving fetch_weekly_v2.run a function that reads a kept file, and the time of the real fetch.
+ 
+@@ -18,6 +20,7 @@
+ import fm2_weekly as v2
+ import fetch_weekly_v2 as fw
+ import fm2_weekly_v3 as v3
++import fm_weekly_run as wr
+ 
+ UTC = datetime.timezone.utc
+ T = lambda s: datetime.datetime.strptime(s, '%Y-%m-%d %H:%M').replace(tzinfo=UTC)
+@@ -56,6 +59,13 @@
+     return j
+ 
+ 
++def drop_bar(j, day):
++    ts, cl = bars(j)
++    for i in [i for i, t in enumerate(ts) if fw.day_of(t) == day][::-1]:
++        del ts[i]; del cl[i]
++    return j
++
++
+ def add_bar(j, day, hour=14, value=None):
+     ts, cl = bars(j)
+     t = int(datetime.datetime.strptime(day, '%Y-%m-%d').replace(tzinfo=UTC, hour=hour, minute=30).timestamp())
+@@ -129,12 +139,42 @@
+     ok('a 4-day-old bar without a close (Asia): no longer holds safe_asof back', man['usable'] and man['safe_asof'] == '2026-12-04'
+        and man['stale_null_days'] == ['2026-12-01'] and v1rule(man) == '2026-11-30', 'fetch_weekly.py rule would give %s' % v1rule(man))
+     _, man = fetch(tmp, 'a8', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: set_close(j, '2026-12-01', None) if s == '_TNX' else j)
+-    ok('a 4-day-old bar without a close in a US file: that day cannot be asof, later days can', man['safe_asof'] == '2026-12-04')
++    ok('a 4-day-old bar without a close in one US file: refused, the other US files have that day (review4 2)',
++       man['refused'] == ['us_days_agree'] and man['us_days_differ'] == {'idx/_TNX.json': ['2026-12-01']} and man['safe_asof'] is None, str(man['refused']))
+     _, man = fetch(tmp, 'a9', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: set_close(j, '2026-12-02', None) if s == '_HSI' else j)
+-    ok('a 3-day-old bar without a close: still waited for, safe_asof is the day before it', man['usable'] and man['safe_asof'] == '2026-12-01'
+-       and man['pending_null_days'] == ['2026-12-02'])
++    ok('a 3-day-old bar without a close (Asia): still waited for, so the fetch is not usable (safe_asof would be 12-01, review4 1)',
++       man['refused'] == ['safe_asof_is_us_last_bar'] and man['safe_asof'] is None and man['safe_asof_unchecked'] == '2026-12-01'
++       and man['pending_null_days'] == ['2026-12-02'], str(man['refused']))
+     _, man = fetch(tmp, 'a10', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: set_close(j, '2026-12-04', None) if s == 'XLE' else j)
+-    ok('the newest close of one pool file not filled yet: safe_asof steps back one day', man['safe_asof'] == '2026-12-03' and man['pending_null_days'] == ['2026-12-04'])
++    ok('the newest close of one US pool file not filled yet: refused (it would step back to 12-03 with Friday known)',
++       man['refused'] == ['safe_asof_is_us_last_bar', 'us_days_agree'] and man['safe_asof_unchecked'] == '2026-12-03'
++       and man['us_last_bar'] == '2026-12-04' and man['pending_null_days'] == ['2026-12-04'], str(man['refused']))
++    # --- review4: runs that would have written a line after its first day was known, or a wrong score ---
++    monday = lambda s, j: set_close(add_bar(j, '2026-12-07'), '2026-12-07', None) if s == '_SOX' else add_bar(j, '2026-12-07')
++    _, man = fetch(tmp, 'a10b', wk('2026-12-04'), '2026-12-08 05:10', edit=monday)
++    ok('Tuesday 00:10 New York, the Monday close of one index missing: refused (not asof Friday)',
++       man['refused'] == ['safe_asof_is_us_last_bar', 'us_days_agree'] and man['us_last_bar'] == '2026-12-07' and man['safe_asof_unchecked'] == '2026-12-04', str(man['refused']))
++    _, man = fetch(tmp, 'a10c', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: set_close(j, '2026-11-30', None) if s == '_SOX' else j)
++    ok('a 5-day-old bar without a close in a target index: refused (a score would count one day too far)',
++       man['refused'] == ['us_days_agree'] and man['us_days_differ'] == {'idx/_SOX.json': ['2026-11-30']}, str(man['refused']))
++    _, man = fetch(tmp, 'a10d', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: drop_bar(j, '2026-11-30') if s == '_SOX' else j, prev=wk('2026-11-27'))
++    ok('a bar left out of a target index after the kept week: refused', man['refused'] == ['us_days_agree'] and not man['history'].get('idx/_SOX.json', {}).get('missing'), str(man['refused']))
++    _, man = fetch(tmp, 'a10e', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: drop_bar(j, '2026-11-24') if s == '_SOX' else j, prev=wk('2026-11-27'))
++    ok('a bar left out of a target index inside the kept week: refused by both checks',
++       man['refused'] == ['history_not_shrunk', 'us_days_agree'] and man['history']['idx/_SOX.json']['missing_days'] == ['2026-11-24'], str(man['refused']))
++    _, man = fetch(tmp, 'a10f', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: drop_bar(j, '2025-06-02') if s == 'NVDA' else j, prev=wk('2026-11-27'))
++    ok('one old day lost in a US pool file (outside the 400 days): refused', man['refused'] == ['history_not_shrunk'] and man['history']['pool/NVDA.json']['missing'] == 1, str(man['refused']))
++    d1 = sorted(fw.valid(json.load(open(os.path.join(wk('2026-12-04'), 'pool', '_N225.json')))))
++    _, man = fetch(tmp, 'a10g', wk('2026-12-04'), '2026-12-05 05:03', edit=lambda s, j: drop_bar(j, d1[-30]) if s == '_N225' else j, prev=wk('2026-11-27'))
++    ok('one past day lost in a pool file that is not US-listed: taken, and told', man['usable'] and man['history']['pool/_N225.json']['missing_days'] == [d1[-30]]
++       and man['history']['pool/_N225.json']['fetches'] == fw.HISTORY_TRIES)
++    def six(s, j):
++        for d in d1[-40:-34]:
++            if s == '_N225':
++                drop_bar(j, d)
++        return j
++    _, man = fetch(tmp, 'a10h', wk('2026-12-04'), '2026-12-05 05:03', edit=six, prev=wk('2026-11-27'))
++    ok('six past days lost in a pool file that is not US-listed: refused', man['refused'] == ['history_not_shrunk'] and man['history']['pool/_N225.json']['missing'] == 6)
+     # --- history: the _VIX response of 2026-11-23 ---
+     odd = json.load(open(os.path.join(wk('2026-11-20'), 'extra', '_VIX.json'))); good = json.load(open(os.path.join(wk('2026-11-13'), 'extra', '_VIX.json')))
+     d = fw.history_diff(good, odd)
+@@ -160,6 +200,13 @@
+     ok('odd response every time: three fetches, taken, the difference is in the manifest',
+        calls['_VIX'] == fw.HISTORY_TRIES and man['history']['extra/_VIX.json']['missing'] == 2 and man['history']['extra/_VIX.json']['fetches'] == 3
+        and os.path.exists(os.path.join(W, 'extra', '_VIX.json')) and man['usable'] and man['safe_asof'] == '2026-11-20')
++    empty = os.path.join(tmp, 'prev_without_vix'); os.makedirs(os.path.join(empty, 'extra'), exist_ok=True)
++    open(os.path.join(empty, 'extra', '_VIX.json.rejected'), 'w').write('{}')
++    f, calls = flaky(99)
++    W, man = fetch(tmp, 'a12b', None, '2026-11-23 05:04', prev=[empty, wk('2026-11-13')], extra=['_VIX', '_GSPC'], fetchfn=f)
++    ok('the newest kept folder has no _VIX file (rejected last week): compared with the folder before it (review4 5)',
++       man['history']['extra/_VIX.json']['missing'] == 2 and man['history']['extra/_VIX.json']['prev'] == '2026-11-13'
++       and man['prev'] == ['prev_without_vix', '2026-11-13'])
+ 
+     def cut(stems):
+         def e(stem, j):
+@@ -181,15 +228,20 @@
+             return base(stem)
+         return f
+     _, man = fetch(tmp, 'a15', None, '2026-12-05 05:03', fetchfn=failing(['MU']))
+-    ok('a pool file that cannot be fetched: refused', man['refused'] == ['all_fetched', 'safe_asof_found'] and man['failed'] == ['MU'])
++    ok('a pool file that cannot be fetched: refused', man['refused'] == ['all_fetched', 'safe_asof_found', 'safe_asof_is_us_last_bar'] and man['failed'] == ['MU'], str(man['refused']))
+     _, man = fetch(tmp, 'a16', None, '2026-12-05 05:03', extra=['_VIX', '_GSPC'], fetchfn=failing(['_VIX']))
+     ok('an extra file that cannot be fetched: the run stays usable, the failure is in the manifest', man['usable'] and man['extra']['failed'] == ['_VIX'])
+ 
+ 
++UNTOUCHED = []                      # one entry per refusal: the ledger it ran on is byte for byte as before
++
++
+ def run_v3(W, cache, ledger, runs, now, jobs=4):
++    before = open(ledger, 'rb').read()
+     try:
+         return v3.main([W, cache, ledger, runs, '--jobs', str(jobs)], now=T(now)), None
+     except v3.Refused as ex:
++        UNTOUCHED.append(open(ledger, 'rb').read() == before)
+         return None, str(ex)
+ 
+ 
+@@ -232,7 +284,16 @@
+     W5, m5 = fetch(tmp, 'b5', wk('2026-11-27'), '2026-11-28 05:03')
+     r, why = run_v3(W5, cache, full, runs, '2026-11-28 05:05')
+     ok('asof 2026-11-27 on a ledger that has 2026-12-04: refused (B-3)', m5['safe_asof'] == '2026-11-27' and r is None and 'earlier than the newest start day' in why, why)
+-    ok('no refusal wrote anything', open(full, 'rb').read() == b'\n'.join(real[:n0 + 9]) + b'\n' and not os.path.exists(runs))
++    W6 = os.path.join(tmp, 'b6')
++    if os.path.exists(W6):
++        shutil.rmtree(W6)
++    shutil.copytree(W, W6)
++    m6 = json.load(open(os.path.join(W6, 'MANIFEST.json'))); m6['us_last_bar'] = '2026-12-07'
++    json.dump(m6, open(os.path.join(W6, 'MANIFEST.json'), 'w'))
++    open(led, 'wb').write(before)
++    r, why = run_v3(W6, cache, led, runs, '2026-12-05 05:05')
++    ok('a manifest whose safe_asof is not the newest US bar: refused', r is None and 'newest bar of the US files' in why, why)
++    ok('no refusal wrote anything (each ledger is as before, no result file)', len(UNTOUCHED) == 9 and all(UNTOUCHED) and not os.path.exists(runs), str(UNTOUCHED))
+     # --- the run of 2026-12-05 again ---
+     open(led, 'wb').write(before)
+     if not cache:
+@@ -259,6 +320,13 @@
+     r, why = run_v3(W, cache, led, runs, '2026-12-05 05:20')
+     ok('the same run a second time: nothing is written', r is not None and r['status'] == 'nothing_new' and os.path.getsize(led) == size
+        and os.stat(os.path.join(runs, 'fm2_weekly_2026-12-04.json')).st_mtime_ns == stat and len(os.listdir(runs)) == 1)
++    rp = os.path.join(runs, 'fm2_weekly_2026-12-04.json'); whole = open(rp, 'rb').read()
++    open(rp, 'wb').write(whole[:len(whole) // 2])
++    r, why = run_v3(W, cache, led, runs, '2026-12-05 05:25')
++    again = json.load(open(rp))
++    ok('a result file that was cut off while it was written: written again by the next run (review4 6)',
++       r is not None and r['status'] == 'nothing_new' and r['out'] == rp and os.path.getsize(led) == size
++       and all(again[k] == res[k] for k in ('pool_forward', 'states', 'display', 'inputs_digest')) and len(os.listdir(runs)) == 1)
+     # --- a ledger that changes while the run computes ---
+     raw = open(led, 'rb').read(); open(led, 'ab').write(b'')
+     try:
+@@ -300,11 +368,42 @@
+        and res['display']['_SOX|60']['coverage_warning'] is False and 'coverage_warning' not in res['display']['_SOX|250'])
+ 
+ 
++def part_c(tmp):
++    P = os.path.join(tmp, 'c_project'); wkd = os.path.join(P, 'scripts', 'inputs', 'weekly')
++    if os.path.exists(P):
++        shutil.rmtree(P)
++    for name, man in (('2026-01-02', True), ('2026-01-02_rerun-20260104T050500Z', True), ('2026-01-09', True), ('2026-01-16.part', True), ('2026-01-23', False)):
++        os.makedirs(os.path.join(wkd, name))
++        if man:
++            open(os.path.join(wkd, name, 'MANIFEST.json'), 'w').write('{}')
++    r = wr.Run(P, os.path.join(tmp, 'c_work'), 1)
++    ok('kept folders: newest first, a second fetch after the first, no folder without a manifest, no unfinished copy',
++       [os.path.basename(d) for d in r.kept_weeks()] == ['2026-01-09', '2026-01-02_rerun-20260104T050500Z', '2026-01-02'])
++    W = os.path.join(tmp, 'c_W'); os.makedirs(os.path.join(W, 'pool'), exist_ok=True)
++    open(os.path.join(W, 'MANIFEST.json'), 'w').write('{"a": 1}'); open(os.path.join(W, 'pool', 'X.json'), 'w').write('{"b": 2}')
++    want = {'MANIFEST.json': wr.sha(os.path.join(W, 'MANIFEST.json')), 'pool/X.json': wr.sha(os.path.join(W, 'pool', 'X.json'))}
++    dest = os.path.join(wkd, '2026-01-16')
++    wrong = r.keep(W, dest, want)
++    ok('keeping the fetched folder: an unfinished copy of an earlier run is replaced, the folder gets its name after it was read back',
++       wrong == [] and os.path.exists(os.path.join(dest, 'pool', 'X.json')) and not os.path.exists(dest + '.part')
++       and [os.path.basename(d) for d in r.kept_weeks()][0] == '2026-01-16')
++    dest2 = os.path.join(wkd, '2026-01-30')
++    real_sleep = wr.time.sleep; wr.time.sleep = lambda s: None          # the waits for a late file are not needed here
++    wrong = r.keep(W, dest2, dict(want, **{'pool/Y.json': '0' * 64}))
++    wr.time.sleep = real_sleep
++    ok('keeping: a file that cannot be read back leaves no folder with the name', wrong == ['pool/Y.json'] and not os.path.exists(dest2))
++    old = wr.STEP_TIMEOUT; wr.STEP_TIMEOUT = 2
++    rc, out = r.sh('slow', ['-c', 'import time; print("begun", flush=True); time.sleep(30)'])
++    wr.STEP_TIMEOUT = old
++    ok('a step that runs out of time: stopped, what it printed is kept, exit 124 (review4 4)', rc == 124 and 'begun' in out and 'stopped: the step took longer' in out, repr(out[:60]))
++
++
+ def main():
+     P = os.path.abspath(sys.argv[1]); tmp = os.path.abspath(sys.argv[2]); cache = os.path.abspath(sys.argv[3]) if len(sys.argv) > 3 else None
+     os.makedirs(tmp, exist_ok=True)
+     part_a(P, tmp)
+     part_b(P, tmp, cache)
++    part_c(tmp)
+     print('all %d tests passed' % N[0])
+ 
+ 
