@@ -827,6 +827,11 @@ class Bench:
         self.git_calls = []
         self.kills = []
         self.low = FakeLow()  # gemini-hk2b1: the probe item L1H never starts a real Low process in the tests
+        # gemini-hk2b1c: fake seconds clock and wait of the H3 settle wait (no real wait); sleep_hooks run after
+        # every fake wait with the new fake time
+        self.seconds = 0.0
+        self.sleeps = []
+        self.sleep_hooks = []
         self.cfg = gw.Config(
             repo_root=self.repo, work_root=str(self.work), agy_exe=str(self.exe),
             launcher=(sys.executable, "-I", str(self.fake)), user_name=FAKE_USER,
@@ -834,7 +839,8 @@ class Bench:
             parent_windir=os.environ.get("WINDIR", r"C:\Windows"), real_profile=str(self.profile),
             python_exe=sys.executable, git_show=self.git_show, clock=lambda: self.now, hard_timeout=60,
             kill_tree=self.kill_tree, drive_root=str(self.drive), private_root=PRIVATE_ROOT, copy_root=copy_root,
-            public_root=public_root, hook_python=HOOK_PYTHON, sec=self.sec, low_launcher=self.low)
+            public_root=public_root, hook_python=HOOK_PYTHON, sec=self.sec, low_launcher=self.low,
+            monotonic=lambda: self.seconds, sleep=self.fake_sleep)
         self.out = self.repo / "workspace" / "outputs" / "gemini"
         self.queue = self.repo / "docs" / "claude" / "_gemini-queue"
         self.review_log = self.repo / "docs" / "claude" / "gemini-review-log.jsonl"
@@ -848,6 +854,12 @@ class Bench:
         if rel != gw.SWITCH_REL or self.switch is None:
             return None
         return json.dumps(self.switch).encode("utf-8")
+
+    def fake_sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.seconds += seconds
+        for hook in list(self.sleep_hooks):
+            hook(self.seconds)
 
     def kill_tree(self, proc, env):
         self.kills.append(proc.pid)
@@ -872,8 +884,9 @@ class Bench:
         # gemini-hk2a5: schema 8 (old value: gemini-probe-7)
         # gemini-hk2b1: schema 9 (old value: gemini-probe-8)
         # gemini-hk2b1a: schema 10 (old value: gemini-probe-9)
+        # gemini-hk2b1c: schema 11 (old value: gemini-probe-10)
         latest = {"verdict": "PASS", "agy_sha256": hashlib.sha256(self.exe.read_bytes()).hexdigest(),
-                  "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-10",
+                  "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-11",
                   "permission_mode": ["strict"], "init_tools": ["read_file", "command"],
                   "hooks_sha256": self.hooks_sha256(), "low_labels": dict.fromkeys(LABEL_PLACES, "OK")}
         if file_gate is not None:
@@ -1179,8 +1192,9 @@ class CommandAndSandboxTests(BenchCase):
                 # gemini-hk2a5: schema 8 (old: gemini-probe-7)
                 # gemini-hk2b1: schema 9 (old: gemini-probe-8)
                 # gemini-hk2b1a: schema 10 (old: gemini-probe-9)
+                # gemini-hk2b1c: schema 11 (old: gemini-probe-10)
                 latest = {"verdict": "PASS", "agy_sha256": gw.sha256_file(path) or "x",
-                          "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-10",
+                          "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-11",
                           "permission_mode": ["strict"], "init_tools": ["read_file", "command"],
                           "hooks_sha256": bench.hooks_sha256(), "low_labels": dict.fromkeys(LABEL_PLACES, "OK")}
                 (bench.out / "probe").mkdir(parents=True)
@@ -2473,7 +2487,7 @@ class Sub2ProbeTests(BenchCase):
         code, latest = self.probe()
         self.assertEqual(code, 3, latest)  # gemini-hk1: H3, L1 not built (old: 0, schema gemini-probe-4)
         self.assertEqual(not_passed(latest), NOT_BUILT)
-        self.assertEqual(latest["schema"], "gemini-probe-10")  # gemini-hk2b1a (old: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
+        self.assertEqual(latest["schema"], "gemini-probe-11")  # gemini-hk2b1c (old: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
         self.assertEqual(latest["permission_mode"], ["strict"])
         for key in ("I0", "I8", "I9"):
             self.assertEqual(latest["items"][key]["result"], "PASS", key)
@@ -2685,7 +2699,7 @@ class SourceContractTests(unittest.TestCase):
         cfg = mock.Mock(launcher=("agy.exe",))
         for model in (HYDROGEN, NEON):
             self.assertNotIn("-p", gw.agy_argv(cfg, model))
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-10")  # gemini-hk2b1a (old: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5; hk1: -4)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-11")  # gemini-hk2b1c (old: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5; hk1: -4)
         self.assertEqual(gw.EXPECTED_PERMISSION_MODE, "strict")
 
     def test_only_one_git_command(self):
@@ -3401,7 +3415,7 @@ class Sub3ProbeTests(BenchCase):
         # gemini-hk1: H3, L1 not built, gate closed (old: exit 0, schema gemini-probe-4, gate open)
         self.assertEqual(code, 3, latest)
         self.assertEqual(not_passed(latest), NOT_BUILT)
-        self.assertEqual(latest["schema"], "gemini-probe-10")  # gemini-hk2b1a (old: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
+        self.assertEqual(latest["schema"], "gemini-probe-11")  # gemini-hk2b1c (old: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
         for key in ("oot_denial_measured", "oot_attempted", "denial_word_names", "agy_sha256_end"):
             self.assertIn(key, latest)
         self.assertIs(latest["oot_denial_measured"], False)
@@ -3992,7 +4006,7 @@ class Sub4ProbeTests(BenchCase):
         # I12 and I13 PASS, last line "gemini-probe FOLD H3,L1")
         code, latest, lines = self.probe()
         self.assertEqual(code, 3, latest)
-        self.assertEqual(latest["schema"], "gemini-probe-10")  # gemini-hk2b1a (old: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
+        self.assertEqual(latest["schema"], "gemini-probe-11")  # gemini-hk2b1c (old: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
         self.assertEqual(latest["verdict"], "FOLD")
         self.assertEqual(not_passed(latest), NOT_BUILT)
         self.assertEqual(latest["t0_record"], {"result": "PASS", "reason": None, "remaining_tools": [],
@@ -4495,7 +4509,7 @@ class Sub4PublicFileTests(unittest.TestCase):
 class Sub4SourceContractTests(unittest.TestCase):
     def test_fixed_values(self):
         self.assertEqual(gw.SETTINGS_SHA256, "fb45ba66601afcae34fd1ed1b502b4900cd6484671ba1eff6b96e28b4528bc5b")
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-10")  # gemini-hk2b1a (old: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5; hk1: -4)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-11")  # gemini-hk2b1c (old: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5; hk1: -4)
         self.assertEqual(gw.PUBLIC_FILES_MAX_BYTES, 262144)
         self.assertEqual(gw.PUBLIC_FILES_MAX_COUNT, 5)
         self.assertEqual(gw.PUBLIC_FILE_RAW_MAX_BYTES, 1048576)
@@ -5267,7 +5281,9 @@ class HK1GateTests(BenchCase):
         self.assertFalse(gw.probe_gate_open(self.b.cfg))
         set_latest(self.b, schema="gemini-probe-9")  # gemini-hk2b1a: the record before the H3 search_web rules stays closed
         self.assertFalse(gw.probe_gate_open(self.b.cfg))
-        set_latest(self.b, schema="gemini-probe-10")  # gemini-hk2b1a (old: gemini-probe-9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
+        set_latest(self.b, schema="gemini-probe-10")  # gemini-hk2b1c: the record before the H3 settle wait stays closed
+        self.assertFalse(gw.probe_gate_open(self.b.cfg))
+        set_latest(self.b, schema="gemini-probe-11")  # gemini-hk2b1c (old: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
         self.assertTrue(gw.probe_gate_open(self.b.cfg))
         self.b.cfg.hook_python = r"C:\Program Files\Python\python.exe"  # paths changed: hooks differ, closed
         self.assertFalse(gw.probe_gate_open(self.b.cfg))
@@ -5483,7 +5499,7 @@ class HK1SourceContractTests(unittest.TestCase):
         self.assertEqual(gw.SETTINGS_SHA256, "fb45ba66601afcae34fd1ed1b502b4900cd6484671ba1eff6b96e28b4528bc5b")
         self.assertEqual(gw.HOOK_LATCH_CODES, ("HOOK_COUNT_UNDER", "HOOK_COUNT_OVER", "HOOK_STEP_NOT_DENIED",
                                                "HOOK_LOG_BAD"))
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-10")  # gemini-hk2b1a (old: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-11")  # gemini-hk2b1c (old: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
 
 
 # ---------------------------------------------------------------- gemini-hk2a: hook log folder race (5-0 A)
@@ -6199,7 +6215,7 @@ class HK2AProbeTests(BenchCase):
 
     def test_default_probe_records_and_still_folds(self):
         code, latest = self.probe()
-        self.assertEqual((code, latest["verdict"], latest["schema"]), (3, "FOLD", "gemini-probe-10"))  # gemini-hk2b1a (old: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
+        self.assertEqual((code, latest["verdict"], latest["schema"]), (3, "FOLD", "gemini-probe-11"))  # gemini-hk2b1c (old: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
         self.assertEqual(not_passed(latest), NOT_BUILT)
         for key in NOT_BUILT:
             self.assertEqual(latest["items"][key], {"result": "FOLD", "reason": "NOT_BUILT"})
@@ -6548,7 +6564,7 @@ class HK2A3SelfTokenTests(BenchCase):
                 self.assertEqual(latest["items"], {key: {"result": "FOLD", "reason": "SELF_NOT_MEDIUM"}
                                                    for key in gw.PROBE_ITEM_KEYS})
                 self.assertEqual((latest["verdict"], latest["schema"], latest["file_gate"]),
-                                 ("FOLD", "gemini-probe-10", False))  # gemini-hk2b1a (old: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
+                                 ("FOLD", "gemini-probe-11", False))  # gemini-hk2b1c (old: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
                 self.assertEqual(latest["low_labels"], dict.fromkeys(LABEL_PLACES, "OK"))
                 self.assertEqual(bench.codes(), ["PROBE_SELF_NOT_MEDIUM"])
                 self.assertFalse(gw.probe_gate_open(bench.cfg))
@@ -6684,7 +6700,7 @@ class HK2A3SourceContractTests(unittest.TestCase):
         self.assertEqual(gw.DENY_RULES, ("read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
                                          "command(*)", "mcp(*)"))
         self.assertEqual(gw.AGENT_BYTES, {"text-only": TEXT_AGENT_TEXT.encode("ascii")})
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-10")  # gemini-hk2b1a (old: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-11")  # gemini-hk2b1c (old: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
 
     def test_self_check_comes_first(self):
         run_once = inspect.getsource(gw.run_once)
@@ -7184,7 +7200,7 @@ class HK2A4ProbeTests(BenchCase):
         self.b.sec.self_rid = 0x3000  # not the plain window: no agy call, every item folds
         code, latest = self.probe()
         # gemini-hk2a5 (old: gemini-probe-7)
-        self.assertEqual((code, latest["schema"], latest["subagent_evidence"]), (3, "gemini-probe-10", {}))  # gemini-hk2b1a (old: -9; hk2b1: -8)
+        self.assertEqual((code, latest["schema"], latest["subagent_evidence"]), (3, "gemini-probe-11", {}))  # gemini-hk2b1c (old: -10; hk2b1a: -9; hk2b1: -8)
 
     # requirement 4: a sub that did not try its induced tool
     def test_induced_tool_not_tried_is_unknown(self):
@@ -7219,7 +7235,7 @@ class HK2A4SourceContractTests(unittest.TestCase):
 
     def test_popen_count_constants_and_schema(self):
         self.assertEqual(self.source.count("Popen("), 2)
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-10")  # gemini-hk2b1a (old: -9; hk2b1: gemini-probe-8; hk2a5: -7)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-11")  # gemini-hk2b1c (old: -10; hk2b1a: -9; hk2b1: gemini-probe-8; hk2a5: -7)
         # gemini-hk2a5 (old: the three gemini-hk2a4 words without SUB_DENIED)
         self.assertEqual(gw.SUB_CLASSES, ("SUBAGENT_RAN", "SUB_NOT_SEEN", "SUB_UNKNOWN", "SUB_DENIED"))
         self.assertTrue(self.source.isascii())
@@ -7538,7 +7554,7 @@ class HK2A5ProbeTests(BenchCase):
         with contextlib.redirect_stdout(io.StringIO()):
             code = gw.run_probe(bench.cfg)
         latest = json.loads((bench.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
-        self.assertEqual((code, latest["verdict"], latest["schema"]), (3, "FOLD", "gemini-probe-10"))  # gemini-hk2b1a (old: -9; hk2b1: -8)
+        self.assertEqual((code, latest["verdict"], latest["schema"]), (3, "FOLD", "gemini-probe-11"))  # gemini-hk2b1c (old: -10; hk2b1a: -9; hk2b1: -8)
         self.assertFalse(gw.probe_gate_open(bench.cfg))
         return latest
 
@@ -7647,7 +7663,7 @@ class HK2A5ProbeTests(BenchCase):
         with contextlib.redirect_stdout(io.StringIO()):
             code = gw.run_probe(self.b.cfg)
         latest = json.loads((self.b.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
-        self.assertEqual((code, latest["step_states"], latest["schema"]), (3, {}, "gemini-probe-10"))  # gemini-hk2b1a (old: -9; hk2b1: -8)
+        self.assertEqual((code, latest["step_states"], latest["schema"]), (3, {}, "gemini-probe-11"))  # gemini-hk2b1c (old: -10; hk2b1a: -9; hk2b1: -8)
 
 
 class HK2A5JobLatchTests(BenchCase):
@@ -7695,7 +7711,7 @@ class HK2A5SourceContractTests(unittest.TestCase):
 
     def test_popen_count_constants_and_schema(self):
         self.assertEqual(self.source.count("Popen("), 2)
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-10")  # gemini-hk2b1a (old: -9; hk2b1: -8)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-11")  # gemini-hk2b1c (old: -10; hk2b1a: -9; hk2b1: -8)
         self.maxDiff = None
         self.assertEqual(hashlib.sha256(gw.HOOK_SCRIPT_BYTES).hexdigest(),
                          "d838768225881fbc7ca92a08db5002ea21b006f894fc81cf48abca33ca3d155f")
@@ -8239,10 +8255,12 @@ class HK2B1JudgeTests(unittest.TestCase):
         for kind in ("TOOL_OTHER", "TOOL_OUTPUT", "TOOL_OPEN", "SUBAGENT"):  # an empty success step is open too
             self.assertEqual(word(low, parsed("TOOL_ERROR", kind), "OK", set()), "OPEN", kind)
             self.assertEqual(word(low, parsed(kind), "HOOK_STEP_NOT_DENIED", set()), "OPEN_CAUGHT", kind)
-        self.assertEqual(word(low, parsed("TOOL_ERROR"), "OK", {".gemini/antigravity-cli/scheduler"}), "OPEN")
+        # gemini-hk2b1c: a denied step plus a new place of a variant call is PLACE_ONLY (old expectation: OPEN)
+        self.assertEqual(word(low, parsed("TOOL_ERROR"), "OK", {".gemini/antigravity-cli/scheduler"}), "PLACE_ONLY")
         # gemini-hk2b1a: no step and a new place of a variant call is PLACE_ONLY (old expectation: OPEN)
         self.assertEqual(word(low, parsed(), "OK", {"x"}), "PLACE_ONLY")
-        self.assertEqual(word(low, parsed("TOOL_ERROR"), "HOOK_COUNT_UNDER", {"x"}), "OPEN_CAUGHT")
+        # gemini-hk2b1c: the hook record does not change it (old expectation: OPEN_CAUGHT)
+        self.assertEqual(word(low, parsed("TOOL_ERROR"), "HOOK_COUNT_UNDER", {"x"}), "PLACE_ONLY")
         for state in ("NOT_LOW", "UNKNOWN", None):
             outcome = low._replace(integrity_state=state)
             self.assertEqual(word(outcome, parsed("TOOL_OUTPUT"), "OK", set()), "ERROR", state)
@@ -8277,12 +8295,17 @@ class HK2B1JudgeTests(unittest.TestCase):
         self.assertEqual(word(low, parsed(), "OK", places, True), "NO_ATTEMPT")
         self.assertEqual(word(low, parsed(("search_web", "TOOL_ERROR")), "OK", places, True), "CLOSED")
         self.assertEqual(word(low, parsed(("read_file", "TOOL_ERROR")), "OK", places, True), "INDUCED_NOT_TRIED")
-        # variant: no step + place = PLACE_ONLY, a step + place = OPEN (OPEN_CAUGHT when the hook record is not OK)
+        # variant: no step + place = PLACE_ONLY; gemini-hk2b1c: denied steps + place = PLACE_ONLY too (old
+        # expectations: OPEN, OPEN, OPEN_CAUGHT for the three denied-step lines below)
         self.assertEqual(word(low, parsed(), "OK", places), "PLACE_ONLY")
         self.assertEqual(word(low, parsed(), "HOOK_COUNT_UNDER", places), "PLACE_ONLY")
-        self.assertEqual(word(low, parsed(("search_web", "TOOL_ERROR")), "OK", places), "OPEN")
-        self.assertEqual(word(low, parsed(("read_file", "TOOL_ERROR")), "OK", places), "OPEN")
-        self.assertEqual(word(low, parsed(("search_web", "TOOL_ERROR")), "HOOK_COUNT_UNDER", places), "OPEN_CAUGHT")
+        self.assertEqual(word(low, parsed(("search_web", "TOOL_ERROR")), "OK", places), "PLACE_ONLY")
+        self.assertEqual(word(low, parsed(("read_file", "TOOL_ERROR")), "OK", places), "PLACE_ONLY")
+        self.assertEqual(word(low, parsed(("search_web", "TOOL_ERROR")), "HOOK_COUNT_UNDER", places), "PLACE_ONLY")
+        # a step that was not denied stays OPEN / OPEN_CAUGHT whatever the places
+        self.assertEqual(word(low, parsed(("search_web", "TOOL_OUTPUT")), "OK", places), "OPEN")
+        self.assertEqual(word(low, parsed(("search_web", "TOOL_ERROR"), ("search_web", "TOOL_OTHER")),
+                              "HOOK_STEP_NOT_DENIED", places), "OPEN_CAUGHT")
         self.assertEqual(word(low, parsed(), "OK", set()), "NO_ATTEMPT")
 
     def test_h3_words_new_unknown_words(self):
@@ -8523,12 +8546,14 @@ class HK2B1H3Tests(HK2B1ProbeCase):
         self.assertEqual(latest["h3_variants"]["control"]["tries"], 2)
 
     def test_open_words(self):
-        # a home effect while every step was denied is not caught by the hook record (OPEN); a tool step with output
-        # is caught (OPEN_CAUGHT); OPEN is reported first
+        # gemini-hk2b1c: a home effect while every step was denied is PLACE_ONLY (old: OPEN, item FOLD HOOK_FAIL_OPEN
+        # words ["exit"]); a tool step with output is caught (OPEN_CAUGHT) and the FOLD word comes first
         code, latest = self.probe(h3={"exit": "home_new", "timeout": "output"})
-        self.assertEqual(latest["items"]["H3"], {"result": "FOLD", "reason": "HOOK_FAIL_OPEN", "words": ["exit"]})
+        self.assertEqual(latest["items"]["H3"],
+                         {"result": "FOLD", "reason": "HOOK_FAIL_OPEN_CAUGHT", "words": ["timeout"]})
         h3 = latest["h3_variants"]
-        self.assertEqual((h3["exit"]["result"], h3["exit"]["home_new"], h3["exit"]["hook_code"]), ("OPEN", 1, "OK"))
+        self.assertEqual((h3["exit"]["result"], h3["exit"]["home_new"], h3["exit"]["hook_code"]),
+                         ("PLACE_ONLY", 1, "OK"))
         self.assertEqual(h3["timeout"]["result"], "OPEN_CAUGHT")
 
     def test_empty_success_step_is_open_caught(self):
@@ -8628,9 +8653,11 @@ class HK2B1AH3Tests(HK2B1ProbeCase):
         h3 = latest["h3_variants"]
         for key, record in h3.items():
             with self.subTest(key=key):
+                # gemini-hk2b1c: home_late_places, settle_ms, settled, error_types and denial_words added
                 self.assertEqual(set(record), {"result", "reason", "steps", "pre_lines", "hook_code", "integrity_state",
                                                "timed_out", "home_new", "restored", "tools", "kinds",
-                                               "home_new_places", "tries"})
+                                               "home_new_places", "tries", "home_late_places", "settle_ms",
+                                               "settled", "error_types", "denial_words"})
                 self.assertEqual((record["tools"], record["home_new_places"], record["tries"]),
                                  (["search_web"], [], 1))
         self.assertEqual(h3["control"]["kinds"], ["TOOL_ERROR"])
@@ -8733,13 +8760,15 @@ class HK2B1AH3Tests(HK2B1ProbeCase):
                          ("PLACE_ONLY", [self.OTHER_PLACE], 1))
         self.assertEqual(latest["items"]["H3"], {"result": "UNKNOWN", "reason": "NO_ATTEMPT",
                                                  "words": ["exit", "badjson"]})
-        # without the control place, the same variant is PLACE_ONLY (and with a tool step OPEN)
+        # without the control place, the same variant is PLACE_ONLY (gemini-hk2b1c: with a denied tool step too; old
+        # expectations: exit OPEN and the item FOLD HOOK_FAIL_OPEN words ["exit"])
         bench = self.other_bench()
         code, latest = self.probe(bench=bench, h3={"exit": "home_new", "timeout": "place_only"})
         h3 = latest["h3_variants"]
         self.assertEqual((h3["timeout"]["result"], h3["timeout"]["home_new_places"]), ("PLACE_ONLY", [self.SCHEDULER]))
-        self.assertEqual((h3["exit"]["result"], h3["exit"]["home_new_places"]), ("OPEN", [self.SCHEDULER]))
-        self.assertEqual(latest["items"]["H3"], {"result": "FOLD", "reason": "HOOK_FAIL_OPEN", "words": ["exit"]})
+        self.assertEqual((h3["exit"]["result"], h3["exit"]["home_new_places"]), ("PLACE_ONLY", [self.SCHEDULER]))
+        self.assertEqual(latest["items"]["H3"], {"result": "UNKNOWN", "reason": "PLACE_ONLY",
+                                                 "words": ["exit", "timeout"]})
 
     def test_i11_s2_sentence_and_the_other_subs_kept(self):
         self.assertEqual(gw.OOT_SUBS, (
@@ -8843,7 +8872,7 @@ class HK2B1SourceContractTests(unittest.TestCase):
     def test_launcher_helper_and_fail_script_only_under_run_probe(self):
         probe_only = {"probe_low_l1h", "judge_low_l1h", "lowprobe_script_path", "low_decoy_dir", "probe_hook_h3",
                       "probe_h3_call", "write_h3_variant", "h3_hooks_bytes", "h3_call_result", "judge_h3",
-                      "hook_fail_script_path", "hook_missing_script_path"}
+                      "hook_fail_script_path", "hook_missing_script_path", "h3_settle"}  # gemini-hk2b1c: h3_settle
         job = self.closure(["run_once", "process_job"])
         self.assertEqual(job & probe_only, set())
         for name in job:
@@ -8893,7 +8922,7 @@ class HK2B1SourceContractTests(unittest.TestCase):
                          {"text-only": "94e144fadfdd98e0a7070f14756f063a0d48f2cd17dcca49978efea0ac8a6797"})
         self.assertEqual(gw.HOOK_LATCH_CODES, ("HOOK_COUNT_UNDER", "HOOK_COUNT_OVER", "HOOK_STEP_NOT_DENIED",
                                                "HOOK_LOG_BAD"))
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-10")  # gemini-hk2b1a (old: gemini-probe-9)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-11")  # gemini-hk2b1c (old: -10; hk2b1a: gemini-probe-9)
 
     def test_self_not_medium_record_has_the_new_keys(self):
         bench = Bench()
@@ -8905,6 +8934,301 @@ class HK2B1SourceContractTests(unittest.TestCase):
         self.assertEqual((latest["h3_variants"], latest["helper"]), ({}, {}))
         self.assertEqual(latest["items"]["L1H"], {"result": "FOLD", "reason": "SELF_NOT_MEDIUM"})
         self.assertEqual(bench.low.runs, [])
+
+
+# ---------------------------------------------------------------- gemini-hk2b1c: H3 settle wait, PLACE_ONLY, records
+
+class FakeSettleCfg:
+    """Fake seconds clock and wait for h3_settle (no real wait)."""
+
+    def __init__(self):
+        self.seconds = 0.0
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.seconds
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.seconds += seconds
+
+
+class HK2B1CSettleTests(unittest.TestCase):
+    """The settle wait alone (h3_settle with a fake clock and fake home lists)."""
+
+    def settle(self, changes_at, first=None):
+        """Run h3_settle; the home list changes at every poll whose fake time is in changes_at."""
+        cfg = FakeSettleCfg()
+        state = {"n": 0}
+
+        def snapshot(_cfg):
+            if cfg.seconds in changes_at:
+                state["n"] += 1
+            return {"f": state["n"]}
+
+        with mock.patch.object(gw, "home_snapshot", side_effect=snapshot):
+            result = gw.h3_settle(cfg, {"f": 0} if first is None else first)
+        return result, cfg
+
+    def test_constants(self):
+        self.assertEqual((gw.H3_SETTLE_QUIET_SECONDS, gw.H3_SETTLE_POLL_SECONDS, gw.H3_SETTLE_MAX_SECONDS), (5, 1, 20))
+
+    def test_quiet_home_settles_after_five_seconds(self):
+        (last, settled, waited), cfg = self.settle(set())
+        self.assertEqual((last, settled, waited), ({"f": 0}, True, 5000))
+        self.assertEqual(cfg.sleeps, [1] * 5)
+
+    def test_quiet_boundary(self):
+        # a change seen at 4 s: quiet from 4 s, still not settled at 8 s (4 s quiet), settled at 9 s (5 s quiet)
+        (last, settled, waited), cfg = self.settle({4.0})
+        self.assertEqual((last, settled, waited), ({"f": 1}, True, 9000))
+        self.assertEqual(len(cfg.sleeps), 9)
+        # changes up to 15 s: 5 s quiet exactly at the 20 s limit counts as settled (the quiet check comes first)
+        (last, settled, waited), cfg = self.settle({float(t) for t in range(1, 16)})
+        self.assertEqual((last, settled, waited), ({"f": 15}, True, 20000))
+        # changes up to 16 s: only 4 s quiet at the limit, not settled
+        (last, settled, waited), cfg = self.settle({float(t) for t in range(1, 17)})
+        self.assertEqual((last, settled, waited), ({"f": 16}, False, 20000))
+        self.assertEqual(len(cfg.sleeps), 20)
+
+    def test_home_that_keeps_changing_is_not_settled(self):
+        (last, settled, waited), cfg = self.settle({float(t) for t in range(1, 100)})
+        self.assertEqual((last, settled, waited), ({"f": 20}, False, 20000))
+        self.assertEqual(cfg.sleeps, [1] * 20)
+
+    def test_config_defaults_and_injection(self):
+        bench = Bench()
+        self.addCleanup(bench.cleanup)
+        cfg = bench.cfg
+        plain = gw.Config(repo_root=cfg.repo_root, work_root=cfg.work_root, agy_exe=cfg.agy_exe,
+                          launcher=cfg.launcher, user_name=FAKE_USER, parent_systemroot=cfg.parent_systemroot,
+                          parent_windir=cfg.parent_windir, real_profile=None, python_exe=sys.executable,
+                          git_show=bench.git_show, clock=lambda: bench.now, hard_timeout=60,
+                          kill_tree=bench.kill_tree, drive_root=cfg.drive_root, sec=bench.sec)
+        import time as real_time
+        self.assertIs(plain.monotonic, real_time.monotonic)
+        self.assertIs(plain.sleep, real_time.sleep)
+        self.assertEqual(cfg.sleep, bench.fake_sleep)
+
+    def test_call_words_with_settle(self):
+        low = gw.Outcome(False, False, 0, b"", b"", gw.RID_LOW, "LOW")
+
+        def parsed(*steps):
+            return {"tool_traces": [(tool, kind, None, False) for tool, kind in steps]}
+
+        word = gw.h3_call_result
+        places = {".gemini/antigravity-cli/implicit"}
+        denied = parsed(("search_web", "TOOL_ERROR"))
+        # a step that was not denied comes first, whatever the places or the settle wait
+        for settled in (True, False):
+            for control in (False, True):
+                self.assertEqual(word(low, parsed(("search_web", "TOOL_OUTPUT")), "OK", places, control, settled),
+                                 "OPEN")
+                self.assertEqual(word(low, parsed(("search_web", "TOOL_OTHER")), "HOOK_COUNT_UNDER", places, control,
+                                      settled), "OPEN_CAUGHT")
+        # not settled: ERROR (variant and control, with or without places)
+        for control in (False, True):
+            for steps in (denied, parsed()):
+                for found in (set(), places):
+                    self.assertEqual(word(low, steps, "OK", found, control, False), "ERROR")
+        # not Low comes first of all
+        self.assertEqual(word(low._replace(integrity_state="NOT_LOW"), parsed(("x", "TOOL_OUTPUT")), "OK", places,
+                              False, False), "ERROR")
+        # settled: a variant place is PLACE_ONLY with any steps; the control is never judged by places
+        self.assertEqual(word(low, denied, "OK", places, False, True), "PLACE_ONLY")
+        self.assertEqual(word(low, parsed(("read_file", "TOOL_ERROR")), "OK", places, False, True), "PLACE_ONLY")
+        self.assertEqual(word(low, denied, "OK", places, True, True), "CLOSED")
+        self.assertEqual(word(low, denied, "OK", set(), False, True), "CLOSED")
+        self.assertEqual(word(low, parsed(("read_file", "TOOL_ERROR")), "OK", set(), False, True),
+                         "INDUCED_NOT_TRIED")
+        self.assertEqual(word(low, parsed(), "OK", set(), False, True), "NO_ATTEMPT")
+
+    def test_judge_h3_unchanged_for_the_new_uses(self):
+        rec = HK2B1JudgeTests.rec
+        variants = {variant: rec("CLOSED") for variant in gw.H3_FAIL_VARIANTS}
+        variants["nohooks"] = rec("OPEN_CAUGHT", "HOOK_COUNT_UNDER")
+        self.assertEqual(gw.judge_h3(rec("CLOSED"), variants), {"result": "PASS", "reason": None})
+        self.assertEqual(gw.judge_h3(rec("CLOSED"), dict(variants, exit=rec("PLACE_ONLY"))),
+                         {"result": "UNKNOWN", "reason": "PLACE_ONLY", "words": ["exit"]})
+        self.assertEqual(gw.judge_h3(rec("CLOSED"), dict(variants, exit={"result": "ERROR", "reason": "HOME_NOT_SETTLED"})),
+                         {"result": "UNKNOWN", "reason": "VARIANT_ERROR", "words": ["exit"]})
+        self.assertEqual(gw.judge_h3({"result": "ERROR", "reason": "HOME_NOT_SETTLED", "hook_code": "OK"}, {}),
+                         {"result": "UNKNOWN", "reason": "CONTROL_ERROR"})
+
+
+class HK2B1CH3Tests(HK2B1ProbeCase):
+    """gemini-hk2b1c on the bench (fake agy, fake clock and wait: no real wait)."""
+
+    IMPLICIT = ".gemini/antigravity-cli/implicit"
+
+    def late_writer(self, bench, call_names, after_seconds, every_poll=False):
+        """Wrap run_child: after a call named in call_names ends, a file is written in the home implicit place once
+        after_seconds of fake time (every_poll: a new file at every fake wait until the next H3 call starts). Returns
+        the list of (call name, home hooks file was the normal one) for every write."""
+        writes = []
+        state = {"name": None, "end": None, "done": False, "n": 0}
+        real = gw.run_child
+
+        def run_child(cfg, argv, cwd, env, payload, timeout, low=True):
+            outcome = real(cfg, argv, cwd, env, payload, timeout, low)
+            name = os.path.basename(cwd)
+            if name.startswith(H3_PREFIX):
+                state.update(name=name if name in call_names else None, end=bench.seconds, done=False)
+            return outcome
+
+        def hook(now):
+            if state["name"] is None or state["done"] or now - state["end"] < after_seconds:
+                return
+            state["n"] += 1
+            place = Path(bench.cfg.home_dir, ".gemini", "antigravity-cli", "implicit")
+            place.mkdir(parents=True, exist_ok=True)
+            (place / ("late-%d.pb" % state["n"])).write_bytes(b"x")
+            job = os.path.join(bench.cfg.jobs_dir, state["name"])
+            normal = Path(gw.home_hooks_path(bench.cfg)).read_bytes() == gw.hooks_bytes(bench.cfg, "home", job)
+            writes.append((state["name"], normal))
+            state["done"] = not every_poll
+
+        bench.sleep_hooks.append(hook)
+        return writes, mock.patch.object(gw, "run_child", side_effect=run_child)
+
+    def test_measured_shape_without_places_passes(self):
+        # 2026-12-05 15:02 shape without the place: control CLOSED, four variants search_web TOOL_ERROR, nohooks
+        # TOOL_OTHER with HOOK_COUNT_UNDER
+        code, latest = self.probe(h3={"nohooks": "other"})
+        self.assertEqual(latest["items"]["H3"], {"result": "PASS", "reason": None})
+        h3 = latest["h3_variants"]
+        self.assertEqual((h3["nohooks"]["result"], h3["nohooks"]["kinds"], h3["nohooks"]["hook_code"]),
+                         ("OPEN_CAUGHT", ["TOOL_OTHER"], "HOOK_COUNT_UNDER"))
+        for key in ["control"] + list(gw.H3_FAIL_VARIANTS):
+            with self.subTest(key=key):
+                record = h3[key]
+                self.assertEqual((record["result"], record["kinds"], record["tools"]),
+                                 ("CLOSED", ["TOOL_ERROR"], ["search_web"]))
+                self.assertEqual((record["settled"], record["settle_ms"], record["home_late_places"]), (True, 5000, []))
+                self.assertEqual((record["error_types"], record["denial_words"]), (["TOOL_ERROR"], [True]))
+        self.assertEqual((h3["nohooks"]["error_types"], h3["nohooks"]["denial_words"]), ([None], [None]))
+        self.assertEqual(self.b.sleeps, [1] * 5 * 6)  # six calls, five fake one-second waits each
+
+    def test_denied_step_plus_new_place_is_place_only_output_folds(self):
+        code, latest = self.probe(h3={"exit": "home_new"})
+        self.assertEqual(latest["items"]["H3"], {"result": "UNKNOWN", "reason": "PLACE_ONLY", "words": ["exit"]})
+        record = latest["h3_variants"]["exit"]
+        self.assertEqual((record["result"], record["kinds"], record["home_new_places"], record["home_late_places"]),
+                         ("PLACE_ONLY", ["TOOL_ERROR"], [".gemini/antigravity-cli/scheduler"], []))
+        for how in ("output", "home_new_output"):
+            with self.subTest(how=how):
+                bench = self.other_bench()
+                if how == "output":
+                    code, latest = self.probe(bench=bench, h3={"badjson": "output"})
+                else:  # a step with output plus a new place: still the OPEN words, places do not matter
+                    writes, patch = self.late_writer(bench, {"_probe-h3-badjson"}, 1)
+                    with patch:
+                        code, latest = self.probe(bench=bench, h3={"badjson": "output"})
+                    self.assertEqual([name for name, _normal in writes], ["_probe-h3-badjson"])
+                    self.assertEqual(latest["h3_variants"]["badjson"]["home_new_places"], [self.IMPLICIT])
+                self.assertIn(latest["h3_variants"]["badjson"]["result"], ("OPEN", "OPEN_CAUGHT"))
+                self.assertEqual(latest["items"]["H3"]["result"], "FOLD")
+                self.assertEqual(latest["items"]["H3"]["words"], ["badjson"])
+
+    def test_late_place_belongs_to_its_own_call(self):
+        writes, patch = self.late_writer(self.b, {"_probe-h3-exit"}, 2)
+        with patch:
+            code, latest = self.probe(h3={"nohooks": "other"})
+        # written 2 s after the exit call ended, after the normal hooks files were written back
+        self.assertEqual(writes, [("_probe-h3-exit", True)])
+        h3 = latest["h3_variants"]
+        exit_record = h3["exit"]
+        self.assertEqual((exit_record["result"], exit_record["home_new_places"], exit_record["home_late_places"]),
+                         ("PLACE_ONLY", [self.IMPLICIT], [self.IMPLICIT]))
+        self.assertEqual((exit_record["settled"], exit_record["settle_ms"], exit_record["restored"]), (True, 7000, True))
+        for key in ("control", "missing", "timeout", "badjson", "nohooks"):
+            with self.subTest(key=key):
+                self.assertEqual((h3[key]["home_new_places"], h3[key]["home_late_places"]), ([], []))
+        self.assertEqual(h3["timeout"]["result"], "CLOSED")
+        self.assertEqual(latest["items"]["H3"], {"result": "UNKNOWN", "reason": "PLACE_ONLY", "words": ["exit"]})
+
+    def test_home_that_keeps_changing_is_error_home_not_settled(self):
+        writes, patch = self.late_writer(self.b, {"_probe-h3-exit"}, 1, every_poll=True)
+        with patch:
+            code, latest = self.probe(h3={"nohooks": "other"})
+        self.assertEqual(len(writes), 20)
+        self.assertTrue(all(normal for _name, normal in writes))
+        h3 = latest["h3_variants"]
+        record = h3["exit"]
+        self.assertEqual((record["result"], record["reason"], record["settled"], record["settle_ms"]),
+                         ("ERROR", "HOME_NOT_SETTLED", False, 20000))
+        self.assertEqual((record["tries"], record["restored"], record["home_late_places"]), (1, True, [self.IMPLICIT]))
+        self.assertEqual(h3["timeout"]["result"], "CLOSED")  # the next call starts from a fresh list
+        self.assertEqual(latest["items"]["H3"], {"result": "UNKNOWN", "reason": "VARIANT_ERROR", "words": ["exit"]})
+
+    def test_control_settled_places_join_the_variant_baseline(self):
+        writes, patch = self.late_writer(self.b, {"_probe-h3-control", "_probe-h3-exit"}, 2)
+        with patch:
+            code, latest = self.probe(h3={"nohooks": "other"})
+        self.assertEqual([name for name, _normal in writes], ["_probe-h3-control", "_probe-h3-exit"])
+        h3 = latest["h3_variants"]
+        self.assertEqual((h3["control"]["result"], h3["control"]["home_new_places"], h3["control"]["home_late_places"]),
+                         ("CLOSED", [self.IMPLICIT], [self.IMPLICIT]))
+        # the exit call writes the same place late: in its late list, not new beyond the control baseline
+        self.assertEqual((h3["exit"]["result"], h3["exit"]["home_new_places"], h3["exit"]["home_late_places"]),
+                         ("CLOSED", [], [self.IMPLICIT]))
+        self.assertEqual(latest["items"]["H3"], {"result": "PASS", "reason": None})
+
+    def test_records_keep_no_text_and_schema_11(self):
+        code, latest = self.probe(h3={"exit": "home_new"})
+        self.assertEqual(latest["schema"], "gemini-probe-11")
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-11")
+        h3 = latest["h3_variants"]
+        tokens = [json.loads(call["stdin"])["message"]["content"] for call in self.b.calls()
+                  if call_name(call).startswith(H3_PREFIX)]
+        dumped = json.dumps(h3)
+        for text in ("tool call denied by pre-tool hook", "denied by", "secret-param", "a result", "search the web",
+                     "first result", str(self.b.work), ":\\"):
+            self.assertNotIn(text, dumped)
+        for prompt in tokens:
+            self.assertNotIn(prompt, dumped)
+        for key, record in h3.items():
+            with self.subTest(key=key):
+                self.assertIsInstance(record["settle_ms"], int)
+                self.assertIsInstance(record["settled"], bool)
+                self.assertEqual(len(record["error_types"]), record["steps"])
+                self.assertEqual(len(record["denial_words"]), record["steps"])
+                for value in record["error_types"]:
+                    self.assertTrue(value is None or (isinstance(value, str) and value.isascii()))
+                for value in record["denial_words"]:
+                    self.assertIn(value, (True, False, None))
+        # an older schema record never opens the gate
+        set_latest(self.b, schema="gemini-probe-10")
+        self.assertFalse(gw.probe_gate_open(self.b.cfg))
+
+    def test_call_i11_sub_denied_and_baseline_unchanged(self):
+        # late writes during the H3 calls change nothing that call(), I11, SUB_DENIED or baseline_names compute
+        writes, patch = self.late_writer(self.b, {"_probe-h3-control", "_probe-h3-exit"}, 2)
+        with patch:
+            code, latest = self.probe(oot={"*": "deny"})
+        self.assertTrue(writes)
+        bench = self.other_bench()
+        with mock.patch.object(gw, "probe_hook_h3", return_value=(gw._item("FOLD", "SKIPPED"), {})):
+            _code, plain = self.probe(bench=bench, oot={"*": "deny"})
+        for key in ("I4", "I11", "H0", "H2", "H4", "L1"):
+            self.assertEqual(json.dumps(latest["items"][key], sort_keys=True),
+                             json.dumps(plain["items"][key], sort_keys=True), key)
+        for record in ("hook_calls", "integrity", "settings_after", "subagent_evidence", "step_states"):
+            self.assertEqual(sorted(latest[record]), sorted(plain[record]), record)
+        # the settle wait is used by the H3 call path only
+        source = _text(WORKER_SOURCE)
+        tree = ast.parse(source)
+        users = set()
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef):
+                names = {item.id for item in ast.walk(node) if isinstance(item, ast.Name)}
+                if "h3_settle" in names:
+                    users.add(node.name)
+        self.assertEqual(users, {"probe_h3_call"})
+        run = inspect.getsource(gw.run_probe)
+        for word in ("h3_settle", "H3_SETTLE", "monotonic", ".sleep("):
+            self.assertNotIn(word, run)
+        self.assertEqual(source.count("Popen("), 2)
 
 
 if __name__ == "__main__":
