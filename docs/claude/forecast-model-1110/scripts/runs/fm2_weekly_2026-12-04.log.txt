@@ -1,0 +1,27 @@
+{'stem': 'XLE', 'class': 'sector', 'first': '1998-12-22', 'last': '2026-12-04', 'rows': 7031, 'n_forecasts': 3465, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'XLF', 'class': 'sector', 'first': '1998-12-22', 'last': '2026-12-04', 'rows': 7031, 'n_forecasts': 3465, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'XLV', 'class': 'sector', 'first': '1998-12-22', 'last': '2026-12-04', 'rows': 7031, 'n_forecasts': 3465, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'XLI', 'class': 'sector', 'first': '1998-12-22', 'last': '2026-12-04', 'rows': 7031, 'n_forecasts': 3465, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'XLP', 'class': 'sector', 'first': '1998-12-22', 'last': '2026-12-04', 'rows': 7031, 'n_forecasts': 3465, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'XLU', 'class': 'sector', 'first': '1998-12-22', 'last': '2026-12-04', 'rows': 7031, 'n_forecasts': 3465, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'XLY', 'class': 'sector', 'first': '1998-12-22', 'last': '2026-12-04', 'rows': 7031, 'n_forecasts': 3465, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'XLB', 'class': 'sector', 'first': '1998-12-22', 'last': '2026-12-04', 'rows': 7031, 'n_forecasts': 3465, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'IWM', 'class': 'smallcap', 'first': '2000-05-26', 'last': '2026-12-04', 'rows': 6671, 'n_forecasts': 3249, 'days_abs_ret_gt_30pct': 0}
+{'stem': '_N225', 'class': 'intl', 'first': '1965-01-05', 'last': '2026-12-04', 'rows': 15220, 'n_forecasts': 3957, 'days_abs_ret_gt_30pct': 0}
+{'stem': '_GDAXI', 'class': 'intl', 'first': '1987-12-30', 'last': '2026-12-04', 'rows': 9847, 'n_forecasts': 4104, 'days_abs_ret_gt_30pct': 0}
+{'stem': '_FTSE', 'class': 'intl', 'first': '1984-01-03', 'last': '2026-12-04', 'rows': 10845, 'n_forecasts': 4083, 'days_abs_ret_gt_30pct': 0}
+{'stem': '_HSI', 'class': 'intl', 'first': '1986-12-31', 'last': '2026-12-04', 'rows': 9855, 'n_forecasts': 3981, 'days_abs_ret_gt_30pct': 1}
+{'stem': '_KS11', 'class': 'intl', 'first': '1996-12-11', 'last': '2026-12-04', 'rows': 7380, 'n_forecasts': 3672, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'MU', 'class': 'stock', 'first': '1984-06-01', 'last': '2026-12-04', 'rows': 10711, 'n_forecasts': 4065, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'AMD', 'class': 'stock', 'first': '1980-03-17', 'last': '2026-12-04', 'rows': 11776, 'n_forecasts': 4065, 'days_abs_ret_gt_30pct': 6}
+{'stem': 'PWR', 'class': 'stock', 'first': '1998-02-12', 'last': '2026-12-04', 'rows': 7248, 'n_forecasts': 3594, 'days_abs_ret_gt_30pct': 4}
+{'stem': 'NVDA', 'class': 'stock', 'first': '1999-01-22', 'last': '2026-12-04', 'rows': 7011, 'n_forecasts': 3453, 'days_abs_ret_gt_30pct': 5}
+{'stem': 'MSFT', 'class': 'stock', 'first': '1986-03-13', 'last': '2026-12-04', 'rows': 10262, 'n_forecasts': 4065, 'days_abs_ret_gt_30pct': 1}
+{'stem': 'AMZN', 'class': 'stock', 'first': '1997-05-15', 'last': '2026-12-04', 'rows': 7436, 'n_forecasts': 3708, 'days_abs_ret_gt_30pct': 0}
+asof 2026-12-04 | new forecast lines 9 | new score lines 0
+ pool forward h=20 {'n_matured': 0, 'n_issued': 75, 'status': 'candidate', 'judgement': 'insufficient_sample', 'weeks_needed': 104}
+ pool forward h=60 {'n_matured': 0, 'n_issued': 75, 'status': 'candidate', 'judgement': 'insufficient_sample', 'weeks_needed': 208}
+ pool forward h=250 {'n_matured': 0, 'n_issued': 75, 'status': 'baseline_only', 'judgement': 'not_judged'}
+written scripts/runs/fm2_weekly_2026-12-04.json
+exit 0
+ledger lines written_at 2026-12-05 14:06:01~02 KST (fetch 14:03:41 KST)

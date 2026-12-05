@@ -2,3 +2,4 @@
 {"snap_day": "2026-11-11", "file": "2026-11-11.json.gz", "sha256": "a89d7b5acb47aa56fdc6a4f11f66befd7a8e9b418925901ab12e8b4930af9114", "bytes": 103638, "symbols": 19, "failed": [], "fetched_at": "2026-11-12 15:03:39 KST"}
 {"snap_day": "2026-11-13", "file": "2026-11-13.json.gz", "sha256": "f952442409be0c9a2ca04a04ecdb73c31c267ae7e7eb293551e8547a15276817", "bytes": 187690, "symbols": 19, "failed": [], "fetched_at": "2026-11-14 13:03:19 KST"}
 {"snap_day": "2026-11-27", "file": "2026-11-27.json.gz", "sha256": "85be1592080e730cf0d19cb2a9c99fa8849a9e26a83e1e5ee0bcac7c0e5e38f8", "bytes": 185066, "symbols": 19, "failed": [], "fetched_at": "2026-11-28 13:03:33 KST"}
+{"snap_day": "2026-12-04", "file": "2026-12-04.json.gz", "sha256": "9e5d900496f7a1f32b0ec292fd1f69e32245398802dd7ebdce3d837c59dca661", "bytes": 201645, "symbols": 19, "failed": [], "fetched_at": "2026-12-05 13:02:48 KST"}
