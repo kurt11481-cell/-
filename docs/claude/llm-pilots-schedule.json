@@ -1,8 +1,8 @@
 {
   "iccheck": {
-    "enabled": true,
-    "approved_ref": "card cmsg_0137MRzn9nuDvvQmVxm6WeX9UfWGFixKfn53UB3X6dWH1P proposal cmsg_0137MRzn9nuDvvQmVxm6WeX9EqkMxKME1DfAY9ADYjDbuK option A by user_01KuMGKfZu1SBYxtMmg4vAiH",
-    "approved_kst": "2026-11-07 16:18:55 KST"
+    "enabled": false,
+    "approved_ref": "off card cmsg_0137MRzn9nuDvvQmVxm6WeX9QYTrdKxPdvVSyHruqnHYJ2 option A by user_01KuMGKfZu1SBYxtMmg4vAiH (on card cmsg_0137MRzn9nuDvvQmVxm6WeX9UfWGFixKfn53UB3X6dWH1P)",
+    "approved_kst": "2026-12-07 07:32:02 KST"
   },
   "srccheck-submit": {
     "enabled": true,

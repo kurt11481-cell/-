@@ -2,7 +2,7 @@
 id: llm-iccheck-score
 type: record
 status: current
-as_of: 2026-11-18
+as_of: 2026-12-07
 tickers: [ALL]
 evidence_grade: n/a (시범 채점 기록)
 summary: API 시범 1(llm-iccheck, 기록 대조 검토자) 10거래일 채점 기록. 발견마다 원문으로 대조해 맞음/틀림을 매기고, 합격 기준(api-pilots-2026-11-06.md 4절 시범 1)으로 켜기·끄기·연장을 정한다.
@@ -77,3 +77,10 @@ summary: API 시범 1(llm-iccheck, 기록 대조 검토자) 10거래일 채점 �
   4. 스스로 '어긋남 아님'이라고 쓴 것을 발견으로 낸다(2건).
 - 지금 위치: 6거래일, 맞은 비율 14%. 1절 기준은 10거래일 뒤에 판정하므로 지금은 바꾸지 않는다. 이대로면 '끈다(< 50%)' 쪽이다. 남은 4거래일은 11/19~11/24 기록.
 - 조치: 맞음 2건(PLTR 낡은 꼬리표 · '일정 미확인' 통과)은 통합점검 주인 쪽에 알린다. 지시문·입력은 바꾸지 않는다(1절).
+
+## 5. 판정 — 끈다 (2026-12-07)
+- 남은 거래일 11/19·20·21·24의 발견은 4·3·4·3건(14건)이다. 14건이 모두 맞아도 (3 + 14) / (21 + 14) = 17/35 = 48.6%로 1절 기준 '< 50%면 끈다'에 걸린다. 남은 날을 하나씩 채점해도 판정은 바뀌지 않으므로 채점하지 않았다(code-review-2026-12-06.md 1절 M-2).
+- 판정이 11/24 뒤로 밀린 동안에도 실행기는 매일 07:30 KST에 돌았다(workspace/outputs/llm/iccheck/ 12/07 폴더까지).
+- 사장 결정: 2026-12-07 07:32:02 KST 결정 카드 cmsg_0137MRzn9nuDvvQmVxm6WeX9QYTrdKxPdvVSyHruqnHYJ2("LLM 기록 대조 검토자(iccheck) 시범을 사전 등록 기준대로 끌까요?") 'A 끄기', 누른 계정 user_01KuMGKfZu1SBYxtMmg4vAiH, 사장실 회사PC 스레드 '회사 시스템 전체 코드 리뷰'.
+- 조치: docs/claude/llm-pilots-schedule.json iccheck `enabled: false`(approved_ref 'off card … (on card cmsg_0137MRzn9nuDvvQmVxm6WeX9UfWGFixKfn53UB3X6dWH1P)'). 실행기는 HEAD 커밋본만 읽으므로 그날 23:30 문서 커밋 뒤 12/8 07:30부터 돌지 않는다. 코드·지시문·다른 시범(news·pdfcmp·srccheck)은 바꾸지 않는다.
+- 남는 것: 맞음 3건을 통합점검 쪽에 전했는지는 확인 필요(3·4절 조치 줄). 다시 켜려면 3·4절 '틀린 지적의 공통 원인'(pre-open 입력 없음 등)을 고친 새 시범으로 따로 제안한다.
