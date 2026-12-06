@@ -2,18 +2,22 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import io
 import json
+import re
 import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_ROOT = ROOT / "manage-us-stock-strategy/scripts"
 sys.path.insert(0, str(SCRIPT_ROOT))
 
+import sec_official_event_intake
 from sec_official_event_intake import (
     DEFAULT_RULES_PATH,
     EVENTS_SCHEMA,
@@ -35,6 +39,7 @@ from sec_official_event_intake import (
     parse_ticker_association,
     render_dashboard_html,
     render_dashboard_markdown,
+    resolve_watchlist_rules,
     route_materiality,
     run_pipeline,
     sort_dashboard_events,
@@ -46,6 +51,52 @@ from validation_common import file_hash, load_json, validate_instance
 
 FIXTURE_ROOT = ROOT / "manage-us-stock-strategy/tests/fixtures/sec"
 DECISION_AS_OF = datetime(2026, 8, 30, 1, 0, tzinfo=timezone.utc)
+# The repository rules file resolves its watchlist from the registry and the portfolio state.
+# Tests never read those real files: existing tests use this fixed-list rules constant (the three
+# fixed keys with the values the rules file held before sec-feed-sync), and the dynamic tests use
+# fake registry/state files in a temporary directory.
+REPO_RULES = load_json(DEFAULT_RULES_PATH)
+FIXED_WATCHLIST_GROUPS = {
+    "corporate_watchlist": ["MRVL", "NBIS", "MU", "BE", "DELL", "PWR", "LITE"],
+    "holdings": ["MRVL", "NBIS"],
+    "watch": ["MU", "BE", "DELL", "PWR", "LITE"],
+}
+FIXED_RULES = {
+    **{key: value for key, value in REPO_RULES.items() if key != "dynamic_watchlist"},
+    **FIXED_WATCHLIST_GROUPS,
+}
+EXPECTED_DYNAMIC_BLOCK = {
+    "mode": "REGISTRY_AND_STATE_V1",
+    "always": ["MRVL", "NBIS"],
+    "exclude_holdings": ["MVLL", "SOXL", "TQQQ", "DRAM", "QQQ"],
+}
+USER_AGENT = "GuardedPortfolioManager/0.1 test-contact@example.invalid"
+
+
+def write_fake_registry(path: Path, codes: list) -> Path:
+    path.write_text(json.dumps({
+        "schema": "watchlist-registry/v1",
+        "members": [{"code": code, "name": f"fake {index}"} for index, code in enumerate(codes)],
+        "candidates": [{"code": "ZZZ"}],
+    }), encoding="utf-8")
+    return path
+
+
+def write_fake_state(path: Path, holdings: object) -> Path:
+    path.write_text(json.dumps({"last_updated_at": "2026-08-29T00:00:00+00:00", "holdings": holdings}), encoding="utf-8")
+    return path
+
+
+def integrated_check_expected(registry_path: Path, state_path: Path) -> set:
+    """integrated-check-prompt-v3.12.24-2026-12-04.txt lines 79-83, copied with paths as arguments."""
+    # Same expression text; open() returns an in-memory copy so no file handle stays open on Windows.
+    open = lambda path, encoding: io.StringIO(Path(path).read_text(encoding=encoding))  # noqa: A001
+    reg = json.load(open(registry_path, encoding="utf-8"))
+
+    def _h():
+        try: return {k for k, v in (json.load(open(state_path, encoding="utf-8")).get("holdings") or {}).items() if v and k not in ("MVLL", "SOXL", "TQQQ", "DRAM", "QQQ")}
+        except Exception: return set()
+    return {"MRVL", "NBIS"} | {x["code"] for x in reg["members"]} | _h()
 
 
 class FakeClock:
@@ -64,7 +115,7 @@ class FakeClock:
 class SecOfficialEventIntakeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.rules = load_json(DEFAULT_RULES_PATH)
+        cls.rules = copy.deepcopy(FIXED_RULES)
         cls.association = load_json(FIXTURE_ROOT / "company_tickers_exchange.synthetic.json")
         cls.mrvl_submission = load_json(FIXTURE_ROOT / "MRVL.submissions.synthetic.json")
 
@@ -90,7 +141,9 @@ class SecOfficialEventIntakeTests(unittest.TestCase):
         recent["accessionNumber"] = [item.replace("0001835632", cik) for item in recent["accessionNumber"]]
         return value
 
-    def make_adapter(self, *, fail_ticker: str | None = None, max_retries: int = 0) -> SecAdapter:
+    def make_adapter(
+        self, *, fail_ticker: str | None = None, max_retries: int = 0, requested: list[str] | None = None
+    ) -> SecAdapter:
         association_bytes = (FIXTURE_ROOT / "company_tickers_exchange.synthetic.json").read_bytes()
         by_cik = {
             str(row[0]).zfill(10): (str(row[2]), str(row[1]))
@@ -103,6 +156,8 @@ class SecOfficialEventIntakeTests(unittest.TestCase):
                 return 200, {"Content-Type": "application/json", "ETag": "synthetic"}, association_bytes
             cik = url.split("CIK", 1)[1].split(".json", 1)[0]
             ticker, name = by_cik[cik]
+            if requested is not None:
+                requested.append(ticker)
             if ticker == fail_ticker:
                 return 503, {"Content-Type": "application/json"}, b"{}"
             payload = self.build_submission(ticker, cik, name)
@@ -117,16 +172,33 @@ class SecOfficialEventIntakeTests(unittest.TestCase):
             max_retries=max_retries,
         )
 
-    def run_mock_pipeline(self, base: Path, *, run_id: str = "sec-test", fail_ticker: str | None = None) -> tuple[dict, Path, Path, Path]:
+    def run_mock_pipeline(
+        self,
+        base: Path,
+        *,
+        run_id: str = "sec-test",
+        fail_ticker: str | None = None,
+        rules: dict | None = None,
+        registry_path: Path | None = None,
+        holdings: dict | None = None,
+        requested: list[str] | None = None,
+    ) -> tuple[dict, Path, Path, Path]:
         portfolio = base / "portfolio_state.json"
         policy = base / "alert_policy.json"
-        portfolio.write_text(json.dumps({"last_updated_at": "2026-08-29T00:00:00+00:00"}), encoding="utf-8")
+        state: dict = {"last_updated_at": "2026-08-29T00:00:00+00:00"}
+        if holdings is not None:
+            state["holdings"] = holdings
+        portfolio.write_text(json.dumps(state), encoding="utf-8")
         policy.write_text(json.dumps({"schema_version": "test"}), encoding="utf-8")
+        rules_path = base / "rules.json"
+        rules_path.write_text(json.dumps(FIXED_RULES if rules is None else rules), encoding="utf-8")
         manifest = run_pipeline(
             output_root=base / "outputs",
             run_id=run_id,
             decision_as_of=DECISION_AS_OF,
-            adapter=self.make_adapter(fail_ticker=fail_ticker),
+            adapter=self.make_adapter(fail_ticker=fail_ticker, requested=requested),
+            rules_path=rules_path,
+            registry_path=registry_path if registry_path is not None else base / "no-registry.json",
             portfolio_artifact_root=base / "portfolio-artifacts",
             portfolio_path=portfolio,
             policy_path=policy,
@@ -176,6 +248,7 @@ class SecOfficialEventIntakeTests(unittest.TestCase):
             "ownership_coverage": "PARTIAL",
             "company_status": {ticker: "PASS" for ticker in ("MRVL", "NBIS", "MU", "BE", "DELL", "PWR", "LITE")},
             "scheduled_summary": scheduled_summary,
+            "rules": self.rules,
         }
         return render_dashboard_markdown(**model), render_dashboard_html(model)
 
@@ -466,7 +539,7 @@ class SecOfficialEventIntakeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             manifest, run_dir, _, _ = self.run_mock_pipeline(Path(directory))
             self.assertEqual(file_hash(Path(__file__).parents[1] / "scripts/sec_official_event_intake.py"), manifest["implementation_hashes"]["sec_official_event_intake.py"])
-            self.assertEqual(file_hash(DEFAULT_RULES_PATH), next(iter(manifest["rules_hashes"].values())))
+            self.assertEqual(file_hash(Path(directory) / "rules.json"), next(iter(manifest["rules_hashes"].values())))
             self.assertFalse(validate_instance(load_json(run_dir / "normalized-events.json"), EVENTS_SCHEMA))
             self.assertFalse(validate_instance(load_json(run_dir / "validation-report.json"), VALIDATION_SCHEMA))
             self.assertFalse(validate_instance(manifest, MANIFEST_SCHEMA))
@@ -761,6 +834,168 @@ class SecOfficialEventIntakeTests(unittest.TestCase):
             self.assertIsNone(manifest["execution_quantity"])
             self.assertFalse(manifest["automatic_order"])
             self.assertEqual(before, {"portfolio": file_hash(portfolio), "policy": file_hash(policy)})
+
+    # sec-feed-sync: watchlist computed per run from registry members, held stocks and MRVL/NBIS.
+
+    def resolve_with(self, base: Path, codes: list, holdings: object, rules: dict | None = None) -> dict:
+        registry = write_fake_registry(base / "watchlist-registry.json", codes)
+        state = write_fake_state(base / "portfolio_state.json", holdings)
+        return resolve_watchlist_rules(
+            copy.deepcopy(REPO_RULES if rules is None else rules), registry_path=registry, portfolio_path=state
+        )
+
+    def test_repo_rules_file_uses_dynamic_watchlist_block(self) -> None:
+        rules = json.loads(DEFAULT_RULES_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(EXPECTED_DYNAMIC_BLOCK, rules["dynamic_watchlist"])
+        for key in ("corporate_watchlist", "holdings", "watch"):
+            self.assertNotIn(key, rules)
+        for key in ("root_theses", "derived_relations", "deferred_symbols", "forms_of_interest", "material_8k_items"):
+            self.assertIn(key, rules)
+        self.assertEqual({"MRVL": {"leveraged_vehicle": "MVLL", "relation_status": "DERIVED_MAPPING_NOT_ENTITY_EQUIVALENCE"}}, rules["derived_relations"])
+        self.assertEqual({"SOXL": "DEFERRED_TO_SECTOR_OR_FUND_SOURCE"}, rules["deferred_symbols"])
+
+    def test_dynamic_watchlist_matches_integrated_check_expression(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            resolved = self.resolve_with(base, ["PANW", "DELL", "PWR", "PLTR", "NET"], {"BE": 1, "LITE": 1, "SOXL": 1})
+            watchlist, holdings, watch = validated_watchlist_groups(resolved)
+            self.assertEqual({"MRVL", "NBIS", "PANW", "DELL", "PWR", "PLTR", "NET", "BE", "LITE"}, set(watchlist))
+            self.assertEqual(["MRVL", "NBIS", "DELL", "NET", "PANW", "PLTR", "PWR", "BE", "LITE"], watchlist)
+            self.assertEqual(["MRVL", "NBIS"], watchlist[:2])
+            self.assertEqual(["BE", "LITE"], holdings)
+            self.assertEqual(["MRVL", "NBIS", "DELL", "NET", "PANW", "PLTR", "PWR"], watch)
+            self.assertNotIn("SOXL", watchlist)
+            expected = integrated_check_expected(base / "watchlist-registry.json", base / "portfolio_state.json")
+            self.assertEqual(expected, set(watchlist))
+            # Routing follows the computed groups: held BE is HOLDING, MRVL without MVLL is WATCHLIST.
+            self.assertEqual(
+                ("HIGH", "HOLDING", "ASSET_REVIEW_REQUIRED"),
+                route_materiality(ticker="BE", form="8-K", event_type="CURRENT_REPORT", items=["2.02"], rules=resolved),
+            )
+            self.assertEqual(
+                ("HIGH", "WATCHLIST", "WATCH"),
+                route_materiality(ticker="MRVL", form="8-K", event_type="CURRENT_REPORT", items=["2.02"], rules=resolved),
+            )
+
+    def test_dynamic_watchlist_derived_vehicle_overlap_order_and_deferred(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            held_vehicle = self.resolve_with(base, ["DELL"], {"MVLL": 1, "BE": 1})
+            self.assertIn("MRVL", held_vehicle["holdings"])
+            self.assertNotIn("MRVL", held_vehicle["watch"])
+            self.assertNotIn("MVLL", held_vehicle["corporate_watchlist"])
+            zero_vehicle = self.resolve_with(base, ["DELL"], {"MVLL": 0, "BE": 1})
+            self.assertIn("MRVL", zero_vehicle["watch"])
+            self.assertNotIn("MRVL", zero_vehicle["holdings"])
+            overlap = self.resolve_with(base, ["MRVL", " nbis ", "DELL", "SOXL"], {"NBIS": 1, "SOXL": 1})
+            self.assertEqual(["MRVL", "NBIS", "DELL"], overlap["corporate_watchlist"])
+            self.assertEqual(["NBIS"], overlap["holdings"])
+            self.assertEqual(["MRVL", "DELL"], overlap["watch"])
+            forward = self.resolve_with(base, ["PANW", "DELL", "PWR", "PLTR", "NET"], {"BE": 1, "LITE": 1})
+            reverse = self.resolve_with(base, ["NET", "PLTR", "PWR", "DELL", "PANW"], {"LITE": 1, "BE": 1})
+            for key in ("corporate_watchlist", "holdings", "watch"):
+                self.assertEqual(forward[key], reverse[key])
+
+    def test_fixed_watchlist_rules_are_unchanged_without_dynamic_block(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            rules = copy.deepcopy(FIXED_RULES)
+            resolved = resolve_watchlist_rules(
+                rules, registry_path=base / "missing-registry.json", portfolio_path=base / "missing-state.json"
+            )
+            self.assertIs(rules, resolved)
+            self.assertEqual(FIXED_RULES, resolved)
+            self.assertEqual(
+                (FIXED_WATCHLIST_GROUPS["corporate_watchlist"], FIXED_WATCHLIST_GROUPS["holdings"], FIXED_WATCHLIST_GROUPS["watch"]),
+                validated_watchlist_groups(resolved),
+            )
+
+    def test_dynamic_watchlist_bad_sources_fail_closed_before_network_or_output(self) -> None:
+        good_codes = ["PANW", "DELL"]
+        good_holdings = {"BE": 1}
+        missing_key_rules = copy.deepcopy(REPO_RULES)
+        del missing_key_rules["dynamic_watchlist"]["exclude_holdings"]
+        wrong_mode_rules = copy.deepcopy(REPO_RULES)
+        wrong_mode_rules["dynamic_watchlist"]["mode"] = "SOMETHING_ELSE"
+        cases = {
+            "registry_missing": {"registry": None},
+            "registry_broken_json": {"registry_text": "{not json"},
+            "members_not_list": {"registry_text": json.dumps({"members": {"code": "PANW"}})},
+            "member_code_number": {"codes": ["PANW", 7]},
+            "member_code_shape": {"codes": ["PANW", "BAD TICKER!"]},
+            "state_missing": {"state": None},
+            "holdings_list": {"holdings": ["BE", "LITE"]},
+            "holding_code_shape": {"holdings": {"be lite": 1}},
+            "dynamic_key_missing": {"rules": missing_key_rules},
+            "dynamic_mode_wrong": {"rules": wrong_mode_rules},
+        }
+        for name, case in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                base = Path(directory)
+                registry = base / "watchlist-registry.json"
+                state = base / "portfolio_state.json"
+                if "registry_text" in case:
+                    registry.write_text(case["registry_text"], encoding="utf-8")
+                elif case.get("registry", True) is not None:
+                    write_fake_registry(registry, case.get("codes", good_codes))
+                if case.get("state", True) is not None:
+                    write_fake_state(state, case.get("holdings", good_holdings))
+                rules_path = base / "rules.json"
+                rules_path.write_text(json.dumps(case.get("rules", REPO_RULES)), encoding="utf-8")
+                calls: list[str] = []
+
+                def transport(url, headers, timeout):
+                    calls.append(url)
+                    return 200, {"Content-Type": "application/json"}, b"{}"
+
+                adapter = SecAdapter(user_agent=USER_AGENT, transport=transport)
+                with self.assertRaises(IntakeError) as context:
+                    run_pipeline(
+                        output_root=base / "outputs", run_id="dynamic-broken", decision_as_of=DECISION_AS_OF,
+                        rules_path=rules_path, registry_path=registry, adapter=adapter,
+                        portfolio_artifact_root=base / "portfolio-artifacts",
+                        portfolio_path=state, policy_path=base / "alert_policy.json",
+                    )
+                self.assertEqual("SEC_SOURCE_INVALID", context.exception.code)
+                self.assertTrue(context.exception.detail.startswith("DYNAMIC_WATCHLIST_SOURCE_INVALID:"), context.exception.detail)
+                self.assertEqual([], calls)
+                self.assertEqual(0, adapter.accounting.http_request_count)
+                self.assertFalse((base / "outputs").exists())
+
+    def test_dynamic_run_resolves_once_and_uses_one_target_list(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            registry = write_fake_registry(base / "watchlist-registry.json", ["PWR", "MU", "DELL"])
+            requested: list[str] = []
+            original = sec_official_event_intake._resolve_watchlist_rules
+            with mock.patch.object(sec_official_event_intake, "_resolve_watchlist_rules", wraps=original) as spy:
+                manifest, run_dir, _, _ = self.run_mock_pipeline(
+                    base, rules=REPO_RULES, registry_path=registry,
+                    holdings={"BE": 1, "LITE": 1, "SOXL": 1, "MVLL": 0}, requested=requested,
+                )
+            self.assertEqual(1, spy.call_count)
+            expected = ["MRVL", "NBIS", "DELL", "MU", "PWR", "BE", "LITE"]
+            self.assertEqual(expected, manifest["watchlist"])
+            self.assertEqual(expected, requested)
+            html_output = (run_dir / "dashboard.html").read_bytes().decode("utf-8-sig")
+            self.assertEqual(expected, re.findall(r"<div class='row'><strong>([^<]+)</strong>", html_output))
+            markdown = (run_dir / "dashboard.md").read_bytes().decode("utf-8-sig")
+            for ticker in expected:
+                self.assertIn(f"{ticker}: ", markdown)
+            self.assertNotIn("MRVL -> MVLL:", markdown)
+            self.assertEqual(set(expected), set(manifest["company_source_status"]))
+            events = load_json(run_dir / "normalized-events.json")["events"]
+            relevance = {event["ticker"]: event["portfolio_relevance"] for event in events}
+            self.assertEqual("HOLDING", relevance["BE"])
+            self.assertEqual("HOLDING", relevance["LITE"])
+            self.assertEqual("WATCHLIST", relevance["MRVL"])
+            self.assertEqual("WATCHLIST", relevance["NBIS"])
+            hashes = manifest["rules_hashes"]
+            self.assertEqual(["rules.json", "watchlist-registry.json"], list(hashes))
+            self.assertEqual(file_hash(base / "rules.json"), hashes["rules.json"])
+            self.assertEqual(file_hash(registry), hashes["watchlist-registry.json"])
+            self.assertNotIn("portfolio_state.json", hashes)
+            self.assertFalse(validate_instance(manifest, MANIFEST_SCHEMA))
 
 
 if __name__ == "__main__":

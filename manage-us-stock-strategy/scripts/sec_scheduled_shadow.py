@@ -19,6 +19,8 @@ from typing import Any
 
 from sec_official_event_intake import (
     DEFAULT_OUTPUT_ROOT,
+    DEFAULT_PORTFOLIO_PATH,
+    DEFAULT_REGISTRY_PATH,
     DEFAULT_RULES_PATH,
     IntakeError,
     PIPELINE_VERSION,
@@ -26,6 +28,7 @@ from sec_official_event_intake import (
     create_only_utf8_dashboard,
     render_dashboard_html,
     render_dashboard_markdown,
+    resolve_watchlist_rules,
     validated_watchlist_groups,
 )
 from validation_common import file_hash, load_json, validate_instance
@@ -138,31 +141,43 @@ def runs_are_compatible(current: RunArtifact, previous: RunArtifact) -> bool:
     )
 
 
-def canonical_watchlist() -> list[str]:
+def load_canonical_rules() -> dict[str, Any]:
+    """Resolve the canonical rules (registry members, held stocks, fixed symbols) once."""
+    return resolve_watchlist_rules(
+        load_json(DEFAULT_RULES_PATH),
+        registry_path=DEFAULT_REGISTRY_PATH,
+        portfolio_path=DEFAULT_PORTFOLIO_PATH,
+    )
+
+
+def canonical_watchlist(rules: dict[str, Any] | None = None) -> list[str]:
     try:
-        watchlist, _, _ = validated_watchlist_groups(load_json(DEFAULT_RULES_PATH))
+        active = rules if rules is not None else load_canonical_rules()
+        watchlist, _, _ = validated_watchlist_groups(active)
     except IntakeError as exc:
         raise IntakeError("SEC_SOURCE_INVALID", "CANONICAL_WATCHLIST_INVALID") from exc
     return watchlist
 
 
-def is_canonical_successful_run(run: RunArtifact) -> bool:
+def is_canonical_successful_run(run: RunArtifact, watchlist: list[str] | None = None) -> bool:
     return (
         is_sec_run(run)
         and run.normalized.get("schema_version") == "0.1"
         and run.normalized.get("pipeline_version") == PIPELINE_VERSION
         and run.manifest.get("pipeline_version") == PIPELINE_VERSION
         and run.manifest.get("pipeline_status") in {"PASS", "PARTIAL"}
-        and run.manifest.get("watchlist") == canonical_watchlist()
+        and run.manifest.get("watchlist") == (watchlist if watchlist is not None else canonical_watchlist())
     )
 
 
 def discover_latest_compatible_successful_run(
     output_root: str | Path,
     exclude_run_id: str | None = None,
+    rules: dict[str, Any] | None = None,
 ) -> tuple[str, RunArtifact | None]:
     compatible: list[RunArtifact] = []
     incompatible_sec_run_found = False
+    watchlist: list[str] | None = None
     for path in Path(output_root).resolve().glob("*/*/normalized-events.json"):
         try:
             candidate = load_run_artifact(path.parent)
@@ -172,7 +187,10 @@ def discover_latest_compatible_successful_run(
             continue
         if not is_sec_run(candidate):
             continue
-        if is_canonical_successful_run(candidate):
+        if watchlist is None:
+            # Computed at most once per call (and only when a SEC run needs comparing).
+            watchlist = canonical_watchlist(rules)
+        if is_canonical_successful_run(candidate, watchlist):
             compatible.append(candidate)
         else:
             incompatible_sec_run_found = True
@@ -329,7 +347,9 @@ def render_scheduled_dashboard(summary: dict[str, Any]) -> str:
     ])
 
 
-def build_scheduled_dashboard_model(current: RunArtifact, summary: dict[str, Any]) -> dict[str, Any]:
+def build_scheduled_dashboard_model(
+    current: RunArtifact, summary: dict[str, Any], rules: dict[str, Any] | None = None
+) -> dict[str, Any]:
     validation_path = current.run_directory / "validation-report.json"
     company_status: dict[str, str] = {}
     if validation_path.is_file():
@@ -352,10 +372,14 @@ def build_scheduled_dashboard_model(current: RunArtifact, summary: dict[str, Any
         "ownership_coverage": str(current.normalized.get("ownership_coverage", "NOT_VERIFIED")),
         "company_status": company_status,
         "scheduled_summary": summary,
+        "rules": rules,
     }
 
 
-def write_scheduled_artifacts(output_root: str | Path, current_run_id: str) -> dict[str, Any]:
+def write_scheduled_artifacts(
+    output_root: str | Path, current_run_id: str, rules: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    active_rules = rules if rules is not None else load_canonical_rules()
     current = find_run_by_id(output_root, current_run_id)
     previous_status, previous = discover_previous_run(output_root, current)
     summary = build_summary(current, previous_status, previous)
@@ -364,7 +388,7 @@ def write_scheduled_artifacts(output_root: str | Path, current_run_id: str) -> d
     html_path = current.run_directory / SCHEDULED_DASHBOARD_HTML
     if json_path.exists() or markdown_path.exists() or html_path.exists():
         raise IntakeError("RUN_COLLISION", str(current.run_directory))
-    model = build_scheduled_dashboard_model(current, summary)
+    model = build_scheduled_dashboard_model(current, summary, active_rules)
     create_only_json(json_path, summary)
     create_only_utf8_dashboard(markdown_path, render_dashboard_markdown(**model))
     create_only_utf8_dashboard(html_path, render_dashboard_html(model))
@@ -375,10 +399,11 @@ def latest_known_summary(
     output_root: str | Path,
     failure_code: str,
     exclude_run_id: str | None = None,
+    rules: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if failure_code not in ALLOWED_FAILURE_CODES:
         failure_code = "PROCESS_ERROR"
-    diff_status, previous = discover_latest_compatible_successful_run(output_root, exclude_run_id)
+    diff_status, previous = discover_latest_compatible_successful_run(output_root, exclude_run_id, rules)
     now = datetime.now(timezone.utc).isoformat()
     return {
         "schedule_status": failure_code,

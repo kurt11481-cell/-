@@ -41,6 +41,23 @@ WRAPPER_PATH = SCRIPT_ROOT / "run_sec_scheduled_shadow.ps1"
 REGISTER_PATH = SCRIPT_ROOT / "register_sec_scheduled_shadow_task.ps1"
 PREFLIGHT_PATH = SCRIPT_ROOT / "sec_scheduled_shadow_preflight.ps1"
 WATCHLIST = ["MRVL", "NBIS", "MU", "BE", "DELL", "PWR", "LITE"]
+# Tests never read the real registry or portfolio state: fixed-list rules (the three fixed keys with the
+# values the rules file held before sec-feed-sync) or fake registry/state files in a temporary directory.
+REPO_RULES = load_json(DEFAULT_RULES_PATH)
+FIXED_RULES = {
+    **{key: value for key, value in REPO_RULES.items() if key != "dynamic_watchlist"},
+    "corporate_watchlist": list(WATCHLIST),
+    "holdings": ["MRVL", "NBIS"],
+    "watch": ["MU", "BE", "DELL", "PWR", "LITE"],
+}
+
+
+def write_fake_sources(directory: Path, codes: list, holdings: object) -> tuple[Path, Path]:
+    registry = directory / "watchlist-registry.json"
+    state = directory / "portfolio_state.json"
+    registry.write_text(json.dumps({"members": [{"code": code} for code in codes]}), encoding="utf-8")
+    state.write_text(json.dumps({"holdings": holdings}), encoding="utf-8")
+    return registry, state
 
 
 def powershell_executable() -> str | None:
@@ -379,7 +396,7 @@ class SecScheduledShadowTests(unittest.TestCase):
                 current_directory / "run-manifest.json",
             ]
             before = {path: file_hash(path) for path in protected}
-            summary = write_scheduled_artifacts(root, "current")
+            summary = write_scheduled_artifacts(root, "current", FIXED_RULES)
             self.assertEqual("PASS", summary["diff_status"])
             self.assertEqual(before, {path: file_hash(path) for path in protected})
             self.assertTrue((current_directory / "scheduled-dashboard.json").is_file())
@@ -393,14 +410,14 @@ class SecScheduledShadowTests(unittest.TestCase):
                 self.assertIn(token, markdown_bytes.decode("utf-8-sig"))
                 self.assertIn(token, html_bytes.decode("utf-8-sig"))
             with self.assertRaises(IntakeError) as context:
-                write_scheduled_artifacts(root, "current")
+                write_scheduled_artifacts(root, "current", FIXED_RULES)
             self.assertEqual("RUN_COLLISION", context.exception.code)
 
     def test_15_failure_summary_never_labels_prior_run_current(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             write_run(root, "previous", "2026-08-30T01:00:00+00:00", [event("MRVL", "old")])
-            summary = latest_known_summary(root, "SEC_ACCESS_BLOCKED")
+            summary = latest_known_summary(root, "SEC_ACCESS_BLOCKED", rules=FIXED_RULES)
             self.assertEqual("SEC_ACCESS_BLOCKED", summary["schedule_status"])
             self.assertEqual("LAST_KNOWN", summary["freshness_status"])
             self.assertIsNone(summary["decision_as_of"])
@@ -408,7 +425,7 @@ class SecScheduledShadowTests(unittest.TestCase):
 
     def test_16_failure_without_prior_run_is_baseline_only(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            summary = latest_known_summary(Path(directory), "SEC_RATE_LIMITED")
+            summary = latest_known_summary(Path(directory), "SEC_RATE_LIMITED", rules=FIXED_RULES)
             self.assertEqual("BASELINE_ONLY", summary["freshness_status"])
             self.assertIsNone(summary["previous_run_id"])
 
@@ -423,10 +440,14 @@ class SecScheduledShadowTests(unittest.TestCase):
         self.assertEqual("NOT_VERIFIED", view["confirmed_convertible_dilution"])
 
     def test_17b_canonical_watchlist_follows_rules_and_fails_closed(self) -> None:
-        rules = load_json(DEFAULT_RULES_PATH)
-        self.assertEqual(rules["corporate_watchlist"], canonical_watchlist())
-        self.assertEqual(WATCHLIST, canonical_watchlist())
+        rules = FIXED_RULES
+        self.assertEqual(WATCHLIST, canonical_watchlist(rules))
         with tempfile.TemporaryDirectory() as directory:
+            fixed = Path(directory) / "fixed-rules.json"
+            fixed.write_text(json.dumps(rules), encoding="utf-8")
+            with mock.patch.object(sec_scheduled_shadow, "DEFAULT_RULES_PATH", fixed):
+                self.assertEqual(rules["corporate_watchlist"], canonical_watchlist())
+                self.assertEqual(WATCHLIST, canonical_watchlist())
             broken = Path(directory) / "rules.json"
             for name, value in {
                 "empty": {**rules, "corporate_watchlist": [], "holdings": [], "watch": []},
@@ -443,9 +464,98 @@ class SecScheduledShadowTests(unittest.TestCase):
             root = Path(directory)
             write_run(root, "old-list", "2026-09-26T03:30:00+00:00", [event("MRVL", "old")],
                       watchlist=["MRVL", "NBIS", "PGR", "JPM", "CME", "V"])
-            status, previous = discover_latest_compatible_successful_run(root)
+            status, previous = discover_latest_compatible_successful_run(root, rules=FIXED_RULES)
             self.assertEqual("PREVIOUS_RUN_INCOMPATIBLE", status)
             self.assertIsNone(previous)
+
+    def patched_dynamic_sources(self, directory: Path, codes: list, holdings: object):
+        registry, state = write_fake_sources(directory, codes, holdings)
+        return (
+            mock.patch.object(sec_scheduled_shadow, "DEFAULT_RULES_PATH", DEFAULT_RULES_PATH),
+            mock.patch.object(sec_scheduled_shadow, "DEFAULT_REGISTRY_PATH", registry),
+            mock.patch.object(sec_scheduled_shadow, "DEFAULT_PORTFOLIO_PATH", state),
+            mock.patch.object(
+                sec_scheduled_shadow, "resolve_watchlist_rules", wraps=sec_scheduled_shadow.resolve_watchlist_rules
+            ),
+        )
+
+    def test_17d_canonical_watchlist_is_computed_from_registry_and_state(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            rules_patch, registry_patch, state_patch, spy_patch = self.patched_dynamic_sources(
+                Path(directory), ["PANW", "DELL", "PWR", "PLTR", "NET"], {"BE": 1, "LITE": 1, "SOXL": 1}
+            )
+            with rules_patch, registry_patch, state_patch, spy_patch as spy:
+                self.assertEqual(
+                    ["MRVL", "NBIS", "DELL", "NET", "PANW", "PLTR", "PWR", "BE", "LITE"], canonical_watchlist()
+                )
+                self.assertEqual(1, spy.call_count)
+
+    def test_17e_canonical_watchlist_fails_closed_on_bad_dynamic_source(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            for name, codes, holdings in (
+                ("holdings_list", ["PANW"], ["BE"]),
+                ("code_number", ["PANW", 7], {"BE": 1}),
+            ):
+                rules_patch, registry_patch, state_patch, spy_patch = self.patched_dynamic_sources(
+                    Path(directory), codes, holdings
+                )
+                with self.subTest(case=name), rules_patch, registry_patch, state_patch, spy_patch:
+                    with self.assertRaises(IntakeError) as context:
+                        canonical_watchlist()
+                    self.assertEqual("SEC_SOURCE_INVALID", context.exception.code)
+                    with self.assertRaises(IntakeError) as context:
+                        write_scheduled_artifacts(Path(directory) / "sec", "current")
+                    self.assertEqual("SEC_SOURCE_INVALID", context.exception.code)
+            missing_registry = mock.patch.object(
+                sec_scheduled_shadow, "DEFAULT_REGISTRY_PATH", Path(directory) / "missing-registry.json"
+            )
+            fake_state = mock.patch.object(
+                sec_scheduled_shadow, "DEFAULT_PORTFOLIO_PATH", Path(directory) / "portfolio_state.json"
+            )
+            with missing_registry, fake_state, self.assertRaises(IntakeError) as context:
+                canonical_watchlist()
+            self.assertEqual("SEC_SOURCE_INVALID", context.exception.code)
+
+    def test_17f_scheduled_dashboard_uses_one_computed_rules_per_process(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sec_root = root / "sec"
+            current_directory = write_run(
+                sec_root, "current", "2026-08-31T01:00:00+00:00", [event("BE", "be-new"), event("MRVL", "mrvl-new")],
+                watchlist=["MRVL", "NBIS", "DELL", "BE"],
+            )
+            rules_patch, registry_patch, state_patch, spy_patch = self.patched_dynamic_sources(
+                root, ["DELL"], {"BE": 1, "MVLL": 1, "SOXL": 1}
+            )
+            with rules_patch, registry_patch, state_patch, spy_patch as spy:
+                summary = write_scheduled_artifacts(sec_root, "current")
+                self.assertEqual(1, spy.call_count)
+            self.assertEqual(["MRVL", "NBIS", "DELL", "BE"], summary["watchlist"])
+            markdown = (current_directory / "scheduled-dashboard.md").read_bytes().decode("utf-8-sig")
+            html_output = (current_directory / "scheduled-dashboard.html").read_bytes().decode("utf-8-sig")
+            self.assertIn("MRVL -> MVLL:", markdown)
+            for ticker in ("NBIS", "DELL", "BE"):
+                self.assertIn(f"{ticker}: ", markdown)
+            for ticker in ("MRVL", "NBIS", "DELL", "BE"):
+                self.assertIn(f"<strong>{ticker}</strong>", html_output)
+            self.assertNotIn("<strong>MU</strong>", html_output)
+
+    def test_17g_failure_summary_computes_canonical_rules_once(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sec_root = root / "sec"
+            computed = ["MRVL", "NBIS", "DELL", "BE"]
+            write_run(sec_root, "older", "2026-08-29T01:00:00+00:00", [event("MRVL", "a")], watchlist=computed)
+            write_run(sec_root, "newer", "2026-08-30T01:00:00+00:00", [event("MRVL", "b")], watchlist=computed)
+            write_run(sec_root, "retired", "2026-08-31T01:00:00+00:00", [event("MRVL", "c")])
+            rules_patch, registry_patch, state_patch, spy_patch = self.patched_dynamic_sources(
+                root, ["DELL"], {"BE": 1}
+            )
+            with rules_patch, registry_patch, state_patch, spy_patch as spy:
+                summary = latest_known_summary(sec_root, "SEC_ACCESS_BLOCKED")
+                self.assertEqual(1, spy.call_count)
+            self.assertEqual("LAST_KNOWN", summary["freshness_status"])
+            self.assertEqual("newer", summary["previous_run_id"])
 
     def test_18_scheduled_components_have_no_network_or_secret_persistence_path(self) -> None:
         python_source = (SCRIPT_ROOT / "sec_scheduled_shadow.py").read_text(encoding="utf-8")
@@ -555,7 +665,7 @@ class SecScheduledShadowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             started = "2026-08-31T01:00:00+00:00"
-            summary = latest_known_summary(root / "sec", "SEC_USER_AGENT_REQUIRED")
+            summary = latest_known_summary(root / "sec", "SEC_USER_AGENT_REQUIRED", rules=FIXED_RULES)
             path = write_scheduled_attempt(
                 attempt_output_root=root / "attempts", summary=summary, attempt_id="attempt-baseline",
                 started_at=started, attempt_result="BLOCKED", failure_code="SEC_USER_AGENT_REQUIRED",
@@ -576,7 +686,7 @@ class SecScheduledShadowTests(unittest.TestCase):
             previous = write_run(sec_root, "previous", "2026-08-30T01:00:00+00:00", [event("MRVL", "old")])
             protected = [previous / "normalized-events.json", previous / "run-manifest.json"]
             before = {path: file_hash(path) for path in protected}
-            summary = latest_known_summary(sec_root, "SEC_ACCESS_BLOCKED")
+            summary = latest_known_summary(sec_root, "SEC_ACCESS_BLOCKED", rules=FIXED_RULES)
             path = write_scheduled_attempt(
                 attempt_output_root=root / "attempts", summary=summary, attempt_id="attempt-last-known",
                 started_at="2026-08-31T01:00:00+00:00", attempt_result="FAIL",
@@ -597,8 +707,8 @@ class SecScheduledShadowTests(unittest.TestCase):
                 root, "incompatible", "2026-08-30T01:00:00+00:00", [event("MRVL", "old")],
                 watchlist=["MRVL"],
             )
-            status, previous = discover_latest_compatible_successful_run(root)
-            summary = latest_known_summary(root, "PROCESS_ERROR")
+            status, previous = discover_latest_compatible_successful_run(root, rules=FIXED_RULES)
+            summary = latest_known_summary(root, "PROCESS_ERROR", rules=FIXED_RULES)
             self.assertEqual("PREVIOUS_RUN_INCOMPATIBLE", status)
             self.assertIsNone(previous)
             self.assertEqual("BASELINE_ONLY", summary["freshness_status"])
@@ -611,7 +721,7 @@ class SecScheduledShadowTests(unittest.TestCase):
             current_directory = write_run(sec_root, "current", "2026-08-31T01:00:00+00:00", [event("MRVL", "new")])
             protected = [current_directory / "normalized-events.json", current_directory / "run-manifest.json"]
             before = {path: file_hash(path) for path in protected}
-            summary = write_scheduled_artifacts(sec_root, "current")
+            summary = write_scheduled_artifacts(sec_root, "current", FIXED_RULES)
             path = write_scheduled_attempt(
                 attempt_output_root=root / "attempts", summary=summary, attempt_id="attempt-success",
                 started_at="2026-08-31T01:00:00+00:00", attempt_result="PASS", failure_code=None,
@@ -629,7 +739,7 @@ class SecScheduledShadowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             started = "2026-08-31T01:00:00+00:00"
-            summary = latest_known_summary(root / "sec", "PROCESS_ERROR")
+            summary = latest_known_summary(root / "sec", "PROCESS_ERROR", rules=FIXED_RULES)
             kwargs = dict(
                 attempt_output_root=root / "attempts", summary=summary, attempt_id="same-attempt",
                 started_at=started, attempt_result="FAIL", failure_code="PROCESS_ERROR",
@@ -836,7 +946,7 @@ class SecScheduledShadowTests(unittest.TestCase):
             root = Path(directory)
             write_run(root, "prior", "2026-08-30T01:00:00+00:00", [event("MRVL", "old")])
             write_run(root, "current-attempt", "2026-08-31T01:00:00+00:00", [event("MRVL", "new")])
-            summary = latest_known_summary(root, "PROCESS_ERROR", exclude_run_id="current-attempt")
+            summary = latest_known_summary(root, "PROCESS_ERROR", exclude_run_id="current-attempt", rules=FIXED_RULES)
             self.assertEqual("LAST_KNOWN", summary["freshness_status"])
             self.assertEqual("prior", summary["previous_run_id"])
 

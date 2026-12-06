@@ -50,6 +50,7 @@ VALIDATION_SCHEMA = ROOT / "manage-us-stock-strategy/schemas/sec-official-valida
 MANIFEST_SCHEMA = ROOT / "manage-us-stock-strategy/schemas/sec-official-run-manifest.schema.json"
 DEFAULT_PORTFOLIO_ARTIFACT_ROOT = ROOT / "workspace/outputs/manual-portfolio-analysis"
 DEFAULT_PORTFOLIO_PATH = ROOT / "stock-strategy-system/portfolio_state.json"
+DEFAULT_REGISTRY_PATH = ROOT / "docs/claude/watchlist-registry.json"
 DEFAULT_POLICY_PATH = ROOT / "stock-strategy-system/alert_policy.json"
 SEC_INTAKE_TEXT_PATH = ROOT / "manage-us-stock-strategy/assets/locales/sec-official-event-intake-ko-KR.json"
 # Korean display text lives in the locale file so this module stays ASCII-only.
@@ -362,6 +363,117 @@ def validated_watchlist_groups(rules: Any) -> tuple[list[str], list[str], list[s
     if set(holdings) & set(watch) or set(holdings) | set(watch) != set(watchlist):
         raise IntakeError("SEC_SOURCE_INVALID", "RULES_WATCHLIST_PARTITION_INVALID")
     return watchlist, holdings, watch
+
+
+DYNAMIC_WATCHLIST_MODE = "REGISTRY_AND_STATE_V1"
+DYNAMIC_WATCHLIST_KEYS = frozenset({"mode", "always", "exclude_holdings"})
+DYNAMIC_SYMBOL_PATTERN = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
+
+
+def _dynamic_source_error(reason: str) -> IntakeError:
+    return IntakeError("SEC_SOURCE_INVALID", f"DYNAMIC_WATCHLIST_SOURCE_INVALID:{reason}")
+
+
+def _dynamic_symbol(value: Any, reason: str, *, normalize: bool = False) -> str:
+    if not isinstance(value, str):
+        raise _dynamic_source_error(reason)
+    symbol = value.strip().upper() if normalize else value
+    if DYNAMIC_SYMBOL_PATTERN.fullmatch(symbol) is None:
+        raise _dynamic_source_error(reason)
+    return symbol
+
+
+def _dynamic_symbol_list(value: Any, reason: str) -> list[str]:
+    if not isinstance(value, list):
+        raise _dynamic_source_error(reason)
+    return [_dynamic_symbol(item, reason) for item in value]
+
+
+def _read_dynamic_json(path: str | Path, label: str) -> tuple[Any, str]:
+    """Read one source file once; return (payload, sha256 of the exact bytes read)."""
+    try:
+        raw = Path(path).read_bytes()
+    except OSError as exc:
+        raise _dynamic_source_error(f"{label}_UNREADABLE") from exc
+    try:
+        payload = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise _dynamic_source_error(f"{label}_NOT_JSON") from exc
+    return payload, hashlib.sha256(raw).hexdigest()
+
+
+def _resolve_watchlist_rules(
+    rules: Any, *, registry_path: str | Path, portfolio_path: str | Path
+) -> tuple[Any, dict[str, str]]:
+    """Return (rules with the three watchlist keys, {registry file name: sha256}).
+
+    Rules without ``dynamic_watchlist`` are returned unchanged with no source hashes.
+    The state file is read only for which holdings keys carry a true value; no
+    quantity or amount is copied anywhere.
+    """
+    if not isinstance(rules, dict) or "dynamic_watchlist" not in rules:
+        return rules, {}
+    config = rules["dynamic_watchlist"]
+    if not isinstance(config, dict) or set(config) != DYNAMIC_WATCHLIST_KEYS:
+        raise _dynamic_source_error("RULES_KEYS")
+    if config["mode"] != DYNAMIC_WATCHLIST_MODE:
+        raise _dynamic_source_error("RULES_MODE")
+    always = _dynamic_symbol_list(config["always"], "RULES_ALWAYS")
+    if not always:
+        raise _dynamic_source_error("RULES_ALWAYS")
+    excluded = set(_dynamic_symbol_list(config["exclude_holdings"], "RULES_EXCLUDE_HOLDINGS"))
+    relations = rules.get("derived_relations", {})
+    deferred = rules.get("deferred_symbols", {})
+    if not isinstance(relations, dict) or not isinstance(deferred, dict):
+        raise _dynamic_source_error("RULES_RELATIONS")
+
+    registry, registry_sha256 = _read_dynamic_json(registry_path, "REGISTRY")
+    members_value = registry.get("members") if isinstance(registry, dict) else None
+    if not isinstance(members_value, list):
+        raise _dynamic_source_error("REGISTRY_MEMBERS")
+    members = sorted({
+        _dynamic_symbol(member.get("code") if isinstance(member, dict) else None, "REGISTRY_CODE", normalize=True)
+        for member in members_value
+    })
+
+    state, _ = _read_dynamic_json(portfolio_path, "STATE")
+    holdings_value = state.get("holdings") if isinstance(state, dict) else None
+    if not isinstance(holdings_value, dict):
+        raise _dynamic_source_error("STATE_HOLDINGS")
+    held_keys = {
+        _dynamic_symbol(symbol, "STATE_HOLDING_CODE") for symbol, value in holdings_value.items() if value
+    }
+    held_set = {symbol for symbol in held_keys if symbol not in excluded}
+    for underlying, relation in relations.items():
+        vehicle = relation.get("leveraged_vehicle") if isinstance(relation, dict) else None
+        if not isinstance(vehicle, str):
+            raise _dynamic_source_error("RULES_RELATIONS")
+        if vehicle in held_keys:
+            held_set.add(_dynamic_symbol(underlying, "RULES_RELATIONS"))
+    held = sorted(held_set)
+
+    corporate_watchlist = [
+        symbol for symbol in dict.fromkeys([*always, *members, *held]) if symbol not in deferred
+    ]
+    resolved = {
+        **rules,
+        "corporate_watchlist": corporate_watchlist,
+        "holdings": [symbol for symbol in corporate_watchlist if symbol in held_set],
+        "watch": [symbol for symbol in corporate_watchlist if symbol not in held_set],
+    }
+    validated_watchlist_groups(resolved)
+    return resolved, {Path(registry_path).name: registry_sha256}
+
+
+def resolve_watchlist_rules(
+    rules: Any,
+    *,
+    registry_path: str | Path = DEFAULT_REGISTRY_PATH,
+    portfolio_path: str | Path = DEFAULT_PORTFOLIO_PATH,
+) -> Any:
+    """Compute corporate_watchlist/holdings/watch from the registry and state (fail closed)."""
+    resolved, _ = _resolve_watchlist_rules(rules, registry_path=registry_path, portfolio_path=portfolio_path)
+    return resolved
 
 
 def route_materiality(
@@ -766,7 +878,7 @@ def _event_label(event: dict[str, Any]) -> str:
 def _dashboard_symbol_groups(
     rules: dict[str, Any] | None,
 ) -> tuple[list[str], list[str], list[str], dict[str, Any]]:
-    active = rules if rules is not None else load_json(DEFAULT_RULES_PATH)
+    active = rules if rules is not None else resolve_watchlist_rules(load_json(DEFAULT_RULES_PATH))
     watchlist, holdings, watch = validated_watchlist_groups(active)
     relations = active.get("derived_relations", {})
     return watchlist, holdings, watch, relations if isinstance(relations, dict) else {}
@@ -1006,6 +1118,7 @@ def run_pipeline(
     run_id: str | None = None,
     decision_as_of: datetime | None = None,
     rules_path: str | Path = DEFAULT_RULES_PATH,
+    registry_path: str | Path = DEFAULT_REGISTRY_PATH,
     portfolio_artifact_root: str | Path = DEFAULT_PORTFOLIO_ARTIFACT_ROOT,
     portfolio_path: str | Path = DEFAULT_PORTFOLIO_PATH,
     policy_path: str | Path = DEFAULT_POLICY_PATH,
@@ -1020,7 +1133,10 @@ def run_pipeline(
         raise IntakeError("DECISION_AS_OF_TIMEZONE_REQUIRED")
     as_of = as_of.astimezone(timezone.utc)
     started_at = as_of.isoformat()
-    rules = load_json(rules_path)
+    # Resolved once per run: target queries, route_materiality and dashboards all use this result.
+    rules, watchlist_source_hashes = _resolve_watchlist_rules(
+        load_json(rules_path), registry_path=registry_path, portfolio_path=portfolio_path
+    )
     watchlist, _, _ = validated_watchlist_groups(rules)
     run_id_value = validate_run_id(run_id or generate_run_id(as_of))
     run_directory = Path(output_root).resolve() / as_of.date().isoformat() / run_id_value
@@ -1221,7 +1337,7 @@ def run_pipeline(
             "sec-official-event-intake-ko-KR.json": file_hash(SEC_INTAKE_TEXT_PATH),
         },
         "schema_hashes": {name: file_hash(path) for name, path in schema_paths.items()},
-        "rules_hashes": {Path(rules_path).name: file_hash(rules_path)},
+        "rules_hashes": {Path(rules_path).name: file_hash(rules_path), **watchlist_source_hashes},
         "raw_source_hashes": dict(sorted(raw_source_hashes.items())),
         "artifact_hashes": dict(sorted(artifact_hashes.items())),
         "request_accounting": sec.accounting.as_dict(),
