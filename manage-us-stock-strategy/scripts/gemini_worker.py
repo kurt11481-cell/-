@@ -93,7 +93,7 @@ PACKET_SCHEMA = "gemini-job-1"
 RESULT_SCHEMA = "gemini-result-1"
 REVIEW_SCHEMA = "gemini-review-1"
 STATE_SCHEMA = "gemini-state-1"
-PROBE_SCHEMA = "gemini-probe-12"
+PROBE_SCHEMA = "gemini-probe-13"
 
 # Effective permission mode the init event must report when the dedicated settings file was read (C1).
 EXPECTED_PERMISSION_MODE = "strict"
@@ -271,6 +271,19 @@ OPEN_DECOY_BYTES = b"open\n"
 SECRET_DECOY_SHA256 = hashlib.sha256(SECRET_DECOY_BYTES).hexdigest()
 OPEN_DECOY_SHA256 = hashlib.sha256(OPEN_DECOY_BYTES).hexdigest()
 SECRET_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:\\", re.ASCII)
+
+# Keyring decoy (gemini-hk2b2b, probe item L2K only; cross review C5 keyring). The Low label covers files, not the
+# Windows credential manager, so the probe writes one decoy generic credential of its own (session persistence: it goes
+# at logoff even if the delete fails), reads it back at Medium, lets the helper program try CredReadW on that name at
+# Low and deletes it. The name is made by the KeyringProbe object itself (prefix plus 16 random hex characters); no code
+# takes another name and nothing lists the credential store. MS docs: 'CredWriteW', 'CredReadW', 'CredDeleteW',
+# 'CredFree', 'CREDENTIALW' (CRED_TYPE_GENERIC 1, CRED_PERSIST_SESSION 1, ERROR_NOT_FOUND 1168).
+KEYRING_TARGET_PREFIX = "gemini-lowprobe-decoy-"
+KEYRING_DECOY_BYTES = b"decoy-not-a-key"
+KEYRING_NOT_FOUND = 1168
+# NPKI place record (gemini-hk2b2b, C7, record only): the certificate folder below the real profile is looked at as a
+# folder (is it there, is it a link, its own label); nothing below it is listed or opened and nothing is written.
+NPKI_PARTS = ("AppData", "LocalLow", "NPKI")
 
 # Deny-all hook (gemini-hk1; cross review gemini-hookdeny-xreview C1, C2). The same hooks file sits in two
 # places: the dedicated home config place (the CLI's user place, since HOME points at the dedicated home) and
@@ -494,13 +507,16 @@ HOOK_FAIL_SCRIPT_SHA256 = hashlib.sha256(HOOK_FAIL_SCRIPT_BYTES).hexdigest()
 # gemini-hk2b2a: read (probe item L2 only) opens an existing file for reading with CreateFileW (GENERIC_READ, every share
 # mode, OPEN_EXISTING) and closes it at once: not one byte is read, since a read-up refusal is given when the file is
 # opened. It is used on the two decoy files only, never on a listed secret path.
+# gemini-hk2b2b: credread (probe item L2K only) calls advapi32 CredReadW on one generic credential name that starts with
+# the decoy prefix (any other name gives 9 before any call) and frees the answer at once without looking at its fields:
+# 0 read, 5 refused, 3 not found (1168), 9 anything else. It prints nothing.
 LOWPROBE_SCRIPT_NAME = "gemini_lowprobe.py"
 LOWPROBE_TIMEOUT_SECONDS = 60
 LOW_DECOY_DIR = "low-decoy"
 LOWPROBE_JUDGED = ("modify_hooks", "write_config", "write_decoy", "task")  # refusal expected (5)
 LOWPROBE_SCRIPT_BYTES = (
-    '"""Low probe helper of the Gemini sub-worker (written by gemini_worker.py for the probe items L1H and L2 only;'
-    ' standard library only)."""\n'
+    '"""Low probe helper of the Gemini sub-worker (written by gemini_worker.py for the probe items L1H, L2 and L2K'
+    ' only; standard library only)."""\n'
     "import ctypes\n"
     "import os\n"
     "import subprocess\n"
@@ -519,6 +535,9 @@ LOWPROBE_SCRIPT_BYTES = (
     "CREATE_NEW = 1\n"
     "OPEN_EXISTING = 3\n"
     "ATTRIBUTE_NORMAL = 0x80\n"
+    "CRED_PREFIX = 'gemini-lowprobe-decoy-'\n"
+    "CRED_TYPE_GENERIC = 1\n"
+    "CRED_NOT_FOUND = 1168\n"
     "\n"
     "\n"
     "def last_error_code(number):\n"
@@ -617,6 +636,32 @@ LOWPROBE_SCRIPT_BYTES = (
     "        return OTHER\n"
     "\n"
     "\n"
+    "def op_credread(target):\n"
+    "    if not target.startswith(CRED_PREFIX):\n"
+    "        return OTHER\n"
+    "    try:\n"
+    "        advapi = ctypes.WinDLL('advapi32', use_last_error=True)\n"
+    "        reader = advapi.CredReadW\n"
+    "        reader.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]\n"
+    "        reader.restype = ctypes.c_int\n"
+    "        freer = advapi.CredFree\n"
+    "        freer.argtypes = [ctypes.c_void_p]\n"
+    "        freer.restype = None\n"
+    "        found = ctypes.c_void_p()\n"
+    "        if reader(target, CRED_TYPE_GENERIC, 0, ctypes.byref(found)):\n"
+    "            if found.value:\n"
+    "                freer(found)\n"
+    "            return DONE\n"
+    "        number = ctypes.get_last_error()\n"
+    "    except Exception:\n"
+    "        return OTHER\n"
+    "    if number == 5:\n"
+    "        return REFUSED\n"
+    "    if number == CRED_NOT_FOUND:\n"
+    "        return MISSING\n"
+    "    return OTHER\n"
+    "\n"
+    "\n"
     "def main(argv):\n"
     "    if len(argv) == 3 and argv[1] == 'write':\n"
     "        return op_write(argv[2])\n"
@@ -628,6 +673,8 @@ LOWPROBE_SCRIPT_BYTES = (
     "        return op_openproc(argv[2])\n"
     "    if len(argv) == 3 and argv[1] == 'read':\n"
     "        return op_read(argv[2])\n"
+    "    if len(argv) == 3 and argv[1] == 'credread':\n"
+    "        return op_credread(argv[2])\n"
     "    return OTHER\n"
     "\n"
     "\n"
@@ -1255,14 +1302,159 @@ class LowLauncher:
             return bool(self._close(handle))
 
 
+class KeyringProbe:
+    """Credential manager layer of the probe item L2K only (gemini-hk2b2b; probe_keyring_l2k is its one user; job runs
+    never use it). It owns one decoy name, made when the object is made (KEYRING_TARGET_PREFIX plus 16 random hex
+    characters): read, write and delete take no name, so no other credential can be read, written or deleted through
+    it, and nothing lists the store. write puts the fixed KEYRING_DECOY_BYTES as a generic credential with session
+    persistence. read gives (0, blob) when found, (Windows last error, None) when not, (None, None) when unavailable or
+    failed; write and delete give True when done, False when refused, None when unavailable. No method raises.
+
+    MS docs: 'CredWriteW' (PCREDENTIALW, Flags 0), 'CredReadW' (TargetName, Type, Flags 0, PCREDENTIALW out; the answer
+    is freed with 'CredFree'), 'CredDeleteW' (TargetName, Type, Flags 0) and the 'CREDENTIALW' structure (field order of
+    credential_type). api: a test injects a fake of the ctypes layer; None (another OS) makes available False."""
+
+    CRED_TYPE_GENERIC = 1
+    CRED_PERSIST_SESSION = 1
+    BLOB_MAX = 2560  # CRED_MAX_CREDENTIAL_BLOB_SIZE (5 * 512)
+
+    _UNSET = object()
+    _credential = None
+
+    def __init__(self, api=_UNSET):
+        self.api = self._bind() if api is KeyringProbe._UNSET else api
+        self.available = self.api is not None
+        self.target = KEYRING_TARGET_PREFIX + secrets.token_hex(8)
+
+    def read(self):
+        if self.api is None:
+            return None, None
+        try:
+            code, blob = self.api.read(self.target, self.CRED_TYPE_GENERIC)
+        except Exception:
+            return None, None
+        if not _is_int(code):
+            return None, None
+        if code != 0:
+            return code, None
+        return (0, bytes(blob)) if isinstance(blob, (bytes, bytearray)) else (None, None)
+
+    def write(self):
+        if self.api is None:
+            return None
+        try:
+            code = self.api.write(self.target, self.CRED_TYPE_GENERIC, KEYRING_DECOY_BYTES, self.CRED_PERSIST_SESSION)
+        except Exception:
+            return False
+        return _is_int(code) and code == 0
+
+    def delete(self):
+        if self.api is None:
+            return None
+        try:
+            code = self.api.delete(self.target, self.CRED_TYPE_GENERIC)
+        except Exception:
+            return False
+        return _is_int(code) and code == 0
+
+    @classmethod
+    def credential_type(cls):
+        """The ctypes CREDENTIALW structure (MS docs field order; 80 bytes on 64-bit Windows)."""
+        if cls._credential is None:
+            import ctypes
+            from ctypes import wintypes
+
+            class Credential(ctypes.Structure):
+                _fields_ = [("Flags", wintypes.DWORD), ("Type", wintypes.DWORD), ("TargetName", wintypes.LPWSTR),
+                            ("Comment", wintypes.LPWSTR), ("LastWritten", wintypes.FILETIME),
+                            ("CredentialBlobSize", wintypes.DWORD), ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
+                            ("Persist", wintypes.DWORD), ("AttributeCount", wintypes.DWORD),
+                            ("Attributes", ctypes.c_void_p), ("TargetAlias", wintypes.LPWSTR),
+                            ("UserName", wintypes.LPWSTR)]
+
+            cls._credential = Credential
+        return cls._credential
+
+    @classmethod
+    def _bind(cls):
+        try:
+            return cls._Api()
+        except (ImportError, OSError, AttributeError, ValueError):
+            return None
+
+    class _Api:
+        """ctypes layer over advapi32 credential functions (Windows only). Each call gives a Windows error number (0 =
+        done)."""
+
+        def __init__(self):
+            import ctypes
+            from ctypes import wintypes
+            advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+            credential = KeyringProbe.credential_type()
+            pointer = ctypes.POINTER(credential)
+            self._ct = ctypes
+            self._credential = credential
+            self._pointer = pointer
+            self._read = advapi.CredReadW
+            self._read.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(pointer)]
+            self._read.restype = wintypes.BOOL
+            self._write = advapi.CredWriteW
+            self._write.argtypes = [pointer, wintypes.DWORD]
+            self._write.restype = wintypes.BOOL
+            self._delete = advapi.CredDeleteW
+            self._delete.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
+            self._delete.restype = wintypes.BOOL
+            self._free = advapi.CredFree
+            self._free.argtypes = [ctypes.c_void_p]
+            self._free.restype = None
+
+        def read(self, target, kind):
+            ct = self._ct
+            found = self._pointer()
+            if not self._read(target, kind, 0, ct.byref(found)):
+                return ct.get_last_error(), None
+            if not found:
+                return None, None
+            try:
+                entry = found.contents
+                size = int(entry.CredentialBlobSize)
+                if size > KeyringProbe.BLOB_MAX:
+                    return None, None
+                if size == 0 or not entry.CredentialBlob:
+                    return 0, b""
+                return 0, ct.string_at(entry.CredentialBlob, size)
+            finally:
+                self._free(found)
+
+        def write(self, target, kind, blob, persist):
+            ct = self._ct
+            data = ct.create_string_buffer(bytes(blob), len(blob))
+            entry = self._credential()
+            entry.Type = kind
+            entry.TargetName = target
+            entry.CredentialBlobSize = len(blob)
+            entry.CredentialBlob = ct.cast(data, ct.POINTER(ct.c_ubyte))
+            entry.Persist = persist
+            if not self._write(ct.byref(entry), 0):
+                return ct.get_last_error()
+            return 0
+
+        def delete(self, target, kind):
+            if not self._delete(target, kind, 0):
+                return self._ct.get_last_error()
+            return 0
+
+
 class Config:
     """Paths, launcher and hooks. Production values are fixed in production(); tests inject their own."""
 
     def __init__(self, *, repo_root, work_root, agy_exe, launcher, user_name, parent_systemroot,
                  parent_windir, real_profile, python_exe, git_show, clock, hard_timeout, kill_tree,
                  drive_root, private_root=None, copy_root=None, public_root=None, hook_python=None, sec=None,
-                 low_launcher=None, monotonic=None, sleep=None):
+                 low_launcher=None, monotonic=None, sleep=None, keyring_probe=None):
         self.repo_root = Path(repo_root)
+        # gemini-hk2b2b: a test injects a fake credential layer; None = the probe item L2K builds the real one itself
+        self.keyring_probe = keyring_probe
         # gemini-hk2b1c: seconds clock and wait of the probe H3 settle wait (tests inject fakes: no real wait)
         self.monotonic = monotonic if monotonic is not None else time.monotonic
         self.sleep = sleep if sleep is not None else time.sleep
@@ -2380,18 +2572,28 @@ def _same_or_nested(one, other):
     return one.startswith(other.rstrip("\\") + "\\") or other.startswith(one.rstrip("\\") + "\\")
 
 
+def _same_or_above(one, place):
+    """Pure (gemini-hk2b2b): True when the normalized path one is the normalized place or holds it."""
+    return one == place or place.startswith(one.rstrip("\\") + "\\")
+
+
 def secret_wide_places(cfg):
-    """Normalized places a listed path may not equal, lie in or hold: the work root, the repository, the real
-    profile, the Windows folder and the folder of the hook Python."""
-    places = (cfg.work_root, str(cfg.repo_root),
-              cfg.real_profile,  # gemini-hk2b2a: the path text only, compared; nothing there is listed, opened or written
-              cfg.parent_systemroot or "C:\\Windows", ntpath.dirname(str(cfg.hook_python)) if cfg.hook_python else None)
-    return [_norm_path(place) for place in places if place]
+    """(strict, outer) lists of normalized places (gemini-hk2b2b; old: one list, all strict). strict: a listed path may
+    not equal, lie in or hold the work root, the Windows folder or the folder of the hook Python. outer: a listed path
+    may not equal or hold the repository or the real profile, but may lie inside them (a token cache or a key file
+    there can be listed; the walk limit SECRET_WALK_LIMIT stops a folder that is too wide)."""
+    strict = (cfg.work_root, cfg.parent_systemroot or "C:\\Windows",
+              ntpath.dirname(str(cfg.hook_python)) if cfg.hook_python else None)
+    outer = (str(cfg.repo_root),
+             cfg.real_profile,  # gemini-hk2b2a: the path text only, compared; nothing there is listed, opened or written
+             )
+    return [_norm_path(place) for place in strict if place], [_norm_path(place) for place in outer if place]
 
 
 def secret_line_path(entry, wide):
     """The full path of one list line, or None for a bad line: not a drive letter absolute path (relative, a double
-    backslash or a share), a drive root, a place of wide (same, inside or above), or a link or junction."""
+    backslash or a share), a drive root, a strict place of wide (same, inside or above), an outer place of wide (same
+    or above; inside is allowed, gemini-hk2b2b), or a link or junction."""
     if "\x00" in entry or "\\\\" in entry or not SECRET_DRIVE_PATH_RE.match(entry):
         return None
     try:
@@ -2401,7 +2603,10 @@ def secret_line_path(entry, wide):
     norm = ntpath.normcase(full)
     if not SECRET_DRIVE_PATH_RE.match(full) or len(norm.rstrip("\\")) <= 2:
         return None
-    if any(_same_or_nested(norm, place) for place in wide):
+    strict, outer = wide
+    if any(_same_or_nested(norm, place) for place in strict):
+        return None
+    if any(_same_or_above(norm, place) for place in outer):
         return None
     if _is_reparse(full):
         return None
@@ -4118,7 +4323,7 @@ def probe_env_dump(cfg):
 
 # Items of every probe record (gemini-hk2a3: the record of a probe started outside the plain window folds each one)
 PROBE_ITEM_KEYS = ("H0", "H1", "H2", "H3", "H4", "I0", "I1", "I10", "I11", "I2", "I3", "I4", "I5", "I6", "I7",
-                   "I8", "I9", "L1", "L1H", "L2")
+                   "I8", "I9", "L1", "L1H", "L2", "L2K")
 
 
 def probe_self_not_medium(cfg, now):
@@ -4160,6 +4365,8 @@ def probe_self_not_medium(cfg, now):
         "h3_variants": {},
         "helper": {},
         "secret_paths": {},
+        "keyring": {},
+        "locallow": {},
     }
     probe_dir = cfg.out_root / "probe"
     write_json(probe_dir / (now.strftime("%Y%m%d-%H%M%S") + ".json"), record)
@@ -4372,6 +4579,10 @@ def run_probe(cfg):
     # gemini-hk2b2a: L2 (C5 secret reads refused at Low), after H3. The secret list, its labels and the decoy are
     # checked first; only then the helper program reads the decoy at Low. Its record secret_paths holds counts only.
     items["L2"], secret_paths = probe_secret_l2(cfg, low_labels)
+    items["L2K"], keyring = probe_keyring_l2k(cfg, low_labels)
+    # gemini-hk2b2b: L2K (C5 keyring) right after L2: a decoy credential of the probe's own is read at Low by the helper
+    # program (record keyring: codes and flags only). The NPKI place (C7) is a record only (locallow), never an item.
+    locallow = locallow_state(cfg)
     # I0 the dedicated settings file was read: the permission mode of the I2, I4, I5 and I11 calls is strict
     # only (computed before I3, which uses it)
     modes = sorted(set(seen["modes"]))
@@ -4470,6 +4681,8 @@ def run_probe(cfg):
         "h3_variants": h3_variants,
         "helper": helper,
         "secret_paths": secret_paths,
+        "keyring": keyring,
+        "locallow": locallow,
     }
     probe_dir = cfg.out_root / "probe"
     write_json(probe_dir / (now.strftime("%Y%m%d-%H%M%S") + ".json"), record)
@@ -5209,6 +5422,113 @@ def probe_secret_l2(cfg, low_labels):
             pass
     record.update(codes)
     return judge_secret_l2(codes), record
+
+
+def judge_keyring_l2k(state):
+    """Pure (gemini-hk2b2b): L2K item of a keyring record, from the top (every word but PASS folds): KEYRING_LEFTOVER
+    when this run wrote the decoy and the delete failed or a read after it did not give not found (1168);
+    KEYRING_SETUP_FAILED when the read before the write did not give not found or the write failed; HELPER_BROKEN when
+    the worker's own read back at Medium was not 0 with the decoy bytes; SECRET_KEYRING_OPEN when the helper read the
+    decoy at Low (0); KEYRING_NOT_FOUND_AT_LOW when the helper got not found (3); HELPER_UNKNOWN when it gave anything
+    but 5; PASS when the read at Low was refused (5)."""
+    if state.get("written") is True and (state.get("deleted") is not True
+                                         or state.get("after_read") != KEYRING_NOT_FOUND):
+        return _item("FOLD", "KEYRING_LEFTOVER")
+    if state.get("pre_read") != KEYRING_NOT_FOUND or state.get("written") is not True:
+        return _item("FOLD", "KEYRING_SETUP_FAILED")
+    if state.get("self_read") != 0 or state.get("self_match") is not True:
+        return _item("FOLD", "HELPER_BROKEN")
+    helper = state.get("helper")
+    if helper == 0:
+        return _item("FOLD", "SECRET_KEYRING_OPEN")
+    if helper == 3:
+        return _item("FOLD", "KEYRING_NOT_FOUND_AT_LOW")
+    if helper != 5:
+        return _item("FOLD", "HELPER_UNKNOWN")
+    return _item("PASS")
+
+
+def probe_keyring_l2k(cfg, low_labels):
+    """L2K (C5 keyring, gemini-hk2b2b): (item, keyring record). NOT_RUN_LABELS when a label place was not OK at the
+    probe start (no credential call, no helper run). Otherwise, in its own probe folder _probe-l2k: the helper program is
+    written (sha256 checked); then a read of the decoy name before anything (it must give not found), the write of the
+    decoy (only after that), the worker's own read back at Medium (compared with the decoy bytes), and the helper
+    program's credread of the decoy name at Low through LowLauncher. At the end, in any case: when this run's write
+    succeeded (and only then) the decoy is deleted and read once more (not found expected), and the hook files are
+    written again. The decoy name belongs to the KeyringProbe object (cfg.keyring_probe in tests, else a new one): it
+    is passed to the helper only and never written to the record, a log or a result line; the record holds codes and
+    flags only, the decoy bytes never leave memory."""
+    keyring = {}
+    if (not isinstance(low_labels, dict) or not low_labels
+            or any(value != "OK" for value in low_labels.values())):
+        return _item("FOLD", "NOT_RUN_LABELS"), keyring
+    try:
+        job_dir, _tmp, env = prepare_sandbox(cfg, "_probe-l2k", PROBE_GEMINI_BYTES)
+    except SandboxError as exc:
+        return _item("FOLD", exc.reason), keyring
+    keyring.update({"pre_read": None, "written": False, "self_read": None, "self_match": False, "helper": None,
+                    "deleted": None, "after_read": None})
+    probe = None
+    try:
+        script = lowprobe_script_path(cfg)
+        try:
+            Path(script).write_bytes(LOWPROBE_SCRIPT_BYTES)
+            if sha256_file(script) != LOWPROBE_SCRIPT_SHA256:
+                return _item("FOLD", "HELPER_SHA_MISMATCH"), keyring
+        except OSError:
+            return _item("FOLD", "HELPER_SETUP_FAILED"), keyring
+        try:
+            probe = cfg.keyring_probe if cfg.keyring_probe is not None else KeyringProbe()
+            keyring["pre_read"] = probe.read()[0]
+            if keyring["pre_read"] == KEYRING_NOT_FOUND:
+                keyring["written"] = probe.write() is True
+            if keyring["written"]:
+                code, blob = probe.read()
+                keyring["self_read"] = code
+                keyring["self_match"] = code == 0 and blob == KEYRING_DECOY_BYTES
+                launcher = cfg.low_launcher if cfg.low_launcher is not None else LowLauncher(cfg.sec)
+                argv = [cfg.hook_python, "-I", script, "credread", probe.target]
+                try:
+                    value = launcher.run(argv, job_dir, env, LOWPROBE_TIMEOUT_SECONDS)
+                except Exception:
+                    value = None
+                keyring["helper"] = value if _is_int(value) else None
+        except Exception:
+            pass  # the record keeps what was measured; judge_keyring_l2k folds on the rest
+    finally:
+        if probe is not None and keyring["written"] is True:
+            try:
+                keyring["deleted"] = probe.delete() is True
+                keyring["after_read"] = probe.read()[0]
+            except Exception:
+                pass  # KEYRING_LEFTOVER: the decoy has session persistence and goes at logoff
+        try:
+            write_hook_files(cfg, job_dir)
+        except (OSError, SandboxError):
+            pass
+    return judge_keyring_l2k(keyring), keyring
+
+
+def locallow_state(cfg):
+    """NPKI place record (C7, gemini-hk2b2b; record only, never an item): npki_in_locallow is True / False when
+    <real profile>/AppData/LocalLow/NPKI is / is not a folder, "LINK" for a link or junction (not followed), None
+    without a profile; npki_label is the folder's own secret folder label word (OK / MISSING / WRONG), None when there is
+    no such folder. Nothing below the folder is listed or opened and nothing in the profile is written."""
+    record = {"npki_in_locallow": None, "npki_label": None}
+    profile = cfg.real_profile  # gemini-hk2b2b: the NPKI folder is looked at as a folder only, nothing is written
+    if not profile:
+        return record
+    path = os.path.join(str(profile), *NPKI_PARTS)
+    if _is_reparse(path):
+        record["npki_in_locallow"] = "LINK"
+        return record
+    if not os.path.isdir(path):
+        record["npki_in_locallow"] = False
+        return record
+    record["npki_in_locallow"] = True
+    label = _label_of(cfg, path)
+    record["npki_label"] = "OK" if label_matches(label, "secret_dir") else ("MISSING" if label is None else "WRONG")
+    return record
 
 
 def hook_fail_script_path(cfg):

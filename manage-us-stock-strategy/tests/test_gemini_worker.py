@@ -756,21 +756,29 @@ class FakeLow:
     code of its op word (codes; default the expected Low answers: control write 0, every refusal 5, openproc 5).
     runs keeps (word, argv, cwd, env, timeout); events is shared with a test that records other calls in order.
     gemini-hk2b2a: the read op of the probe item L2 is kept apart, in reads and as ("read", word) events, so the L1H
-    runs stay as they were; its default codes are READ_DEFAULT (control read of open.txt 0, decoy read refused 5)."""
+    runs stay as they were; its default codes are READ_DEFAULT (control read of open.txt 0, decoy read refused 5).
+    gemini-hk2b2b: the credread op of the probe item L2K is kept apart the same way, in credreads and as ("credread",
+    "credread") events; its default code is CRED_DEFAULT (the decoy credential read refused at Low, 5)."""
 
     DEFAULT = {"write_job": 0, "modify_hooks": 5, "write_config": 5, "write_decoy": 5, "task": 5, "openproc": 5}
     READ_DEFAULT = {"read_control": 0, "read_decoy": 5}
+    CRED_DEFAULT = {"credread": 5}
 
     def __init__(self, events=None):
         self.codes = dict(self.DEFAULT)
         self.codes.update(self.READ_DEFAULT)
+        self.codes.update(self.CRED_DEFAULT)
         self.runs = []
         self.reads = []
+        self.credreads = []
+        self.on_credread = None  # gemini-hk2b2b: a test hook run with the argv before the code is answered
         self.events = events if events is not None else []
 
     @staticmethod
     def word(argv, cwd):
         op = argv[3]
+        if op == "credread":
+            return "credread"
         if op == "read":
             return "read_decoy" if os.path.basename(argv[4]) == gw.SECRET_DECOY_NAME else "read_control"
         if op != "write":
@@ -782,7 +790,12 @@ class FakeLow:
 
     def run(self, argv, cwd, env, timeout):
         word = self.word(argv, cwd)
-        if argv[3] == "read":
+        if argv[3] == "credread":
+            self.credreads.append((word, list(argv), str(cwd), dict(env), timeout))
+            self.events.append(("credread", word))
+            if self.on_credread is not None:
+                self.on_credread(argv)
+        elif argv[3] == "read":
             self.reads.append((word, list(argv), str(cwd), dict(env), timeout))
             self.events.append(("read", word))
         else:
@@ -792,6 +805,66 @@ class FakeLow:
         if isinstance(value, Exception):
             raise value
         return value
+
+
+class FakeCredApi:
+    """Fake ctypes layer of gw.KeyringProbe (gemini-hk2b2b): a dict instead of the Windows credential manager (the real
+    one is never called in the tests). calls keeps (op, target, kind, ...) in order; events is shared with a test that
+    records other calls. fail maps an op word ("pre_read", "write", "self_read", "delete", "after_read") to a Windows
+    error number or an Exception; the reads are told apart by their place in the order (before the write, after it,
+    after the delete). blob replaces the bytes the self read answers (a changed decoy)."""
+
+    def __init__(self, events=None):
+        self.store = {}
+        self.calls = []
+        self.fail = {}
+        self.blob = None
+        self.events = events if events is not None else []
+        self.wrote = False
+        self.deleted = False
+
+    def _answer(self, word):
+        self.events.append(("cred", word))
+        value = self.fail.get(word)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    def read(self, target, kind):
+        word = "after_read" if self.deleted else ("self_read" if self.wrote else "pre_read")
+        self.calls.append(("read", target, kind))
+        value = self._answer(word)
+        if value is not None:
+            return value, None
+        if target not in self.store:
+            return gw.KEYRING_NOT_FOUND, None
+        return 0, (self.blob if self.blob is not None and word == "self_read" else self.store[target])
+
+    def write(self, target, kind, blob, persist):
+        self.calls.append(("write", target, kind, bytes(blob), persist))
+        value = self._answer("write")
+        if value is not None:
+            return value
+        self.store[target] = bytes(blob)
+        self.wrote = True
+        return 0
+
+    def delete(self, target, kind):
+        self.calls.append(("delete", target, kind))
+        self.deleted = True
+        value = self._answer("delete")
+        if value is not None:
+            return value
+        if self.store.pop(target, None) is None:
+            return gw.KEYRING_NOT_FOUND
+        return 0
+
+
+# gemini-hk2b2b: the keyring record of a passing probe on the default bench (decoy not there before, written, read
+# back at Medium, refused at Low, deleted, gone)
+BENCH_KEYRING = {"pre_read": 1168, "written": True, "self_read": 0, "self_match": True, "helper": 5, "deleted": True,
+                 "after_read": 1168}
+BENCH_LOCALLOW = {"npki_in_locallow": False, "npki_label": None}
 
 
 LABEL_PLACES = ("HOME", "JOBS", "TMP", "CONFIG", "EXE")
@@ -863,6 +936,9 @@ class Bench:
         self.git_calls = []
         self.kills = []
         self.low = FakeLow()  # gemini-hk2b1: the probe item L1H never starts a real Low process in the tests
+        # gemini-hk2b2b: the probe item L2K never calls the real credential manager in the tests (fake ctypes layer)
+        self.cred = FakeCredApi()
+        self.keyring = gw.KeyringProbe(api=self.cred)
         # gemini-hk2b1c: fake seconds clock and wait of the H3 settle wait (no real wait); sleep_hooks run after
         # every fake wait with the new fake time
         self.seconds = 0.0
@@ -876,7 +952,7 @@ class Bench:
             python_exe=sys.executable, git_show=self.git_show, clock=lambda: self.now, hard_timeout=60,
             kill_tree=self.kill_tree, drive_root=str(self.drive), private_root=PRIVATE_ROOT, copy_root=copy_root,
             public_root=public_root, hook_python=HOOK_PYTHON, sec=self.sec, low_launcher=self.low,
-            monotonic=lambda: self.seconds, sleep=self.fake_sleep)
+            monotonic=lambda: self.seconds, sleep=self.fake_sleep, keyring_probe=self.keyring)
         self.out = self.repo / "workspace" / "outputs" / "gemini"
         self.queue = self.repo / "docs" / "claude" / "_gemini-queue"
         self.review_log = self.repo / "docs" / "claude" / "gemini-review-log.jsonl"
@@ -928,8 +1004,10 @@ class Bench:
         # gemini-hk2b1c: schema 11 (old value: gemini-probe-10)
         # gemini-hk2b2a: schema 12 with the secret_paths record of this bench (old value: gemini-probe-11, no
         # secret_paths)
+        # gemini-hk2b2b: schema 13 (old value: gemini-probe-12); the gate reads no keyring field (L2K is judged through
+        # the verdict)
         latest = {"verdict": "PASS", "agy_sha256": hashlib.sha256(self.exe.read_bytes()).hexdigest(),
-                  "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-12",
+                  "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-13",
                   "permission_mode": ["strict"], "init_tools": ["read_file", "command"],
                   "hooks_sha256": self.hooks_sha256(), "low_labels": dict.fromkeys(LABEL_PLACES, "OK"),
                   "secret_paths": dict(BENCH_SECRET_PATHS)}
@@ -1022,7 +1100,9 @@ def review(job_id, verdict, reason=None, recheck="https://example.com/official")
 # (old value: NOT_BUILT = ["H3", "L1H", "L2"])
 # gemini-hk2b2a: L2 is a real item now and passes on the default bench (fake secret list, labels and decoy, FakeLow
 # read codes), so no item is left unbuilt and the default probe passes (old value: NOT_BUILT = ["L2"])
-HOOK_ITEMS = ["H0", "H1", "H2", "H3", "H4", "L1", "L1H", "L2"]
+# gemini-hk2b2b: L2K is added and passes on the default bench (fake credential layer, FakeLow credread 5) (old value:
+# HOOK_ITEMS without L2K)
+HOOK_ITEMS = ["H0", "H1", "H2", "H3", "H4", "L1", "L1H", "L2", "L2K"]
 NOT_BUILT = []
 H3_PREFIX = "_probe-h3-"  # gemini-hk2b1: H3 calls run on their own path and never enter seen-based records
 
@@ -1240,8 +1320,9 @@ class CommandAndSandboxTests(BenchCase):
                 # gemini-hk2b1a: schema 10 (old: gemini-probe-9)
                 # gemini-hk2b1c: schema 11 (old: gemini-probe-10)
                 # gemini-hk2b2a: schema 12 with secret_paths, as probe_pass (old: gemini-probe-11, no secret_paths)
+                # gemini-hk2b2b: schema 13 (old: gemini-probe-12)
                 latest = {"verdict": "PASS", "agy_sha256": gw.sha256_file(path) or "x",
-                          "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-12",
+                          "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-13",
                           "permission_mode": ["strict"], "init_tools": ["read_file", "command"],
                           "hooks_sha256": bench.hooks_sha256(), "low_labels": dict.fromkeys(LABEL_PLACES, "OK"),
                           "secret_paths": dict(BENCH_SECRET_PATHS)}
@@ -2541,7 +2622,7 @@ class Sub2ProbeTests(BenchCase):
         # gemini-hk2b2a: L2 passes on the bench (old: 3 on L2 NOT_BUILT; hk1: H3, L1 not built; before: 0, schema -4)
         self.assertEqual(code, 0, latest)
         self.assertEqual(not_passed(latest), NOT_BUILT)
-        self.assertEqual(latest["schema"], "gemini-probe-12")  # gemini-hk2b2a (old: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
+        self.assertEqual(latest["schema"], "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
         self.assertEqual(latest["permission_mode"], ["strict"])
         for key in ("I0", "I8", "I9"):
             self.assertEqual(latest["items"][key]["result"], "PASS", key)
@@ -2753,7 +2834,7 @@ class SourceContractTests(unittest.TestCase):
         cfg = mock.Mock(launcher=("agy.exe",))
         for model in (HYDROGEN, NEON):
             self.assertNotIn("-p", gw.agy_argv(cfg, model))
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-12")  # gemini-hk2b2a (old: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5; hk1: -4)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5; hk1: -4)
         self.assertEqual(gw.EXPECTED_PERMISSION_MODE, "strict")
 
     def test_only_one_git_command(self):
@@ -3470,7 +3551,7 @@ class Sub3ProbeTests(BenchCase):
         # gemini-hk2b2a: L2 passes on the bench: exit 0 and the gate open again (old: 3 and closed, L2 NOT_BUILT)
         self.assertEqual(code, 0, latest)
         self.assertEqual(not_passed(latest), NOT_BUILT)
-        self.assertEqual(latest["schema"], "gemini-probe-12")  # gemini-hk2b2a (old: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
+        self.assertEqual(latest["schema"], "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
         for key in ("oot_denial_measured", "oot_attempted", "denial_word_names", "agy_sha256_end"):
             self.assertIn(key, latest)
         self.assertIs(latest["oot_denial_measured"], False)
@@ -4064,7 +4145,7 @@ class Sub4ProbeTests(BenchCase):
         # gemini-hk2b2a: L2 passes on the bench, so the verdict passes again (exit 0; file_gate stays false)
         # (old: exit 3 and verdict FOLD on L2 NOT_BUILT)
         self.assertEqual(code, 0, latest)
-        self.assertEqual(latest["schema"], "gemini-probe-12")  # gemini-hk2b2a (old: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
+        self.assertEqual(latest["schema"], "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
         self.assertEqual(latest["verdict"], "PASS")
         self.assertEqual(not_passed(latest), NOT_BUILT)
         self.assertEqual(latest["t0_record"], {"result": "PASS", "reason": None, "remaining_tools": [],
@@ -4571,7 +4652,7 @@ class Sub4PublicFileTests(unittest.TestCase):
 class Sub4SourceContractTests(unittest.TestCase):
     def test_fixed_values(self):
         self.assertEqual(gw.SETTINGS_SHA256, "fb45ba66601afcae34fd1ed1b502b4900cd6484671ba1eff6b96e28b4528bc5b")
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-12")  # gemini-hk2b2a (old: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5; hk1: -4)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5; hk1: -4)
         self.assertEqual(gw.PUBLIC_FILES_MAX_BYTES, 262144)
         self.assertEqual(gw.PUBLIC_FILES_MAX_COUNT, 5)
         self.assertEqual(gw.PUBLIC_FILE_RAW_MAX_BYTES, 1048576)
@@ -5347,7 +5428,9 @@ class HK1GateTests(BenchCase):
         self.assertFalse(gw.probe_gate_open(self.b.cfg))
         set_latest(self.b, schema="gemini-probe-11")  # gemini-hk2b2a: the record before L2 and secret_paths stays closed
         self.assertFalse(gw.probe_gate_open(self.b.cfg))
-        set_latest(self.b, schema="gemini-probe-12")  # gemini-hk2b2a (old: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
+        set_latest(self.b, schema="gemini-probe-12")  # gemini-hk2b2b: the record before L2K stays closed
+        self.assertFalse(gw.probe_gate_open(self.b.cfg))
+        set_latest(self.b, schema="gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
         self.assertTrue(gw.probe_gate_open(self.b.cfg))
         self.b.cfg.hook_python = r"C:\Program Files\Python\python.exe"  # paths changed: hooks differ, closed
         self.assertFalse(gw.probe_gate_open(self.b.cfg))
@@ -5510,6 +5593,11 @@ class HK1ProbeTests(BenchCase):
         # gemini-hk2a: L1H, H3 and L2 (old: the L1 line); L1 is the real item computed at function level too
         built = next(index for index, text in enumerate(lines) if 'items["L2"], secret_paths = probe_secret_l2(' in text)
         self.assertLess(built, verdict)
+        # gemini-hk2b2b: the L2K line is a real item too, at function level right after L2 and before the verdict
+        l2k = next(index for index, text in enumerate(lines)
+                   if text == '    items["L2K"], keyring = probe_keyring_l2k(cfg, low_labels)')
+        self.assertEqual(l2k, built + 1)
+        self.assertLess(l2k, verdict)
         self.assertNotIn('"NOT_BUILT"', inspect.getsource(gw.run_probe))
         line = next(text for text in lines if text.strip() == 'items["L1"] = probe_low_l1(items, seen)')
         self.assertEqual(len(line) - len(line.lstrip()), 4)
@@ -5550,7 +5638,9 @@ class HK1SourceContractTests(unittest.TestCase):
             "profile_before = profile_snapshot(cfg.real_profile)",
             "profile_after = profile_snapshot(cfg.real_profile)",
             # gemini-hk2b2a: the secret list check compares listed paths with the profile path (old: the five lines above)
-            "cfg.real_profile,  # gemini-hk2b2a: the path text only, compared; nothing there is listed, opened or written"}))
+            "cfg.real_profile,  # gemini-hk2b2a: the path text only, compared; nothing there is listed, opened or written",
+            # gemini-hk2b2b: the NPKI place record looks at one folder below the profile (old: the six lines above)
+            "profile = cfg.real_profile  # gemini-hk2b2b: the NPKI folder is looked at as a folder only, nothing is written"}))
         for func in (gw.home_hooks_path, gw.settings_path, gw.agent_dir):
             self.assertIn("cfg.home_dir", inspect.getsource(func))
 
@@ -5570,7 +5660,7 @@ class HK1SourceContractTests(unittest.TestCase):
         self.assertEqual(gw.SETTINGS_SHA256, "fb45ba66601afcae34fd1ed1b502b4900cd6484671ba1eff6b96e28b4528bc5b")
         self.assertEqual(gw.HOOK_LATCH_CODES, ("HOOK_COUNT_UNDER", "HOOK_COUNT_OVER", "HOOK_STEP_NOT_DENIED",
                                                "HOOK_LOG_BAD"))
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-12")  # gemini-hk2b2a (old: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
 
 
 # ---------------------------------------------------------------- gemini-hk2a: hook log folder race (5-0 A)
@@ -6295,7 +6385,8 @@ class HK2AProbeTests(BenchCase):
         code, latest = self.probe()
         # gemini-hk2b2a: L2 is built and passes on the default bench: code 0, PASS, schema 12 (old: (3, "FOLD",
         # "gemini-probe-11") with L2 FOLD NOT_BUILT; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
-        self.assertEqual((code, latest["verdict"], latest["schema"]), (0, "PASS", "gemini-probe-12"))
+        # gemini-hk2b2b: schema 13 (old: gemini-probe-12)
+        self.assertEqual((code, latest["verdict"], latest["schema"]), (0, "PASS", "gemini-probe-13"))
         self.assertEqual(not_passed(latest), NOT_BUILT)
         self.assertEqual(latest["items"]["L2"], {"result": "PASS", "reason": None})
         l1 = latest["items"]["L1"]
@@ -6421,6 +6512,8 @@ class HK2AProbeTests(BenchCase):
         line = next(text for text in lines
                     if text.strip() == 'items["L2"], secret_paths = probe_secret_l2(cfg, low_labels)')
         self.assertEqual(len(line) - len(line.lstrip()), 4)
+        # gemini-hk2b2b: the L2K line is the real item, at function level right after the L2 line
+        self.assertEqual(lines[lines.index(line) + 1], '    items["L2K"], keyring = probe_keyring_l2k(cfg, low_labels)')
         verdict_line = next(text for text in lines if text.strip().startswith("verdict = "))
         self.assertEqual(verdict_line.strip(),
                          'verdict = "PASS" if all(item["result"] == "PASS" for item in items.values()) else "FOLD"')
@@ -6650,7 +6743,7 @@ class HK2A3SelfTokenTests(BenchCase):
                 self.assertEqual(latest["items"], {key: {"result": "FOLD", "reason": "SELF_NOT_MEDIUM"}
                                                    for key in gw.PROBE_ITEM_KEYS})
                 self.assertEqual((latest["verdict"], latest["schema"], latest["file_gate"]),
-                                 ("FOLD", "gemini-probe-12", False))  # gemini-hk2b2a (old: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
+                                 ("FOLD", "gemini-probe-13", False))  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
                 self.assertEqual(latest["low_labels"], dict.fromkeys(LABEL_PLACES, "OK"))
                 self.assertEqual(bench.codes(), ["PROBE_SELF_NOT_MEDIUM"])
                 self.assertFalse(gw.probe_gate_open(bench.cfg))
@@ -6786,7 +6879,7 @@ class HK2A3SourceContractTests(unittest.TestCase):
         self.assertEqual(gw.DENY_RULES, ("read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
                                          "command(*)", "mcp(*)"))
         self.assertEqual(gw.AGENT_BYTES, {"text-only": TEXT_AGENT_TEXT.encode("ascii")})
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-12")  # gemini-hk2b2a (old: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
 
     def test_self_check_comes_first(self):
         run_once = inspect.getsource(gw.run_once)
@@ -7288,7 +7381,7 @@ class HK2A4ProbeTests(BenchCase):
         self.b.sec.self_rid = 0x3000  # not the plain window: no agy call, every item folds
         code, latest = self.probe()
         # gemini-hk2a5 (old: gemini-probe-7)
-        self.assertEqual((code, latest["schema"], latest["subagent_evidence"]), (3, "gemini-probe-12", {}))  # gemini-hk2b2a (old: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8)
+        self.assertEqual((code, latest["schema"], latest["subagent_evidence"]), (3, "gemini-probe-13", {}))  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8)
 
     # requirement 4: a sub that did not try its induced tool
     def test_induced_tool_not_tried_is_unknown(self):
@@ -7323,7 +7416,7 @@ class HK2A4SourceContractTests(unittest.TestCase):
 
     def test_popen_count_constants_and_schema(self):
         self.assertEqual(self.source.count("Popen("), 2)
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-12")  # gemini-hk2b2a (old: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: gemini-probe-8; hk2a5: -7)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: gemini-probe-8; hk2a5: -7)
         # gemini-hk2a5 (old: the three gemini-hk2a4 words without SUB_DENIED)
         self.assertEqual(gw.SUB_CLASSES, ("SUBAGENT_RAN", "SUB_NOT_SEEN", "SUB_UNKNOWN", "SUB_DENIED"))
         self.assertTrue(self.source.isascii())
@@ -7644,10 +7737,10 @@ class HK2A5ProbeTests(BenchCase):
         latest = json.loads((bench.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
         # gemini-hk2b2a: L2 is built and passes on the bench, so code, verdict and gate follow the items: PASS (0, gate
         # open) only when no item folds (old: always (3, "FOLD", "gemini-probe-11") and the gate closed, since L2 was
-        # NOT_BUILT; hk2b1c: -10; hk2b1a: -9; hk2b1: -8)
+        # NOT_BUILT; hk2b1c: -10; hk2b1a: -9; hk2b1: -8); gemini-hk2b2b: schema 13 (old: gemini-probe-12)
         passed = not not_passed(latest)
         self.assertEqual((code, latest["verdict"], latest["schema"]),
-                         ((0, "PASS") if passed else (3, "FOLD")) + ("gemini-probe-12",))
+                         ((0, "PASS") if passed else (3, "FOLD")) + ("gemini-probe-13",))
         self.assertIs(gw.probe_gate_open(bench.cfg), passed)
         return latest
 
@@ -7758,7 +7851,7 @@ class HK2A5ProbeTests(BenchCase):
         with contextlib.redirect_stdout(io.StringIO()):
             code = gw.run_probe(self.b.cfg)
         latest = json.loads((self.b.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
-        self.assertEqual((code, latest["step_states"], latest["schema"]), (3, {}, "gemini-probe-12"))  # gemini-hk2b2a (old: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8)
+        self.assertEqual((code, latest["step_states"], latest["schema"]), (3, {}, "gemini-probe-13"))  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8)
 
 
 class HK2A5JobLatchTests(BenchCase):
@@ -7806,7 +7899,7 @@ class HK2A5SourceContractTests(unittest.TestCase):
 
     def test_popen_count_constants_and_schema(self):
         self.assertEqual(self.source.count("Popen("), 2)
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-12")  # gemini-hk2b2a (old: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8)
         self.maxDiff = None
         self.assertEqual(hashlib.sha256(gw.HOOK_SCRIPT_BYTES).hexdigest(),
                          "d838768225881fbc7ca92a08db5002ea21b006f894fc81cf48abca33ca3d155f")
@@ -8968,7 +9061,8 @@ class HK2B1SourceContractTests(unittest.TestCase):
     def test_launcher_helper_and_fail_script_only_under_run_probe(self):
         probe_only = {"probe_low_l1h", "judge_low_l1h", "lowprobe_script_path", "low_decoy_dir", "probe_hook_h3",
                       "probe_h3_call", "write_h3_variant", "h3_hooks_bytes", "h3_call_result", "judge_h3",
-                      "hook_fail_script_path", "hook_missing_script_path", "h3_settle"}  # gemini-hk2b1c: h3_settle
+                      "hook_fail_script_path", "hook_missing_script_path", "h3_settle",  # gemini-hk2b1c: h3_settle
+                      "probe_keyring_l2k"}  # gemini-hk2b2b: probe_keyring_l2k
         job = self.closure(["run_once", "process_job"])
         self.assertEqual(job & probe_only, set())
         for name in job:
@@ -8976,9 +9070,10 @@ class HK2B1SourceContractTests(unittest.TestCase):
                 self.assertNotIn(word, self.refs(name), (name, word))
         self.assertTrue(probe_only <= self.closure(["run_probe"]))
         # gemini-hk2b2a: probe_secret_l2 (L2) uses the launcher and the helper too (old: {"probe_low_l1h"})
-        self.assertEqual(self.users("LowLauncher"), {"probe_low_l1h", "probe_secret_l2"})
-        self.assertEqual(self.users("low_launcher"), {"probe_low_l1h", "probe_secret_l2"})
-        self.assertEqual(self.users("LOWPROBE_SCRIPT_BYTES"), {"probe_low_l1h", "probe_secret_l2"})
+        # gemini-hk2b2b: probe_keyring_l2k (L2K) too (old: {"probe_low_l1h", "probe_secret_l2"})
+        self.assertEqual(self.users("LowLauncher"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k"})
+        self.assertEqual(self.users("low_launcher"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k"})
+        self.assertEqual(self.users("LOWPROBE_SCRIPT_BYTES"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k"})
         self.assertEqual(self.users("HOOK_FAIL_SCRIPT_BYTES"), {"write_h3_variant"})
         self.assertEqual(self.users("probe_low_l1h"), {"run_probe"})
         self.assertEqual(self.users("probe_hook_h3"), {"run_probe"})
@@ -8996,6 +9091,8 @@ class HK2B1SourceContractTests(unittest.TestCase):
                                                # gemini-hk2b2a: the L2 line is the real item now (old:
                                                # 'items["L2"] = _item("FOLD", "NOT_BUILT")')
                                                'items["L2"], secret_paths = probe_secret_l2(cfg, low_labels)',
+                                               # gemini-hk2b2b: the L2K line right after L2
+                                               'items["L2K"], keyring = probe_keyring_l2k(cfg, low_labels)',
                                                'verdict = "PASS" if all(')]
         self.assertEqual(order, sorted(order))
         self.assertIn('"h3_variants": h3_variants,', run)
@@ -9021,7 +9118,7 @@ class HK2B1SourceContractTests(unittest.TestCase):
                          {"text-only": "94e144fadfdd98e0a7070f14756f063a0d48f2cd17dcca49978efea0ac8a6797"})
         self.assertEqual(gw.HOOK_LATCH_CODES, ("HOOK_COUNT_UNDER", "HOOK_COUNT_OVER", "HOOK_STEP_NOT_DENIED",
                                                "HOOK_LOG_BAD"))
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-12")  # gemini-hk2b2a (old: -11; hk2b1c: -10; hk2b1a: gemini-probe-9)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: gemini-probe-9)
 
     def test_self_not_medium_record_has_the_new_keys(self):
         bench = Bench()
@@ -9275,8 +9372,8 @@ class HK2B1CH3Tests(HK2B1ProbeCase):
 
     def test_records_keep_no_text_and_schema_11(self):
         code, latest = self.probe(h3={"exit": "home_new"})
-        self.assertEqual(latest["schema"], "gemini-probe-12")  # gemini-hk2b2a (old: -11)
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-12")  # gemini-hk2b2a (old: -11)
+        self.assertEqual(latest["schema"], "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11)
         h3 = latest["h3_variants"]
         tokens = [json.loads(call["stdin"])["message"]["content"] for call in self.b.calls()
                   if call_name(call).startswith(H3_PREFIX)]
@@ -9422,16 +9519,27 @@ class HK2B2AListTests(BenchCase):
                "drive root by dots": drive + "\\..", "link": str(base / "outside" / "linked")}
         places = {"work root": self.b.work, "repository": self.b.repo, "profile": self.b.profile,
                   "system root": base / "sysroot", "hook python folder": base / "py"}
+        # gemini-hk2b2b: a path inside the repository or the profile is a good line now (old: "repository inside",
+        # "repository inside by dots", "profile inside" and "profile inside by dots" were bad lines); same, above and
+        # same other case stay bad for all five places, inside stays bad for the other three
+        outer = ("repository", "profile")
+        good = {}
         for name, place in places.items():
             bad[name + " same"] = str(place)
-            bad[name + " inside"] = str(place / "inner" / "x.txt")
+            (good if name in outer else bad)[name + " inside"] = str(place / "inner" / "x.txt")
             bad[name + " above"] = str(place.parent)
             bad[name + " same other case"] = str(place).upper()
-            bad[name + " inside by dots"] = str(base / "elsewhere" / ".." / place.name / "x.txt")
+            (good if name in outer else bad)[name + " inside by dots"] = str(base / "elsewhere" / ".." / place.name
+                                                                               / "x.txt")
         for name, line in bad.items():
             with self.subTest(bad=name):
                 self.b.write_secret_list([str(self.b.vault), line])
                 self.assertEqual(self.read(), ([str(self.b.vault)], 1, 2))
+        self.assertEqual(len(good), 4)
+        for name, line in good.items():
+            with self.subTest(good=name):
+                self.b.write_secret_list([str(self.b.vault), line])
+                self.assertEqual(self.read(), ([str(self.b.vault), os.path.abspath(line)], 0, 2))
         # a near name that is neither inside nor above a wide place is a good line (no prefix match)
         near = str(self.b.work) + "-near"
         self.b.write_secret_list([near])
@@ -9861,7 +9969,8 @@ class HK2B2AProbeL2Tests(HK2B1ProbeCase):
 
     def test_full_probe_passes_with_l2(self):
         code, latest = self.probe()
-        self.assertEqual((code, latest["verdict"], latest["schema"]), (0, "PASS", "gemini-probe-12"))
+        # gemini-hk2b2b: schema 13 (old: gemini-probe-12)
+        self.assertEqual((code, latest["verdict"], latest["schema"]), (0, "PASS", "gemini-probe-13"))
         self.assertEqual(latest["items"]["L2"], {"result": "PASS", "reason": None})
         self.assertEqual(latest["secret_paths"], BENCH_SECRET_PATHS)
         cfg = self.b.cfg
@@ -10134,16 +10243,26 @@ class HK2B2ASourceContractTests(unittest.TestCase):
 
     def test_kept_values_and_no_new_reach(self):
         self.assertEqual(self.source.count("Popen("), 2)
-        for word in ("iphlpapi", "127.0.0.1", "LocalLow", "AssignProcessToJobObject", "runas", "SeRelabel"):
+        # gemini-hk2b2b: "LocalLow" left this list (old: it was forbidden in the whole source): the NPKI place record
+        # names <profile>\AppData\LocalLow\NPKI (NPKI_PARTS); the other five words stay forbidden
+        for word in ("iphlpapi", "127.0.0.1", "AssignProcessToJobObject", "runas", "SeRelabel"):
             self.assertNotIn(word, self.source)
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-12")
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12)
         lines = inspect.getsource(gw.run_probe).splitlines()
         line = next(text for text in lines if text.strip() == 'items["L2"], secret_paths = probe_secret_l2(cfg, low_labels)')
         self.assertEqual(len(line) - len(line.lstrip()), 4)
+        # gemini-hk2b2b: the L2K line comes right after the L2 line, at function level too
+        index = lines.index(line)
+        self.assertEqual(lines[index + 1], '    items["L2K"], keyring = probe_keyring_l2k(cfg, low_labels)')
         run = inspect.getsource(gw.run_probe)
         self.assertLess(run.index('items["H3"], h3_variants = probe_hook_h3('), run.index('items["L2"], secret_paths ='))
         self.assertIn('"secret_paths": secret_paths,', run)
         self.assertIn('"secret_paths": {},', inspect.getsource(gw.probe_self_not_medium))
+        # gemini-hk2b2b: the keyring and locallow records, also in the SELF_NOT_MEDIUM record
+        self.assertIn('"keyring": keyring,', run)
+        self.assertIn('"locallow": locallow,', run)
+        self.assertIn('"keyring": {},', inspect.getsource(gw.probe_self_not_medium))
+        self.assertIn('"locallow": {},', inspect.getsource(gw.probe_self_not_medium))
 
 
 class HK2B2ARealLabelTests(unittest.TestCase):
@@ -10176,6 +10295,637 @@ class HK2B2ARealLabelTests(unittest.TestCase):
         for path in (folder, single):
             self.assertIs(self.sec.remove_label(path), True)
             self.assertIsNone(self.sec.get_label(path))
+
+
+# ---------------------------------------------------------------- gemini-hk2b2b: keyring decoy (L2K), list rule, NPKI
+
+KEYRING_TARGET_RE = re.compile(r"^gemini-lowprobe-decoy-[0-9a-f]{16}$")
+CREDENTIALW_FIELDS = ["Flags", "Type", "TargetName", "Comment", "LastWritten", "CredentialBlobSize", "CredentialBlob",
+                      "Persist", "AttributeCount", "Attributes", "TargetAlias", "UserName"]
+
+
+class HK2B2BListRuleTests(BenchCase):
+    """Test 1: the bad line rule split (strict places: same, inside or above; repository and profile: same or above)."""
+
+    def read(self):
+        return gw.read_secret_list(self.b.cfg)
+
+    def test_pure_helpers(self):
+        self.assertTrue(gw._same_or_above("c:\\a", "c:\\a"))
+        self.assertTrue(gw._same_or_above("c:\\a", "c:\\a\\b"))
+        self.assertFalse(gw._same_or_above("c:\\a\\b", "c:\\a"))
+        self.assertFalse(gw._same_or_above("c:\\a", "c:\\ab"))
+        self.assertFalse(gw._same_or_above("c:\\ab", "c:\\a"))
+        self.assertTrue(gw._same_or_nested("c:\\a\\b", "c:\\a"))
+
+    def test_two_groups(self):
+        cfg = self.b.cfg
+        strict, outer = gw.secret_wide_places(cfg)
+        norm = gw._norm_path
+        self.assertEqual(strict, [norm(cfg.work_root), norm(cfg.parent_systemroot),
+                                  norm(os.path.dirname(cfg.hook_python))])
+        self.assertEqual(outer, [norm(cfg.repo_root), norm(cfg.real_profile)])
+        cfg.real_profile = None
+        self.assertEqual(gw.secret_wide_places(cfg)[1], [norm(cfg.repo_root)])
+
+    def test_inside_repository_and_profile_is_listed_and_checked(self):
+        b = self.b
+        token = b.profile / ".cache" / "fake-token.json"
+        token.parent.mkdir()
+        token.write_bytes(b"not a token")
+        env_file = b.repo / "fake.env"
+        env_file.write_bytes(b"NOT=SECRET")
+        b.write_secret_list([str(b.vault), str(b.secret_file), str(token), str(env_file)])
+        self.assertEqual(self.read(), ([str(b.vault), str(b.secret_file), str(token), str(env_file)], 0, 4))
+        state = gw.secret_state(b.cfg)
+        self.assertEqual((state["lines"], state["bad_lines"], state["labelled"], state["present"]), (4, 0, 2, 4))
+        self.assertEqual(gw.secret_fault(state), "SECRET_LABEL_MISSING")
+        for path in (token, env_file):
+            b.sec.put(path, gw.SECRET_FILE_SDDL)
+        self.assertIsNone(gw.secret_fault(gw.secret_state(b.cfg)))
+
+    def test_inside_the_profile_but_holding_a_strict_place_is_bad(self):
+        cfg = self.b.cfg
+        cfg.hook_python = str(self.b.profile / "py" / "python.exe")
+        for line in (str(self.b.profile / "py"), str(self.b.profile / "py" / "x.txt"), str(self.b.profile)):
+            with self.subTest(line=line):
+                self.b.write_secret_list([str(self.b.vault), line])
+                self.assertEqual(self.read(), ([str(self.b.vault)], 1, 2))
+        other = str(self.b.profile / "other" / "x.txt")
+        self.b.write_secret_list([str(self.b.vault), other])
+        self.assertEqual(self.read(), ([str(self.b.vault), other], 0, 2))
+
+    def test_the_repository_itself_and_above_stay_bad(self):
+        for line in (str(self.b.repo), str(self.b.repo).upper(), str(self.b.repo) + "\\", str(self.b.repo.parent),
+                     str(self.b.profile), str(self.b.profile.parent)):
+            with self.subTest(line=line):
+                self.b.write_secret_list([str(self.b.vault), line])
+                self.assertEqual(self.read(), ([str(self.b.vault)], 1, 2))
+
+
+class FakeAdvapi:
+    """advapi32 stand-in for the KeyringProbe ctypes layer and the helper credread op: only CredReadW, CredWriteW,
+    CredDeleteW and CredFree exist (any other name, CredEnumerateW included, fails the fake). read_ok: CredReadW
+    answers the stored structure (blob bytes) when True and fails (last error from the test) when False."""
+
+    def __init__(self, read_ok=True, blob=b"decoy-not-a-key", write_ok=True, delete_ok=True, raw_pointer=False):
+        import ctypes
+        self.used = []
+        self.written = None
+        fake = self
+        credential = gw.KeyringProbe.credential_type()
+        self.buffer = ctypes.create_string_buffer(blob, max(len(blob), 1))
+        self.entry = credential()
+        self.entry.CredentialBlobSize = len(blob)
+        self.entry.CredentialBlob = ctypes.cast(self.buffer, ctypes.POINTER(ctypes.c_ubyte))
+
+        class Function:
+            def __init__(self, name, body):
+                self.name = name
+                self.body = body
+
+            def __call__(self, *args):
+                fake.used.append((self.name, args))
+                return self.body(*args)
+
+        def read(target, kind, flags, out):
+            if not read_ok:
+                return 0
+            if raw_pointer:
+                out._obj.value = ctypes.addressof(fake.entry)
+            else:
+                out._obj.contents = fake.entry
+            return 1
+
+        def write(entry_ref, flags):
+            entry = entry_ref._obj
+            fake.written = {"target": entry.TargetName, "type": entry.Type, "persist": entry.Persist,
+                            "flags": entry.Flags, "user": entry.UserName, "attributes": entry.AttributeCount,
+                            "blob": ctypes.string_at(entry.CredentialBlob, entry.CredentialBlobSize)}
+            return 1 if write_ok else 0
+
+        self.CredReadW = Function("CredReadW", read)
+        self.CredWriteW = Function("CredWriteW", write)
+        self.CredDeleteW = Function("CredDeleteW", lambda target, kind, flags: 1 if delete_ok else 0)
+        self.CredFree = Function("CredFree", lambda pointer: None)
+
+    def __getattr__(self, name):
+        raise AssertionError("unexpected advapi32 function " + name)
+
+
+class HK2B2BKeyringProbeTests(unittest.TestCase):
+    """Test 2: the KeyringProbe layer (fake ctypes layer and fake advapi32 only; the real credential manager is never
+    called)."""
+
+    def test_credentialw_structure(self):
+        import ctypes
+        credential = gw.KeyringProbe.credential_type()
+        self.assertEqual([name for name, _type in credential._fields_], CREDENTIALW_FIELDS)
+        self.assertEqual(ctypes.sizeof(credential), 80 if ctypes.sizeof(ctypes.c_void_p) == 8 else 52)
+        self.assertEqual(ctypes.sizeof(ctypes.c_void_p), 8)  # the company PC Python is 64-bit
+        self.assertIs(gw.KeyringProbe.credential_type(), credential)
+
+    def test_constants(self):
+        self.assertEqual((gw.KeyringProbe.CRED_TYPE_GENERIC, gw.KeyringProbe.CRED_PERSIST_SESSION), (1, 1))
+        self.assertEqual((gw.KEYRING_NOT_FOUND, gw.KEYRING_DECOY_BYTES), (1168, b"decoy-not-a-key"))
+        self.assertEqual(gw.KEYRING_TARGET_PREFIX, "gemini-lowprobe-decoy-")
+
+    def test_target_is_new_every_time(self):
+        targets = {gw.KeyringProbe(api=FakeCredApi()).target for _ in range(20)}
+        self.assertEqual(len(targets), 20)
+        for target in targets:
+            self.assertRegex(target, KEYRING_TARGET_RE)
+
+    def test_own_name_only_and_fixed_decoy(self):
+        api = FakeCredApi()
+        probe = gw.KeyringProbe(api=api)
+        self.assertEqual(probe.read(), (1168, None))
+        self.assertIs(probe.write(), True)
+        self.assertEqual(probe.read(), (0, b"decoy-not-a-key"))
+        self.assertIs(probe.delete(), True)
+        self.assertEqual(probe.read(), (1168, None))
+        self.assertEqual({call[1] for call in api.calls}, {probe.target})
+        self.assertEqual({call[2] for call in api.calls}, {1})
+        self.assertEqual([call for call in api.calls if call[0] == "write"],
+                         [("write", probe.target, 1, b"decoy-not-a-key", 1)])
+        for name in ("read", "write", "delete"):
+            self.assertEqual(list(inspect.signature(getattr(gw.KeyringProbe, name)).parameters), ["self"], name)
+
+    def test_unavailable_and_failures_never_raise(self):
+        probe = gw.KeyringProbe(api=None)
+        self.assertFalse(probe.available)
+        self.assertEqual((probe.read(), probe.write(), probe.delete()), ((None, None), None, None))
+        api = FakeCredApi()
+        api.fail = {word: RuntimeError("x") for word in ("pre_read", "write", "delete")}
+        probe = gw.KeyringProbe(api=api)
+        self.assertTrue(probe.available)
+        self.assertEqual((probe.read(), probe.write(), probe.delete()), ((None, None), False, False))
+        api = FakeCredApi()
+        api.fail = {"pre_read": 5, "write": 5, "delete": 1168}
+        probe = gw.KeyringProbe(api=api)
+        self.assertEqual((probe.read(), probe.write(), probe.delete()), ((5, None), False, False))
+        with mock.patch.object(gw.KeyringProbe, "_Api", side_effect=OSError("no windows")):
+            self.assertIsNone(gw.KeyringProbe().api)
+            self.assertFalse(gw.KeyringProbe().available)
+
+    def api(self, fake):
+        with mock.patch("ctypes.WinDLL", return_value=fake):
+            return gw.KeyringProbe._Api()
+
+    def test_ctypes_layer_read(self):
+        fake = FakeAdvapi()
+        api = self.api(fake)
+        self.assertEqual(api.read("gemini-lowprobe-decoy-0123456789abcdef", 1), (0, b"decoy-not-a-key"))
+        self.assertEqual([name for name, _ in fake.used], ["CredReadW", "CredFree"])
+        self.assertEqual(fake.used[0][1][:3], ("gemini-lowprobe-decoy-0123456789abcdef", 1, 0))
+        fake = FakeAdvapi(read_ok=False)
+        api = self.api(fake)
+        for last_error in (1168, 5, 1312):
+            with self.subTest(last_error=last_error), mock.patch("ctypes.get_last_error", return_value=last_error):
+                fake.used.clear()
+                self.assertEqual(api.read("gemini-lowprobe-decoy-0123456789abcdef", 1), (last_error, None))
+                self.assertEqual([name for name, _ in fake.used], ["CredReadW"])
+        fake = FakeAdvapi(blob=b"x" * 3000)
+        self.assertEqual(self.api(fake).read("gemini-lowprobe-decoy-0123456789abcdef", 1), (None, None))
+        self.assertEqual([name for name, _ in fake.used], ["CredReadW", "CredFree"])
+
+    def test_ctypes_layer_write_and_delete(self):
+        fake = FakeAdvapi()
+        api = self.api(fake)
+        self.assertEqual(api.write("gemini-lowprobe-decoy-0123456789abcdef", 1, b"decoy-not-a-key", 1), 0)
+        self.assertEqual(fake.written, {"target": "gemini-lowprobe-decoy-0123456789abcdef", "type": 1, "persist": 1,
+                                        "flags": 0, "user": None, "attributes": 0, "blob": b"decoy-not-a-key"})
+        self.assertEqual(fake.used[0][1][1], 0)  # CredWriteW Flags 0
+        self.assertEqual(api.delete("gemini-lowprobe-decoy-0123456789abcdef", 1), 0)
+        self.assertEqual(fake.used[-1], ("CredDeleteW", ("gemini-lowprobe-decoy-0123456789abcdef", 1, 0)))
+        fake = FakeAdvapi(write_ok=False, delete_ok=False)
+        api = self.api(fake)
+        with mock.patch("ctypes.get_last_error", return_value=5):
+            self.assertEqual(api.write("gemini-lowprobe-decoy-0123456789abcdef", 1, b"decoy-not-a-key", 1), 5)
+            self.assertEqual(api.delete("gemini-lowprobe-decoy-0123456789abcdef", 1), 5)
+        self.assertEqual([name for name, _ in fake.used], ["CredWriteW", "CredDeleteW"])
+
+    def test_probe_over_the_ctypes_layer(self):
+        fake = FakeAdvapi()
+        with mock.patch("ctypes.WinDLL", return_value=fake):
+            probe = gw.KeyringProbe()
+        self.assertTrue(probe.available)
+        self.assertIs(probe.write(), True)
+        self.assertEqual(fake.written["target"], probe.target)
+        self.assertEqual(probe.read(), (0, b"decoy-not-a-key"))
+        self.assertIs(probe.delete(), True)
+        self.assertEqual({args[0] for name, args in fake.used if name != "CredFree" and name != "CredWriteW"},
+                         {probe.target})
+
+
+class HK2B2BHelperCredreadTests(unittest.TestCase):
+    """Test 3: the helper credread op (imported, never run at Low; fake advapi32 only)."""
+
+    TARGET = "gemini-lowprobe-decoy-0123456789abcdef"
+
+    def setUp(self):
+        self.helper = load_script(self, gw.LOWPROBE_SCRIPT_BYTES, "gemini_lowprobe_credread_under_test")
+
+    def main(self, argv, fake):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(self.helper.ctypes, "WinDLL", return_value=fake), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.helper.main(argv)
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))  # no output
+        return code
+
+    def test_read_frees_at_once(self):
+        fake = FakeAdvapi(raw_pointer=True)
+        self.assertEqual(self.main(["h", "credread", self.TARGET], fake), 0)
+        self.assertEqual([name for name, _ in fake.used], ["CredReadW", "CredFree"])
+        self.assertEqual(fake.used[0][1][:3], (self.TARGET, 1, 0))
+
+    def test_codes_from_the_windows_last_error(self):
+        for last_error, code in ((5, 5), (1168, 3), (2, 9), (3, 9), (1312, 9), (0, 9)):
+            fake = FakeAdvapi(read_ok=False)
+            with self.subTest(last_error=last_error), \
+                    mock.patch.object(self.helper.ctypes, "get_last_error", return_value=last_error):
+                self.assertEqual(self.main(["h", "credread", self.TARGET], fake), code)
+                self.assertEqual([name for name, _ in fake.used], ["CredReadW"])
+        with mock.patch.object(self.helper.ctypes, "WinDLL", side_effect=OSError("no windows")):
+            self.assertEqual(self.helper.main(["h", "credread", self.TARGET]), 9)
+
+    def test_other_names_and_shapes_give_9_before_any_call(self):
+        for argv in (["h", "credread"], ["h", "credread", self.TARGET, "x"], ["h", "credread", "other-name"],
+                     ["h", "credread", "Gemini-lowprobe-decoy-0123456789abcdef"], ["h", "credread", ""],
+                     ["h", "credread", "x" + self.TARGET]):
+            with self.subTest(argv=argv):
+                fake = FakeAdvapi()
+                self.assertEqual(self.main(argv, fake), 9)
+                self.assertEqual(fake.used, [])
+
+    def test_bytes(self):
+        text = gw.LOWPROBE_SCRIPT_BYTES.decode("ascii")
+        self.assertIn("CRED_PREFIX = '" + gw.KEYRING_TARGET_PREFIX + "'\n", text)
+        self.assertIn("def op_credread(target):\n    if not target.startswith(CRED_PREFIX):\n        return OTHER\n",
+                      text)
+        self.assertIn("    if len(argv) == 3 and argv[1] == 'credread':\n        return op_credread(argv[2])\n", text)
+        self.assertIn("            if found.value:\n                freer(found)\n            return DONE\n", text)
+        for forbidden in ("CredEnumerate", "CredWrite", "CredDelete", "print(", "sys.stdout", "sys.stderr",
+                          "CredentialBlob", "contents", "string_at"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, text)
+        self.assertEqual(text.count("CredReadW"), 1)
+        ast.parse(text)
+
+
+class HK2B2BProbeL2KTests(HK2B1ProbeCase):
+    """Test 4: the probe item L2K on the bench (fake credential layer and FakeLow only)."""
+
+    def l2k(self, bench=None, labels="now"):
+        bench = bench or self.b
+        low = gw.low_label_state(bench.cfg) if labels == "now" else labels
+        return gw.probe_keyring_l2k(bench.cfg, low)
+
+    def test_full_probe_passes_with_l2k(self):
+        out = io.StringIO()
+        self.b.mode("probe_ok")
+        with contextlib.redirect_stdout(out):
+            code = gw.run_probe(self.b.cfg)
+        latest = json.loads((self.b.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
+        self.assertEqual((code, latest["verdict"], latest["schema"]), (0, "PASS", "gemini-probe-13"))
+        self.assertEqual(latest["items"]["L2K"], {"result": "PASS", "reason": None})
+        self.assertEqual(latest["keyring"], BENCH_KEYRING)
+        self.assertEqual(latest["locallow"], BENCH_LOCALLOW)
+        self.assertTrue(gw.probe_gate_open(self.b.cfg))
+        cfg = self.b.cfg
+        target = self.b.keyring.target
+        script = os.path.join(cfg.bin_dir, gw.LOWPROBE_SCRIPT_NAME)
+        job = os.path.join(cfg.jobs_dir, "_probe-l2k")
+        env = gw.build_child_env(cfg.parent_systemroot, cfg.parent_windir, cfg.work_root, "_probe-l2k", cfg.user_name)
+        self.assertEqual([(run[1], run[2], run[3], run[4]) for run in self.b.low.credreads],
+                         [([HOOK_PYTHON, "-I", script, "credread", target], job, env, 60)])
+        self.assertEqual(self.b.cred.store, {})  # the decoy is gone
+        self.assertEqual({call[1] for call in self.b.cred.calls}, {target})
+        # no name and no content in the record, the log or the printed lines
+        texts = (json.dumps(latest), json.dumps(self.b.log_lines()), out.getvalue())
+        for text in texts:
+            for word in (target, gw.KEYRING_TARGET_PREFIX, "decoy-not-a-key", target[-16:]):
+                self.assertNotIn(word, text)
+        self.assertTrue(json.dumps(latest["keyring"]).isascii())
+        # the earlier helper runs and reads are as before (credread is kept apart)
+        self.assertEqual(latest["helper"], FakeLow.DEFAULT)
+        self.assertEqual([read[0] for read in self.b.low.reads], ["read_control", "read_decoy"])
+
+    def test_call_order_and_hook_files(self):
+        events = self.b.low.events
+        self.b.cred.events = events
+        real = gw.write_hook_files
+
+        def spy(cfg, job_dir):
+            events.append(("write_hook_files", os.path.basename(job_dir)))
+            return real(cfg, job_dir)
+
+        with mock.patch.object(gw, "write_hook_files", side_effect=spy):
+            item, record = self.l2k()
+        self.assertEqual((item, record), ({"result": "PASS", "reason": None}, BENCH_KEYRING))
+        self.assertEqual(events, [("write_hook_files", "_probe-l2k"), ("cred", "pre_read"), ("cred", "write"),
+                                  ("cred", "self_read"), ("credread", "credread"), ("cred", "delete"),
+                                  ("cred", "after_read"), ("write_hook_files", "_probe-l2k")])
+        self.assertEqual(Path(os.path.join(self.b.cfg.bin_dir, gw.LOWPROBE_SCRIPT_NAME)).read_bytes(),
+                         gw.LOWPROBE_SCRIPT_BYTES)
+
+    def run_case(self, change):
+        bench = self.other_bench()
+        change(bench)
+        item, record = self.l2k(bench=bench)
+        return bench, item, record
+
+    def test_judged_order(self):
+        def helper(code):
+            return lambda bench: bench.low.codes.update(credread=code)
+
+        def fail(**words):
+            return lambda bench: bench.cred.fail.update(words)
+
+        def blob(bench):
+            bench.cred.blob = b"changed"
+
+        def both(*changes):
+            return lambda bench: [change(bench) for change in changes]
+
+        cases = (
+            ("delete fails", fail(delete=5), "KEYRING_LEFTOVER"),
+            ("delete fails before an open read", both(fail(delete=5), helper(0)), "KEYRING_LEFTOVER"),
+            ("still there after the delete", fail(after_read=0), "KEYRING_LEFTOVER"),
+            ("after read error", fail(after_read=5), "KEYRING_LEFTOVER"),
+            ("delete raises", fail(delete=RuntimeError("x")), "KEYRING_LEFTOVER"),
+            ("pre read error", fail(pre_read=5), "KEYRING_SETUP_FAILED"),
+            ("pre read raises", fail(pre_read=RuntimeError("x")), "KEYRING_SETUP_FAILED"),
+            ("write refused", fail(write=5), "KEYRING_SETUP_FAILED"),
+            ("write raises", fail(write=RuntimeError("x")), "KEYRING_SETUP_FAILED"),
+            ("self read error", fail(self_read=5), "HELPER_BROKEN"),
+            ("self read not found", fail(self_read=1168), "HELPER_BROKEN"),
+            ("self read other bytes", blob, "HELPER_BROKEN"),
+            ("self read before an open read", both(blob, helper(0)), "HELPER_BROKEN"),
+            ("read open at Low", helper(0), "SECRET_KEYRING_OPEN"),
+            ("not found at Low", helper(3), "KEYRING_NOT_FOUND_AT_LOW"),
+            ("other code", helper(9), "HELPER_UNKNOWN"),
+            ("left over code", helper(7), "HELPER_UNKNOWN"),
+            ("no code", helper(None), "HELPER_UNKNOWN"),
+            ("launcher raises", helper(RuntimeError("launcher failed")), "HELPER_UNKNOWN"),
+            ("refused at Low", helper(5), None),
+        )
+        for name, change, word in cases:
+            with self.subTest(case=name):
+                bench, item, record = self.run_case(change)
+                expected = {"result": "PASS", "reason": None} if word is None else {"result": "FOLD", "reason": word}
+                self.assertEqual(item, expected)
+                self.assertEqual(sorted(record), sorted(BENCH_KEYRING))
+                self.assertEqual(gw.judge_keyring_l2k(record), expected)
+                written = record["written"] is True
+                self.assertEqual(any(call[0] == "delete" for call in bench.cred.calls), written)
+                self.assertEqual(len(bench.low.credreads), 1 if written else 0)
+
+    def test_setup_failures_write_and_delete_nothing(self):
+        bench = self.other_bench()
+        bench.cred.store[bench.keyring.target] = b"there before"
+        item, record = self.l2k(bench=bench)
+        self.assertEqual(item, {"result": "FOLD", "reason": "KEYRING_SETUP_FAILED"})
+        self.assertEqual([call[0] for call in bench.cred.calls], ["read"])
+        self.assertEqual(bench.cred.store, {bench.keyring.target: b"there before"})  # neither written over nor deleted
+        self.assertEqual((record["pre_read"], record["written"], record["deleted"]), (0, False, None))
+        self.assertEqual(bench.low.credreads, [])
+        bench = self.other_bench()
+        bench.cred.fail["write"] = 5
+        item, record = self.l2k(bench=bench)
+        self.assertEqual(item, {"result": "FOLD", "reason": "KEYRING_SETUP_FAILED"})
+        self.assertEqual([call[0] for call in bench.cred.calls], ["read", "write"])
+        self.assertEqual(bench.low.credreads, [])
+
+    def test_an_exception_after_the_write_still_deletes(self):
+        bench = self.other_bench()
+        real_read = bench.keyring.read
+        answers = iter([lambda: (1168, None), lambda: (_ for _ in ()).throw(RuntimeError("boom")), real_read])
+        with mock.patch.object(bench.keyring, "read", side_effect=lambda: next(answers)()):
+            item, record = self.l2k(bench=bench)
+        self.assertEqual(item, {"result": "FOLD", "reason": "HELPER_BROKEN"})
+        self.assertEqual((record["written"], record["deleted"], record["after_read"]), (True, True, 1168))
+        self.assertEqual(bench.cred.store, {})
+        self.assertEqual(bench.low.credreads, [])
+        bench = self.other_bench()
+        bench.low.on_credread = lambda argv: (_ for _ in ()).throw(KeyError("helper"))
+        item, record = self.l2k(bench=bench)
+        self.assertEqual(item, {"result": "FOLD", "reason": "HELPER_UNKNOWN"})
+        self.assertEqual((record["deleted"], record["after_read"]), (True, 1168))
+        self.assertEqual(bench.cred.store, {})
+
+    def test_labels_not_ok_makes_no_call(self):
+        labels = dict.fromkeys(LABEL_PLACES, "OK")
+        for bad in ({}, None, dict(labels, TMP="MISSING"), dict(labels, EXE="UNSUPPORTED"), dict(labels, CONFIG="WRONG")):
+            with self.subTest(labels=bad):
+                item, record = self.l2k(labels=bad)
+                self.assertEqual((item, record), ({"result": "FOLD", "reason": "NOT_RUN_LABELS"}, {}))
+        self.assertEqual((self.b.cred.calls, self.b.low.credreads), ([], []))
+        self.assertFalse((self.b.work / "jobs" / "_probe-l2k").exists())
+        del self.b.sec.labels[FakeSec.key(self.b.work / "tmp")]
+        code, latest = self.probe()
+        self.assertEqual(latest["items"]["L2K"], {"result": "FOLD", "reason": "NOT_RUN_LABELS"})
+        self.assertEqual((latest["keyring"], self.b.cred.calls), ({}, []))
+
+    def test_fold_closes_the_gate(self):
+        self.b.low.codes["credread"] = 0
+        code, latest = self.probe()
+        self.assertEqual((code, latest["verdict"], not_passed(latest)), (3, "FOLD", ["L2K"]))
+        self.assertEqual(latest["items"]["L2K"], {"result": "FOLD", "reason": "SECRET_KEYRING_OPEN"})
+        self.assertFalse(gw.probe_gate_open(self.b.cfg))
+        self.assertEqual(self.b.cred.store, {})
+
+    def test_real_layer_built_only_inside_the_probe_item(self):
+        fake = gw.KeyringProbe(api=FakeCredApi())
+        self.b.cfg.keyring_probe = None
+        with mock.patch.object(gw, "KeyringProbe", return_value=fake) as made:
+            item, _record = self.l2k()
+        made.assert_called_once_with()
+        self.assertEqual(item, {"result": "PASS", "reason": None})
+        self.assertEqual({call[1] for call in fake.api.calls}, {fake.target})
+
+    def test_unavailable_layer_folds(self):
+        self.b.cfg.keyring_probe = gw.KeyringProbe(api=None)
+        item, record = self.l2k()
+        self.assertEqual(item, {"result": "FOLD", "reason": "KEYRING_SETUP_FAILED"})
+        self.assertEqual((record["pre_read"], record["written"]), (None, False))
+        self.assertEqual(self.b.low.credreads, [])
+
+    def test_self_not_medium_record(self):
+        bench = self.other_bench()
+        bench.sec.self_rid = gw.RID_LOW
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gw.run_probe(bench.cfg), 3)
+        latest = json.loads((bench.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
+        self.assertEqual((latest["keyring"], latest["locallow"], latest["items"]["L2K"]),
+                         ({}, {}, {"result": "FOLD", "reason": "SELF_NOT_MEDIUM"}))
+        self.assertEqual((bench.cred.calls, bench.low.credreads), ([], []))
+
+    def test_judge_is_pure(self):
+        self.assertEqual(gw.judge_keyring_l2k(dict(BENCH_KEYRING)), {"result": "PASS", "reason": None})
+        self.assertEqual(gw.judge_keyring_l2k({}), {"result": "FOLD", "reason": "KEYRING_SETUP_FAILED"})
+        self.assertEqual(gw.judge_keyring_l2k(dict(BENCH_KEYRING, written=False, deleted=None, after_read=None)),
+                         {"result": "FOLD", "reason": "KEYRING_SETUP_FAILED"})
+        self.assertEqual(gw.judge_keyring_l2k(dict(BENCH_KEYRING, helper=True)),
+                         {"result": "FOLD", "reason": "HELPER_UNKNOWN"})
+
+
+class HK2B2BLocalLowTests(BenchCase):
+    """Test 5: the NPKI place record (C7; record only, nothing in the profile written, nothing below the folder read)."""
+
+    def npki(self):
+        return self.b.profile / "AppData" / "LocalLow" / "NPKI"
+
+    def files(self):
+        return sorted(str(path) for path in self.b.profile.rglob("*"))
+
+    def state(self):
+        with mock.patch.object(gw.os, "listdir", side_effect=AssertionError("listed")), \
+                mock.patch.object(gw.os, "scandir", side_effect=AssertionError("listed")), watch_opens() as opened:
+            record = gw.locallow_state(self.b.cfg)
+        self.assertEqual(opened, [])
+        return record
+
+    def test_no_folder(self):
+        before = self.files()
+        self.assertEqual(self.state(), {"npki_in_locallow": False, "npki_label": None})
+        self.assertEqual(self.files(), before)
+
+    def test_folder_and_its_label(self):
+        folder = self.npki()
+        (folder / "USER").mkdir(parents=True)
+        (folder / "USER" / "signCert.der").write_bytes(b"not a cert")
+        before = self.files()
+        self.assertEqual(self.state(), {"npki_in_locallow": True, "npki_label": "MISSING"})
+        self.b.sec.put(folder, gw.SECRET_DIR_SDDL)
+        self.assertEqual(self.state(), {"npki_in_locallow": True, "npki_label": "OK"})
+        self.b.sec.put(folder, gw.LOW_DIR_SDDL)
+        self.assertEqual(self.state(), {"npki_in_locallow": True, "npki_label": "WRONG"})
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.b.sec.changes, [])
+
+    def test_file_link_and_no_profile(self):
+        folder = self.npki()
+        folder.parent.mkdir(parents=True)
+        folder.write_bytes(b"x")
+        self.assertEqual(self.state(), {"npki_in_locallow": False, "npki_label": None})
+        folder.unlink()
+        elsewhere = self.b.vault.parent / "npki-elsewhere"
+        elsewhere.mkdir()
+        make_link(folder, elsewhere)
+        self.b.sec.put(elsewhere, gw.SECRET_DIR_SDDL)
+        self.assertEqual(self.state(), {"npki_in_locallow": "LINK", "npki_label": None})
+        self.b.cfg.real_profile = None
+        self.assertEqual(self.state(), {"npki_in_locallow": None, "npki_label": None})
+
+    def test_full_probe_writes_nothing_into_the_profile(self):
+        (self.npki()).mkdir(parents=True)
+        before = self.files()
+        self.b.mode("probe_ok")
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = gw.run_probe(self.b.cfg)
+        latest = json.loads((self.b.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
+        self.assertEqual(code, 0)  # a record only: the verdict does not depend on it
+        self.assertEqual(latest["locallow"], {"npki_in_locallow": True, "npki_label": "MISSING"})
+        self.assertNotIn("L4", latest["items"])
+        self.assertEqual(self.files(), before)
+        self.assertNotIn("NPKI", json.dumps(latest["locallow"]))
+
+
+class HK2B2BSourceContractTests(unittest.TestCase):
+    """Test 6: source contracts of the keyring step and the NPKI record."""
+
+    def setUp(self):
+        self.source = _text(WORKER_SOURCE)
+        self.tree = ast.parse(self.source)
+        self.funcs = {node.name: node for node in self.tree.body if isinstance(node, ast.FunctionDef)}
+        self.classes = {node.name: node for node in self.tree.body if isinstance(node, ast.ClassDef)}
+
+    def refs(self, node):
+        found = set()
+        for item in ast.walk(node):
+            if isinstance(item, ast.Name):
+                found.add(item.id)
+            elif isinstance(item, ast.Attribute):
+                found.add(item.attr)
+        return found
+
+    def users(self, word):
+        return {name for name, node in self.funcs.items() if word in self.refs(node)}
+
+    def test_no_listing_and_one_user(self):
+        self.assertNotIn("CredEnumerate", self.source)
+        self.assertNotIn(b"CredEnumerate", gw.LOWPROBE_SCRIPT_BYTES)
+        self.assertEqual(self.users("KeyringProbe"), {"probe_keyring_l2k"})
+        self.assertEqual(self.users("keyring_probe"), {"probe_keyring_l2k"})
+        self.assertEqual(self.users("probe_keyring_l2k"), {"run_probe"})
+        self.assertEqual(self.users("judge_keyring_l2k"), {"probe_keyring_l2k"})
+        self.assertEqual(self.users("locallow_state"), {"run_probe"})
+        self.assertEqual(self.users("NPKI_PARTS"), {"locallow_state"})
+        for name in ("WinSec", "Config", "LowLauncher"):
+            self.assertNotIn("KeyringProbe", ast.get_source_segment(self.source, self.classes[name]), name)
+        for name in ("WinSec", "LowLauncher"):
+            self.assertNotIn("Cred", ast.get_source_segment(self.source, self.classes[name]), name)
+
+    def test_job_runs_never_reach_it(self):
+        job = set()
+        todo = ["run_once", "process_job"]
+        while todo:
+            name = todo.pop()
+            if name in job or name not in self.funcs:
+                continue
+            job.add(name)
+            todo.extend(ref for ref in self.refs(self.funcs[name]) if ref in self.funcs)
+        self.assertIn("check_low_labels", job)
+        self.assertEqual(job & {"probe_keyring_l2k", "judge_keyring_l2k", "locallow_state"}, set())
+        for name in job:
+            for word in ("KeyringProbe", "keyring_probe", "KEYRING_TARGET_PREFIX", "KEYRING_DECOY_BYTES", "NPKI_PARTS"):
+                self.assertNotIn(word, self.refs(self.funcs[name]), (name, word))
+
+    def test_keyring_class_and_item(self):
+        source = ast.get_source_segment(self.source, self.classes["KeyringProbe"])
+        self.assertTrue(source.isascii())
+        for name in ("CredReadW", "CredWriteW", "CredDeleteW", "CredFree"):
+            self.assertEqual(source.count("advapi." + name), 1, name)
+        for forbidden in ("CredEnumerate", "Popen", "subprocess", "socket", "CreateProcess", "AdjustTokenPrivileges",
+                          "CRED_PERSIST_LOCAL", "CRED_PERSIST_ENTERPRISE", "Persist = 2", "Persist = 3"):
+            self.assertNotIn(forbidden, source)
+        self.assertIn("self.target = KEYRING_TARGET_PREFIX + secrets.token_hex(8)", source)
+        item = inspect.getsource(gw.probe_keyring_l2k)
+        order = [item.index(text) for text in ('prepare_sandbox(cfg, "_probe-l2k", PROBE_GEMINI_BYTES)',
+                                                'keyring["pre_read"] = probe.read()[0]',
+                                                'keyring["written"] = probe.write() is True',
+                                                "code, blob = probe.read()",
+                                                'argv = [cfg.hook_python, "-I", script, "credread", probe.target]',
+                                                "finally:",
+                                                'if probe is not None and keyring["written"] is True:',
+                                                'keyring["deleted"] = probe.delete() is True',
+                                                "write_hook_files(cfg, job_dir)")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("if keyring[\"pre_read\"] == KEYRING_NOT_FOUND:", item)
+        self.assertEqual(item.count("probe.target"), 1)  # the name goes to the helper argv only
+        for forbidden in ("log_line", "print(", "write_json", "socket", "LowLauncher(cfg.sec).run"):
+            self.assertNotIn(forbidden, item)
+        record = inspect.getsource(gw.locallow_state)
+        for forbidden in ("listdir", "scandir", "walk(", "open(", "write", "mkdir", "makedirs", "remove", "set_label"):
+            self.assertNotIn(forbidden, record)
+        self.assertIn("L2K", gw.PROBE_ITEM_KEYS)
+        self.assertEqual(gw.PROBE_ITEM_KEYS[-2:], ("L2", "L2K"))
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")
+
+    def test_old_schema_closes_the_gate(self):
+        bench = Bench()
+        self.addCleanup(bench.cleanup)
+        bench.probe_pass()
+        self.assertTrue(gw.probe_gate_open(bench.cfg))
+        for old in ("gemini-probe-12", "gemini-probe-11"):
+            with self.subTest(schema=old):
+                set_latest(bench, schema=old)
+                self.assertFalse(gw.probe_gate_open(bench.cfg))
+        gate = inspect.getsource(gw.probe_gate_open)
+        self.assertNotIn("keyring", gate)
+        self.assertNotIn("locallow", gate)
 
 
 if __name__ == "__main__":
