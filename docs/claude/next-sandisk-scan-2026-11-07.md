@@ -1,7 +1,8 @@
 ---
 id: next-sandisk-scan-2026-11-07
 type: leadership-n
-status: current
+status: superseded
+superseded_by: next-sandisk-scan-2026-12-05 (2026-12-06 08:25 KST 수락)
 supersedes: next-sandisk-scan-2026-10-04
 accepted: 2026-11-13 14:15:29 KST — 사장 결정 카드 '문서대로 수락'(사장실 회사PC 스레드 '지금 진행할 작업 안내 (11/13)', 카드 cmsg_0137MRzn9nuDvvQmVxm6WeX9ETnWWmGP9nY6CTvcoQYPuP). N-8 1번 = 이 문서대로 CIEN·HWM 미달
 as_of: 2026-11-07 07:32 KST
