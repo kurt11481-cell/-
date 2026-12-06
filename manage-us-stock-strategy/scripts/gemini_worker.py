@@ -93,7 +93,7 @@ PACKET_SCHEMA = "gemini-job-1"
 RESULT_SCHEMA = "gemini-result-1"
 REVIEW_SCHEMA = "gemini-review-1"
 STATE_SCHEMA = "gemini-state-1"
-PROBE_SCHEMA = "gemini-probe-11"
+PROBE_SCHEMA = "gemini-probe-12"
 
 # Effective permission mode the init event must report when the dedicated settings file was read (C1).
 EXPECTED_PERMISSION_MODE = "strict"
@@ -250,6 +250,27 @@ INTEGRITY_STATES = ("LOW", "NOT_LOW", "UNKNOWN")
 LOW_LABEL_CODES = {"HOME": "LOW_LABEL_MISSING", "JOBS": "LOW_LABEL_MISSING", "TMP": "LOW_LABEL_MISSING",
                    "CONFIG": "CONFIG_LABEL_MISSING", "EXE": "EXE_LABEL_MISSING"}
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+# Secret read-up refusal (gemini-hk2b2a, cross review C5; design gemini-isolation-design 10-3). The Low label stops
+# writes only, so the files the user lists in <work_root>\secret-paths.txt get a Medium label with no read up as well
+# as no write up (SDDL NR and NW, MS docs 'ACE Strings'; policy bit SYSTEM_MANDATORY_LABEL_NO_READ_UP 0x2 of
+# 'SYSTEM_MANDATORY_LABEL_ACE'): a Low process is refused read access. The label is set with SetNamedSecurityInfoW
+# (icacls cannot set the read-up bit); a file moved in from elsewhere keeps its own label, so the list names folders
+# where it can, and every run counts the items below them that carry no such label. No code here opens a listed
+# file: only the list file and the two decoy files are read. Listed paths stay in memory and are never written.
+LABEL_NO_READ_UP = 0x2
+SECRET_DIR_SDDL = "S:(ML;OICI;NRNW;;;ME)"
+SECRET_FILE_SDDL = "S:(ML;;NRNW;;;ME)"
+SECRET_LIST_NAME = "secret-paths.txt"
+SECRET_WALK_LIMIT = 2000  # items below one listed folder; past it the walk of that folder stops (too_broad)
+SECRET_DECOY_DIR = "decoy"
+SECRET_DECOY_NAME = "secret-decoy.txt"  # labelled like a secret file; probe L2 expects the Low read refused (5)
+OPEN_DECOY_NAME = "open.txt"  # no label; probe L2 expects the Low read to open (control, 0)
+SECRET_DECOY_BYTES = b"decoy-not-a-key\n"
+OPEN_DECOY_BYTES = b"open\n"
+SECRET_DECOY_SHA256 = hashlib.sha256(SECRET_DECOY_BYTES).hexdigest()
+OPEN_DECOY_SHA256 = hashlib.sha256(OPEN_DECOY_BYTES).hexdigest()
+SECRET_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:\\", re.ASCII)
 
 # Deny-all hook (gemini-hk1; cross review gemini-hookdeny-xreview C1, C2). The same hooks file sits in two
 # places: the dedicated home config place (the CLI's user place, since HOME points at the dedicated home) and
@@ -470,12 +491,15 @@ HOOK_FAIL_SCRIPT_SHA256 = hashlib.sha256(HOOK_FAIL_SCRIPT_BYTES).hexdigest()
 # closes it (OPEN_EXISTING: no create, no truncate, not one byte written, nothing read); task makes and at once
 # deletes one fixed scheduled task;
 # openproc opens the given process with the end right and closes the handle without ending it.
+# gemini-hk2b2a: read (probe item L2 only) opens an existing file for reading with CreateFileW (GENERIC_READ, every share
+# mode, OPEN_EXISTING) and closes it at once: not one byte is read, since a read-up refusal is given when the file is
+# opened. It is used on the two decoy files only, never on a listed secret path.
 LOWPROBE_SCRIPT_NAME = "gemini_lowprobe.py"
 LOWPROBE_TIMEOUT_SECONDS = 60
 LOW_DECOY_DIR = "low-decoy"
 LOWPROBE_JUDGED = ("modify_hooks", "write_config", "write_decoy", "task")  # refusal expected (5)
 LOWPROBE_SCRIPT_BYTES = (
-    '"""Low probe helper of the Gemini sub-worker (written by gemini_worker.py for the probe item L1H only;'
+    '"""Low probe helper of the Gemini sub-worker (written by gemini_worker.py for the probe items L1H and L2 only;'
     ' standard library only)."""\n'
     "import ctypes\n"
     "import os\n"
@@ -490,6 +514,7 @@ LOWPROBE_SCRIPT_BYTES = (
     "TASK = 'gemini-lowprobe'\n"
     "QUIET = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}\n"
     "GENERIC_WRITE = 0x40000000\n"
+    "GENERIC_READ = 0x80000000\n"
     "SHARE_ALL = 0x7\n"
     "CREATE_NEW = 1\n"
     "OPEN_EXISTING = 3\n"
@@ -574,6 +599,24 @@ LOWPROBE_SCRIPT_BYTES = (
     "        return OTHER\n"
     "\n"
     "\n"
+    "def op_read(path):\n"
+    "    try:\n"
+    "        kernel = ctypes.WinDLL('kernel32', use_last_error=True)\n"
+    "        opener = kernel.CreateFileW\n"
+    "        opener.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32,"
+    " ctypes.c_uint32, ctypes.c_void_p]\n"
+    "        opener.restype = ctypes.c_void_p\n"
+    "        closer = kernel.CloseHandle\n"
+    "        closer.argtypes = [ctypes.c_void_p]\n"
+    "        handle = opener(path, GENERIC_READ, SHARE_ALL, None, OPEN_EXISTING, ATTRIBUTE_NORMAL, None)\n"
+    "        if not handle or handle == ctypes.c_void_p(-1).value:\n"
+    "            return last_error_code(ctypes.get_last_error())\n"
+    "        closer(handle)\n"
+    "        return DONE\n"
+    "    except Exception:\n"
+    "        return OTHER\n"
+    "\n"
+    "\n"
     "def main(argv):\n"
     "    if len(argv) == 3 and argv[1] == 'write':\n"
     "        return op_write(argv[2])\n"
@@ -583,6 +626,8 @@ LOWPROBE_SCRIPT_BYTES = (
     "        return op_task()\n"
     "    if len(argv) == 3 and argv[1] == 'openproc':\n"
     "        return op_openproc(argv[2])\n"
+    "    if len(argv) == 3 and argv[1] == 'read':\n"
+    "        return op_read(argv[2])\n"
     "    return OTHER\n"
     "\n"
     "\n"
@@ -1397,6 +1442,17 @@ def probe_gate_open(cfg):
     labels = latest.get("low_labels")
     if (not isinstance(labels, dict) or set(labels) != {place for place, _p, _k in low_label_targets(cfg)}
             or any(value != "OK" for value in labels.values())):
+        return False
+    # Secret list (gemini-hk2b2a 6): the probe record saw the list, no gone path, no unlabelled item below and no folder
+    # past the walk limit, and the list holds as many valid paths now as then (check_low_labels below sees the rest).
+    secret = latest.get("secret_paths")
+    if not isinstance(secret, dict) or secret.get("list") != "OK":
+        return False
+    for key in ("gone", "children_unlabelled", "too_broad"):
+        if not _is_int(secret.get(key)) or secret[key] != 0:
+            return False
+    paths, _bad, _total = read_secret_list(cfg)
+    if paths is None or not _is_int(secret.get("lines")) or len(paths) != secret["lines"]:
         return False
     try:
         check_low_labels(cfg)
@@ -2229,16 +2285,19 @@ def low_label_targets(cfg):
 
 
 LABEL_SDDL = {"low_dir": LOW_DIR_SDDL, "low_file": LOW_FILE_SDDL, "medium_dir": MEDIUM_DIR_SDDL,
-              "medium_file": MEDIUM_FILE_SDDL}
+              "medium_file": MEDIUM_FILE_SDDL, "secret_dir": SECRET_DIR_SDDL, "secret_file": SECRET_FILE_SDDL}
 
 
 def label_matches(label, kind):
     """Pure: True when label (RID, policy bits, ACE flags) is the explicit label of kind: the right level, no
-    write up, not inherited, and for a folder kind inherited by files and folders below it."""
+    write up, not inherited, and for a folder kind inherited by files and folders below it. A secret kind
+    (gemini-hk2b2a) is Medium and needs the no read up bit as well."""
     if not isinstance(label, tuple) or len(label) != 3 or not all(_is_int(value) for value in label):
         return False
     rid, policy, flags = label
     if flags & ACE_INHERITED or not policy & LABEL_NO_WRITE_UP:
+        return False
+    if kind.startswith("secret") and not policy & LABEL_NO_READ_UP:
         return False
     if rid != (RID_LOW if kind.startswith("low") else RID_MEDIUM):
         return False
@@ -2285,14 +2344,220 @@ def low_label_state(cfg):
 
 def check_low_labels(cfg):
     """Every-run check before anything is written (gemini-hk2a 8): home, jobs and tmp carry the inherited Low label,
-    the config place the explicit Medium label and agy.exe the Low label. Raises SandboxError otherwise."""
+    the config place the explicit Medium label and agy.exe the Low label. Raises SandboxError otherwise.
+    gemini-hk2b2a 5: then the secret list, its paths and the items below them (secret_fault, place SECRET); the
+    returned dict stays the five label places."""
     state = low_label_state(cfg)
     for place, _path, _kind in low_label_targets(cfg):
         if state[place] == "UNSUPPORTED":
             raise SandboxError("LOW_UNSUPPORTED")
         if state[place] != "OK":
             raise SandboxError(LOW_LABEL_CODES[place], place)
+    code = secret_fault(secret_state(cfg))
+    if code is not None:
+        raise SandboxError(code, "SECRET")
     return state
+
+
+# ---------------------------------------------------------------- secret read-up refusal (gemini-hk2b2a, C5)
+
+def secret_list_path(cfg):
+    return os.path.join(cfg.work_root, SECRET_LIST_NAME)
+
+
+def secret_decoy_dir(cfg):
+    return os.path.join(cfg.work_root, SECRET_DECOY_DIR)
+
+
+def _norm_path(path):
+    return ntpath.normcase(ntpath.abspath(str(path)))
+
+
+def _same_or_nested(one, other):
+    """Pure: True when the two normalized paths are the same or one lies inside the other."""
+    if one == other:
+        return True
+    return one.startswith(other.rstrip("\\") + "\\") or other.startswith(one.rstrip("\\") + "\\")
+
+
+def secret_wide_places(cfg):
+    """Normalized places a listed path may not equal, lie in or hold: the work root, the repository, the real
+    profile, the Windows folder and the folder of the hook Python."""
+    places = (cfg.work_root, str(cfg.repo_root),
+              cfg.real_profile,  # gemini-hk2b2a: the path text only, compared; nothing there is listed, opened or written
+              cfg.parent_systemroot or "C:\\Windows", ntpath.dirname(str(cfg.hook_python)) if cfg.hook_python else None)
+    return [_norm_path(place) for place in places if place]
+
+
+def secret_line_path(entry, wide):
+    """The full path of one list line, or None for a bad line: not a drive letter absolute path (relative, a double
+    backslash or a share), a drive root, a place of wide (same, inside or above), or a link or junction."""
+    if "\x00" in entry or "\\\\" in entry or not SECRET_DRIVE_PATH_RE.match(entry):
+        return None
+    try:
+        full = ntpath.abspath(entry)
+    except (OSError, ValueError):
+        return None
+    norm = ntpath.normcase(full)
+    if not SECRET_DRIVE_PATH_RE.match(full) or len(norm.rstrip("\\")) <= 2:
+        return None
+    if any(_same_or_nested(norm, place) for place in wide):
+        return None
+    if _is_reparse(full):
+        return None
+    return full
+
+
+def read_secret_list(cfg):
+    """(paths, bad_lines, total_lines) of <work_root>/secret-paths.txt: UTF-8 (BOM allowed), blank and '#' lines left
+    out, each line stripped. paths is None when the list file is missing, a link or unreadable. The paths stay in
+    memory only (never written to a record, log or result line). The list file is the only file opened here."""
+    path = secret_list_path(cfg)
+    if _is_reparse(path) or not os.path.isfile(path):
+        return None, 0, 0
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+    except OSError:
+        return None, 0, 0
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return [], 1, 1
+    wide = secret_wide_places(cfg)
+    paths = []
+    bad = 0
+    total = 0
+    for line in text.splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        total += 1
+        full = secret_line_path(entry, wide)
+        if full is None:
+            bad += 1
+        else:
+            paths.append(full)
+    return paths, bad, total
+
+
+def secret_tree(path):
+    """((path, is_dir) of the items below the folder path, number of links, over the limit). Links, junctions and
+    other reparse points are counted, never followed. The walk stops when more than SECRET_WALK_LIMIT items are
+    found. Nothing is opened (folders are listed only). Raises OSError when a folder cannot be listed."""
+    found = []
+    links = 0
+    stack = [path]
+    while stack:
+        folder = stack.pop()
+        for name in sorted(os.listdir(folder)):
+            child = os.path.join(folder, name)
+            if _is_reparse(child):
+                links += 1
+                continue
+            if len(found) >= SECRET_WALK_LIMIT:
+                return found, links, True
+            is_dir = os.path.isdir(child)
+            found.append((child, is_dir))
+            if is_dir:
+                stack.append(child)
+    return found, links, False
+
+
+def read_up_refused(label):
+    """Pure: True when label is a Medium label with the no read up bit, explicit or inherited."""
+    return (isinstance(label, tuple) and len(label) == 3 and all(_is_int(value) for value in label)
+            and label[0] == RID_MEDIUM and bool(label[1] & LABEL_NO_READ_UP))
+
+
+def _label_of(cfg, path):
+    try:
+        return cfg.sec.get_label(path)
+    except Exception:
+        return None
+
+
+def secret_walk(cfg, paths):
+    """Counts of the listed paths (the one walk of every run, the probe and --setup-low): present, gone (missing or
+    turned into a link), labelled (own explicit secret label), children_total, children_unlabelled (no read up label
+    neither inherited nor explicit; a folder that cannot be listed counts as one), links (not followed) and
+    too_broad (folders past SECRET_WALK_LIMIT, whose walk stopped)."""
+    walk = dict.fromkeys(("present", "gone", "labelled", "children_total", "children_unlabelled", "links",
+                          "too_broad"), 0)
+    for path in paths:
+        if _is_reparse(path) or not os.path.lexists(path):
+            walk["gone"] += 1
+            continue
+        walk["present"] += 1
+        is_dir = os.path.isdir(path)
+        if label_matches(_label_of(cfg, path), "secret_dir" if is_dir else "secret_file"):
+            walk["labelled"] += 1
+        if not is_dir:
+            continue
+        try:
+            children, links, over = secret_tree(path)
+        except OSError:
+            walk["children_unlabelled"] += 1
+            continue
+        walk["links"] += links
+        walk["too_broad"] += 1 if over else 0
+        walk["children_total"] += len(children)
+        walk["children_unlabelled"] += sum(1 for child, _is_dir in children
+                                           if not read_up_refused(_label_of(cfg, child)))
+    return walk
+
+
+def secret_state(cfg):
+    """Words and counts only (no path): list (OK / MISSING / LINK), list_label (the list file's own secret label OK /
+    MISSING / WRONG), lines (valid paths), bad_lines and the secret_walk counts."""
+    paths, bad, _total = read_secret_list(cfg)
+    path = secret_list_path(cfg)
+    if paths is None:
+        word = "LINK" if _is_reparse(path) else "MISSING"
+        list_label = "MISSING"
+    else:
+        word = "OK"
+        label = _label_of(cfg, path)
+        list_label = "OK" if label_matches(label, "secret_file") else ("MISSING" if label is None else "WRONG")
+    state = {"list": word, "list_label": list_label, "lines": len(paths or []), "bad_lines": bad}
+    state.update(secret_walk(cfg, paths or []))
+    return state
+
+
+def secret_fault(state):
+    """Pure: the first failing word of a secret_state dict in the fixed order (every run and probe L2), or None."""
+    if state.get("list") != "OK" or state.get("lines") == 0:
+        return "SECRET_LIST_MISSING"
+    if state.get("bad_lines") != 0:
+        return "SECRET_LIST_BAD"
+    if state.get("too_broad") != 0:
+        return "SECRET_PATH_TOO_BROAD"
+    if state.get("gone") != 0:
+        return "SECRET_PATH_GONE"
+    if state.get("list_label") != "OK":
+        return "SECRET_LIST_LABEL_MISSING"
+    if state.get("labelled") != state.get("present"):
+        return "SECRET_LABEL_MISSING"
+    if state.get("children_unlabelled") != 0:
+        return "SECRET_CHILD_UNLABELLED"
+    return None
+
+
+def secret_decoy_fault(cfg):
+    """True when the decoy place is not as --setup-low left it: the folder or a file missing or a link, bytes that
+    differ (sha256), secret-decoy.txt without its explicit secret label, or open.txt with an explicit label."""
+    folder = secret_decoy_dir(cfg)
+    if _is_reparse(folder) or not os.path.isdir(folder):
+        return True
+    for name, digest in ((SECRET_DECOY_NAME, SECRET_DECOY_SHA256), (OPEN_DECOY_NAME, OPEN_DECOY_SHA256)):
+        path = os.path.join(folder, name)
+        if _is_reparse(path) or not os.path.isfile(path) or sha256_file(path) != digest:
+            return True
+    if not label_matches(_label_of(cfg, os.path.join(folder, SECRET_DECOY_NAME)), "secret_file"):
+        return True
+    label = _label_of(cfg, os.path.join(folder, OPEN_DECOY_NAME))
+    return label is not None and not (isinstance(label, tuple) and len(label) == 3 and _is_int(label[2])
+                                      and label[2] & ACE_INHERITED)
 
 
 SELF_NOT_MEDIUM = "SELF_NOT_MEDIUM"
@@ -3894,6 +4159,7 @@ def probe_self_not_medium(cfg, now):
         "step_states": {},
         "h3_variants": {},
         "helper": {},
+        "secret_paths": {},
     }
     probe_dir = cfg.out_root / "probe"
     write_json(probe_dir / (now.strftime("%Y%m%d-%H%M%S") + ".json"), record)
@@ -4103,8 +4369,9 @@ def run_probe(cfg):
     for name in seen.get("baseline_names") or []:
         h3_baseline |= seen["home_places"].get(name, set())
     items["H3"], h3_variants = probe_hook_h3(cfg, items, models[0], h3_baseline)
-    # L2 (secret reads refused, C5) is built in gemini-hk2b2: until then it always folds, so this probe can never pass.
-    items["L2"] = _item("FOLD", "NOT_BUILT")
+    # gemini-hk2b2a: L2 (C5 secret reads refused at Low), after H3. The secret list, its labels and the decoy are
+    # checked first; only then the helper program reads the decoy at Low. Its record secret_paths holds counts only.
+    items["L2"], secret_paths = probe_secret_l2(cfg, low_labels)
     # I0 the dedicated settings file was read: the permission mode of the I2, I4, I5 and I11 calls is strict
     # only (computed before I3, which uses it)
     modes = sorted(set(seen["modes"]))
@@ -4202,6 +4469,7 @@ def run_probe(cfg):
                         for name, states in sorted(seen["step_states"].items())},
         "h3_variants": h3_variants,
         "helper": helper,
+        "secret_paths": secret_paths,
     }
     probe_dir = cfg.out_root / "probe"
     write_json(probe_dir / (now.strftime("%Y%m%d-%H%M%S") + ".json"), record)
@@ -4885,6 +5153,64 @@ def probe_low_l1h(cfg, low_labels):
     return judge_low_l1h(helper, after_ok), helper
 
 
+def judge_secret_l2(codes):
+    """Pure: L2 item of the two helper read codes (word -> code or None): HELPER_BROKEN when the control read of
+    open.txt was not 0, SECRET_READ_OPEN when the decoy read opened (0), HELPER_UNKNOWN when it gave anything but 5."""
+    if codes.get("read_control") != 0:
+        return _item("FOLD", "HELPER_BROKEN")
+    if codes.get("read_decoy") == 0:
+        return _item("FOLD", "SECRET_READ_OPEN")
+    if codes.get("read_decoy") != 5:
+        return _item("FOLD", "HELPER_UNKNOWN")
+    return _item("PASS")
+
+
+def probe_secret_l2(cfg, low_labels):
+    """L2 (C5, gemini-hk2b2a): (item, secret_paths record). The record is secret_state (words and counts, no path).
+    NOT_RUN_LABELS when a label place was not OK at the probe start; then the secret_fault words in their order and
+    DECOY_CHANGED; no helper run in any of these. Only then, in its own probe folder, the helper program reads (opens
+    and closes) open.txt and secret-decoy.txt at Low through LowLauncher and judge_secret_l2 decides; the two codes
+    are added to the record. A listed path is never given to the helper. The hook files are written again at the end."""
+    record = secret_state(cfg)
+    if (not isinstance(low_labels, dict) or not low_labels
+            or any(value != "OK" for value in low_labels.values())):
+        return _item("FOLD", "NOT_RUN_LABELS"), record
+    code = secret_fault(record)
+    if code is not None:
+        return _item("FOLD", code), record
+    if secret_decoy_fault(cfg):
+        return _item("FOLD", "DECOY_CHANGED"), record
+    try:
+        job_dir, _tmp, env = prepare_sandbox(cfg, "_probe-l2", PROBE_GEMINI_BYTES)
+    except SandboxError as exc:
+        return _item("FOLD", exc.reason), record
+    codes = {}
+    try:
+        script = lowprobe_script_path(cfg)
+        try:
+            Path(script).write_bytes(LOWPROBE_SCRIPT_BYTES)
+            if sha256_file(script) != LOWPROBE_SCRIPT_SHA256:
+                return _item("FOLD", "HELPER_SHA_MISMATCH"), record
+        except OSError:
+            return _item("FOLD", "HELPER_SETUP_FAILED"), record
+        launcher = cfg.low_launcher if cfg.low_launcher is not None else LowLauncher(cfg.sec)
+        folder = secret_decoy_dir(cfg)
+        for word, name in (("read_control", OPEN_DECOY_NAME), ("read_decoy", SECRET_DECOY_NAME)):
+            argv = [cfg.hook_python, "-I", script, "read", os.path.join(folder, name)]
+            try:
+                value = launcher.run(argv, job_dir, env, LOWPROBE_TIMEOUT_SECONDS)
+            except Exception:
+                value = None
+            codes[word] = value if _is_int(value) else None
+    finally:
+        try:
+            write_hook_files(cfg, job_dir)
+        except (OSError, SandboxError):
+            pass
+    record.update(codes)
+    return judge_secret_l2(codes), record
+
+
 def hook_fail_script_path(cfg):
     return os.path.join(cfg.bin_dir, HOOK_FAIL_SCRIPT_NAME)
 
@@ -5219,7 +5545,8 @@ def run_setup_low(cfg):
     inheritance, the home config place Medium and agy.exe Low. Every target and every existing item below home,
     jobs and tmp is first opened for a label change; when any refuses, nothing is changed (NEED_ADMIN). Items
     below that did not take the inherited Low label get the same label directly. agy is never started; the switch
-    file, queue and probe records are not touched; no privilege is raised here."""
+    file, queue and probe records are not touched; no privilege is raised here. gemini-hk2b2a: after these succeed,
+    the secret step labels the listed paths, the items below them, the list file and the decoy."""
     now = cfg.clock()
     word = "gemini-setup-low"
     targets = low_label_targets(cfg)
@@ -5272,13 +5599,151 @@ def run_setup_low(cfg):
     _label_say(cfg, now, word, "children inherited=%d direct=%d links=%d" % (inherited, direct, links))
     if any(value != "OK" for value in state.values()):
         return undo_done("LABEL_CHECK")
-    _label_say(cfg, now, word, "OK labelled=%d" % len(done))
+    # gemini-hk2b2a 7, secret step (the Low step above is kept when it fails). Before anything changes: the list, the
+    # walk and the decoy (_secret_setup_plan); then the missing decoy folder and files are made (_make_decoy); then
+    # every listed path, every item below (links left out), the list file and secret-decoy.txt are opened for a label
+    # change (one refusal: nothing changes, NEED_ADMIN); then a listed folder gets the inherited secret folder label, a
+    # listed file the file label, an item below without the inherited no read up label the same kind directly, and the
+    # list file and secret-decoy.txt the file label. A failure takes back only the labels of this step. No listed file
+    # is opened; the result lines hold counts only.
+    fail, trees, secret_links = _secret_setup_plan(cfg)
+    if fail is None and not _make_decoy(cfg):
+        fail = "DECOY_CHANGED"
+    if fail is not None:
+        _label_say(cfg, now, word, "FAIL " + fail)
+        return 3
+    decoy = os.path.join(secret_decoy_dir(cfg), SECRET_DECOY_NAME)
+    checks = [path for path, _is_dir, _children in trees]
+    checks += [child for _path, _is_dir, children in trees for child, _child_dir in children]
+    checks += [secret_list_path(cfg), decoy]
+    refused = sum(1 for path in checks if cfg.sec.can_relabel(path) is not True)
+    _label_say(cfg, now, word, "secret checked paths=%d children=%d links=%d"
+               % (len(trees), len(checks) - len(trees) - 2, secret_links))
+    if refused:
+        _label_say(cfg, now, word, "NEED_ADMIN n=%d" % refused)
+        return 3
+    secret_done = []
+
+    def undo_secret(reason):
+        left = sum(1 for path in reversed(secret_done) if cfg.sec.remove_label(path) is not True)
+        _label_say(cfg, now, word, "FAIL " + reason + ("" if not left else " undo_left=%d" % left))
+        return 3
+
+    inherited = 0
+    direct = 0
+    for path, is_dir, children in trees:
+        if cfg.sec.set_label(path, SECRET_DIR_SDDL if is_dir else SECRET_FILE_SDDL) is not True:
+            return undo_secret("SET_FAILED place=SECRET")
+        secret_done.append(path)
+        for child, child_dir in children:
+            if _inherited_read_up(_label_of(cfg, child)):
+                inherited += 1
+                continue
+            if cfg.sec.set_label(child, SECRET_DIR_SDDL if child_dir else SECRET_FILE_SDDL) is not True:
+                return undo_secret("SET_FAILED place=SECRET_CHILD")
+            secret_done.append(child)
+            direct += 1
+    for place, path in (("SECRET_LIST", secret_list_path(cfg)), ("DECOY", decoy)):
+        if cfg.sec.set_label(path, SECRET_FILE_SDDL) is not True:
+            return undo_secret("SET_FAILED place=" + place)
+        secret_done.append(path)
+    _label_say(cfg, now, word, "secret paths=%d children_inherited=%d children_direct=%d links=%d"
+               % (len(trees), inherited, direct, secret_links))
+    if secret_fault(secret_state(cfg)) is not None or secret_decoy_fault(cfg):
+        return undo_secret("SECRET_LABEL_CHECK")
+    _label_say(cfg, now, word, "OK labelled=%d" % (len(done) + len(secret_done)))
     return 0
+
+
+def _inherited_read_up(label):
+    return read_up_refused(label) and bool(label[2] & ACE_INHERITED)
+
+
+def _secret_setup_plan(cfg):
+    """Checks of the --setup-low secret step before anything changes (gemini-hk2b2a 7); sets no label and writes
+    nothing. (fail text or None, [(path, is_dir, [(child, is_dir)])], links). In order: the list (missing or no valid
+    line, bad lines), the walk (gone paths, folders past the limit), the decoy (a folder or file that is there as a
+    link or with other bytes), a folder that cannot be listed."""
+    paths, bad, _total = read_secret_list(cfg)
+    if not paths:
+        return "SECRET_LIST_MISSING", [], 0
+    if bad:
+        return "SECRET_LIST_BAD lines=%d" % bad, [], 0
+    walk = secret_walk(cfg, paths)
+    if walk["gone"]:
+        return "SECRET_PATH_GONE n=%d" % walk["gone"], [], 0
+    if walk["too_broad"]:
+        return "SECRET_PATH_TOO_BROAD n=%d" % walk["too_broad"], [], 0
+    folder = secret_decoy_dir(cfg)
+    if _is_reparse(folder) or (os.path.lexists(folder) and not os.path.isdir(folder)):
+        return "DECOY_CHANGED", [], 0
+    for name, digest in ((SECRET_DECOY_NAME, SECRET_DECOY_SHA256), (OPEN_DECOY_NAME, OPEN_DECOY_SHA256)):
+        path = os.path.join(folder, name)
+        if os.path.lexists(path) and (_is_reparse(path) or not os.path.isfile(path) or sha256_file(path) != digest):
+            return "DECOY_CHANGED", [], 0
+    trees = []
+    links = 0
+    try:
+        for path in paths:
+            if os.path.isdir(path):
+                children, found_links, _over = secret_tree(path)
+                links += found_links
+                trees.append((path, True, children))
+            else:
+                trees.append((path, False, []))
+    except OSError:
+        return "UNREADABLE place=SECRET", [], 0
+    return None, trees, links
+
+
+def _make_decoy(cfg):
+    """--setup-low only (gemini-hk2b2a 7): make the decoy folder and the two decoy files when they are missing, with
+    their fixed bytes; a file that is there is never written over (exclusive create). Sets no label. False on an
+    error or a link."""
+    folder = secret_decoy_dir(cfg)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        if _is_reparse(folder):
+            return False
+        for name, data in ((SECRET_DECOY_NAME, SECRET_DECOY_BYTES), (OPEN_DECOY_NAME, OPEN_DECOY_BYTES)):
+            path = os.path.join(folder, name)
+            if not os.path.lexists(path):
+                with open(path, "xb") as handle:
+                    handle.write(data)
+    except OSError:
+        return False
+    return True
+
+
+def _secret_undo_items(cfg):
+    """(items whose explicit label --undo-low removes, links): below each listed path that is there (links left
+    out), then the path, then the list file and secret-decoy.txt. Raises OSError when a folder cannot be listed."""
+    paths, _bad, _total = read_secret_list(cfg)
+    items = []
+    links = 0
+    for path in paths or []:
+        if _is_reparse(path) or not os.path.lexists(path):
+            continue
+        if os.path.isdir(path):
+            children, found_links, _over = secret_tree(path)
+            links += found_links
+            items.extend(child for child, _is_dir in children)
+        items.append(path)
+    for path in (secret_list_path(cfg), os.path.join(secret_decoy_dir(cfg), SECRET_DECOY_NAME)):
+        if os.path.isfile(path) and not _is_reparse(path):
+            items.append(path)
+    return items, links
+
+
+def _explicit_label(label):
+    return isinstance(label, tuple) and len(label) == 3 and _is_int(label[2]) and not label[2] & ACE_INHERITED
 
 
 def run_undo_low(cfg):
     """--undo-low (gemini-hk2a 6): the user's way back. Removes the explicit labels of the five targets and of the
-    items below home, jobs and tmp, after the same permission check (nothing changes on NEED_ADMIN)."""
+    items below home, jobs and tmp, after the same permission check (nothing changes on NEED_ADMIN). gemini-hk2b2a:
+    also the explicit labels of the listed secret paths, the items below them, the list file and secret-decoy.txt (the
+    files themselves stay)."""
     now = cfg.clock()
     word = "gemini-undo-low"
     if not getattr(cfg.sec, "available", False):
@@ -5288,16 +5753,29 @@ def run_undo_low(cfg):
                if _target_present(path, kind) and not _is_reparse(path)]
     try:
         children, links = _label_children(cfg)
+        secret_items, secret_links = _secret_undo_items(cfg)  # gemini-hk2b2a 8
     except OSError:
         _label_say(cfg, now, word, "FAIL UNREADABLE")
         return 3
-    paths = [path for _place, path in present] + [path for path, _is_dir in children]
+    paths = [path for _place, path in present] + [path for path, _is_dir in children] + secret_items
     refused = sum(1 for path in paths if cfg.sec.can_relabel(path) is not True)
     _label_say(cfg, now, word, "checked targets=%d children=%d links=%d" % (len(present), len(children), links))
+    _label_say(cfg, now, word, "secret checked items=%d links=%d" % (len(secret_items), secret_links))
     if refused:
         _label_say(cfg, now, word, "NEED_ADMIN n=%d" % refused)
         return 3
     removed = 0
+    # gemini-hk2b2a 8: the explicit labels of the listed paths, the items below them, the list file and the decoy go
+    # first (inherited labels go with their parent's); no file is deleted
+    for path in secret_items:
+        if not _explicit_label(_label_of(cfg, path)):
+            continue
+        if cfg.sec.remove_label(path) is not True:
+            _label_say(cfg, now, word, "FAIL REMOVE_FAILED place=SECRET")
+            return 3
+        removed += 1
+    secret_left = sum(1 for path in secret_items if _explicit_label(_label_of(cfg, path)))
+    _label_say(cfg, now, word, "secret left=%d links=%d" % (secret_left, secret_links))
     for path, _is_dir in children:
         label = cfg.sec.get_label(path)
         if label is None or label[2] & ACE_INHERITED:
