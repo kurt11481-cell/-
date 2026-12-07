@@ -685,3 +685,15 @@ I11 하위 항목(`oot_denial_measured` false):
 - 다음: gemini-hk2b2(비밀 경로·L2·127.0.0.1·LocalLow) 지시문 → C9 사전 등록 + Opus 교차 검토 → 켜기 카드.
 
 검토 완결(26): 원문 확인(probe 20261205-215842.json items·h3_variants·I11.subs, 20261205-150212.json I11.subs, gemini_worker.py 4678~4718행 at 7216ef4, dev-runs gemini-hk2b1b·gemini-hk2b1c) · 미확인 1(전용 홈 implicit 폴더 이번 실행 시각 — 연결 폴더 밖이라 확인 필요) · 자료 시점 2026-12-05 22:1x KST.
+
+## 27. gemini-hk2b2a2·hk2b2b2 병합(1fa3d9d·662e55f) 뒤 실측 판독 (사장 실행 2026-12-07 07:33·08:08 KST, 판독 08:5x KST)
+
+- 07:33 점검(`workspace/outputs/gemini/probe/20261207-073319.json`, schema gemini-probe-13): 비밀 목록 파일이 없어 `prepare_sandbox`가 agy·보조 실행 전에 닫힘(`gemini_worker.py` 2735행 `SECRET_LIST_MISSING`, 662e55f) → I1·I7·L1H·L2·L2K `SECRET_LIST_MISSING`, 그 밖 NOT_RUN·NO_CALLS. 안내 실수(hk2b2a 보고 (d) '목록 없으면 -Probe도 멈춤'을 놓침). `locallow`: NPKI가 `%USERPROFILE%\AppData\LocalLow\NPKI`에 있음, 표시 WRONG(LocalLow 기본 Low 표시).
+- 08:0x 사장 손: 비밀 목록 2줄(키움 토큰 폴더 `%LOCALAPPDATA%\kiwoom\kiwoom\Cache\profiles`, 저장소 `.env.local`) → 관리자 `-SetupLow` `secret paths=2 children_inherited=1 children_direct=0 links=0`, `OK labelled=9`.
+- 08:08 점검(`20261207-080853.json`): **FOLD L2K만**. H0~H4·I0~I11·L1·L1H·L2 PASS. L2 기록 `read_control 0`·`read_decoy 5` → 이 PC에서 Medium NO_READ_UP이 Low 파일 읽기를 실제로 거부(C5 파일 쪽 PASS). L2K `SECRET_KEYRING_OPEN`: 기록 `keyring` pre_read 1168 → written → self_read 0(일치) → **helper 0**(Low가 SESSION 미끼를 CredReadW로 읽음) → deleted, after_read 1168(미끼 남지 않음). H3 변형 nohooks는 여전히 OPEN_CAUGHT(훅 파일이 안 읽히면 도구가 돌고 사후에만 잡힘).
+- 판독: 키움 앱 키는 키링에서만 읽힌다(`kiwoom-token-reuse-builder-report-2026-10-06.md` 55~57행) → '키움 키 + 인터넷 = 주문 API'(xreview 55행 L3)가 훅 한 겹에만 걸린 상태. xreview 78행의 '사장 선택으로 올림' 단서는 C5 PASS이므로, 키링이 열린 채 '남은 위험으로 받기'는 선택지로 두지 않는다(Opus 재판정 없이는).
+- 선택지(Fable · high 조언): ① agy를 Low + 사용자 SID 거부 전용 제한 토큰으로 띄움(MS 'CredReadW' — 토큰의 사용자 SID가 꺼져 있으면 안 됨, 'CreateRestrictedToken' — 자기 토큰 제한판은 관리자 불필요; 효과는 추론, 점검으로 확인 필요; agy·훅 Python·로그인 유지 여부 확인 필요) ② 안 B 격리 상자(설계 0~8절) ③ 키를 표시된 파일로 옮김(외부 키움 런타임 변경·K3 pin) ④ 계속 잠금. 대상별 ACL은 CREDENTIALW에 없고, DPAPI는 무결성 조건이 없어 길이 아님. 추천 ①, 안 되면 ②.
+- NPKI는 주문 길이 아니고 판정 항목이 아님 → 이 카드와 따로. ①·②면 함께 닫힘(추론), 열려 있으면 그때 목록 한 줄(은행 보안 프로그램 영향 확인 필요).
+- 같은 날 확인 남음: 표시 뒤 첫 개장 전 점검(23:40)·06:15 코어·키움 앱 정상.
+
+검토 완결(27): 원문 확인(probe 20261207-073319.json·20261207-080853.json items·keyring·secret_paths·h3_variants·locallow, gemini_worker.py 2735·5451행 at 662e55f, xreview 55·78·117행) · 미확인 3(① 제한 토큰에서 agy 동작, 실제 키움 자격 증명 종류·대상 이름, NPKI 표시가 보안 프로그램에 주는 영향) · 자료 시점 2026-12-07 08:5x KST. 조언(Fable · high) 1번 — 8건 결론 바뀜 3 · 정정 5 · 미반영 0 (작업자 약 197k 토큰·7.2분).
