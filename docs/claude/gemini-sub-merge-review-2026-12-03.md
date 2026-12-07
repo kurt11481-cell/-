@@ -697,3 +697,18 @@ I11 하위 항목(`oot_denial_measured` false):
 - 같은 날 확인 남음: 표시 뒤 첫 개장 전 점검(23:40)·06:15 코어·키움 앱 정상.
 
 검토 완결(27): 원문 확인(probe 20261207-073319.json·20261207-080853.json items·keyring·secret_paths·h3_variants·locallow, gemini_worker.py 2735·5451행 at 662e55f, xreview 55·78·117행) · 미확인 3(① 제한 토큰에서 agy 동작, 실제 키움 자격 증명 종류·대상 이름, NPKI 표시가 보안 프로그램에 주는 영향) · 자료 시점 2026-12-07 08:5x KST. 조언(Fable · high) 1번 — 8건 결론 바뀜 3 · 정정 5 · 미반영 0 (작업자 약 197k 토큰·7.2분).
+
+## 28. gemini-hk3a 병합(424abad4) 뒤 R1 측정 판독 (사장 실행 2026-12-07 15:58:19 KST, 판독 16:1x KST)
+
+- 근거: 기록 `workspace/outputs/gemini/r1-trial/20261207-155819.json`(status DONE, profile_changed false), 결과 줄 `gemini-r1-trial DONE m1=5/0 m2=5/0 m4=0/0 m5=0/0/0/0/0/0 m6=0/0/0 m7=3221225794/0/0 m8=5/536870921/0/0/0 m9=0,0,n`, 로그 `workspace/outputs/gemini/logs/20261207.log` R1_TRIAL_START·DONE. 갈림 기준 = `gemini-keyring-close-design-2026-12-07.md` 6절.
+- 토큰: 제한 자식 `user_enabled false`·`user_attributes 16`(SE_GROUP_USE_FOR_DENY_ONLY)·`level 4096`(Low), 워커 자신 `user_enabled true`·`level 8192`. 제한 토큰이 의도대로 만들어졌다.
+- 닫힘 확인(대조군은 모두 0 = 열림): M1 키링 미끼 CredReadW = **5 거부**(Low 대조 0) · M2 사장 프로필 열기 = **5** · M3 `LocalLow\NPKI` 열기 = **5**. 미끼는 지워짐(after_read 1168).
+- 작업 자리: M5 작업·임시·전용 홈 파일 만들기·폴더·이름 바꾸기·홈 열기·기존 파일 20개 읽기·설정·훅 읽기 모두 0 → 4-6 ACL 고침 필요 없음(소유자 1307 문제 없음).
+- agy: M6 detached·Low 대조·콘솔 모두 0. **M9 로그인: 강제 변수 없이** 제한 토큰 agy가 키링 대신 전용 홈 파일 `.gemini/antigravity-cli/antigravity-oauth-token`(582바이트)과 `AppData/Roaming/antigravity/credential-user-scope`(17바이트)에 로그인을 저장했고, 다시 띄웠을 때 로그인 없이 들어감(사장 n, 계정 표시 화면 확인). 설계 4-3의 강제 변수는 필요 없다. 파일 내용·암호화 여부는 읽지 않음(확인 필요 — M8 잠그기가 거부라 DPAPI가 아닐 가능성, 추정).
+- 열림 그대로: M4 같은 사용자 프로세스 끄기 권한 = 0(Low 대조도 0) — 로그온 SID 통로, 결정 procrisk 범위, 기록만(설계 3절 '미정'이 '열림'으로 확정).
+- **막힘 1건: M7 제한 토큰 보조가 python 자식을 띄우면 0xC0000142(STATUS_DLL_INIT_FAILED)**, Low 대조 0, 훅 스크립트 읽기는 0. 측정은 보조가 detached(콘솔 없음)인 상태였다 — 자식 python이 새 콘솔을 만들다 실패한 것으로 추정(확인 필요). 운영은 숨긴 PowerShell 창(콘솔 있음, `register_gemini_worker_task.ps1` 81행)에서 돌고, M9에서 제한 토큰 agy가 물려받은 콘솔로 정상 동작했으므로, 콘솔을 물려받은 제한 프로세스가 훅 python을 띄울 수 있는지는 아직 모른다.
+- M8 DPAPI: 제한 토큰 잠그기 = 5 거부, 풀기(Low가 만든 것) = 0. agy 로그인에는 영향 없었다(M9).
+- 갈림(6절): M1·M2·M3·M5·M6·M9 기대대로. M7은 6절 '자식(훅 python)을 못 띄움'에 걸리나 측정 조건(detached)이 운영(콘솔 있음)과 다르다 → 사장 결정: 콘솔 물려받은 조건으로 M7만 다시 재기(작은 개발 1건) / 바로 안 B.
+- 남은 확인: 로그인 파일 암호화 여부(확인 필요, 읽지 않음), 전용 홈 로그인 파일은 Low가 읽을 수 있음(Gemini 자기 로그인 — 지금 키링과 같은 수준).
+
+검토 완결(28): 원문 확인(r1-trial 20261207-155819.json 전 칸, 결과 줄, 로그 2줄, register_gemini_worker_task.ps1 81·90행, hk3a 보고서 (e)) · 미확인 2(M7 실패 원인, 로그인 파일 암호화) · 자료 시점 2026-12-07 16:1x KST. 조언 생략(측정값 기계적 판독, 갈림 기준은 설계 6절에 미리 고정).
