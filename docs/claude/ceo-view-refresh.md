@@ -18,7 +18,7 @@ source: "사장 결정 ceo-view-1201(2026-12-01 09:14:04 KST, active-decisions.m
 - 확인 필요: 6·7·8번은 쓰기 호출이라 세션 권한 방식에 따라 승인 창이 뜰 수 있다(만든 스레드는 자동 모드라 뜨지 않음). 코디네이터 첫 실행 때 몇 번 떴는지 이 줄에 적고, 첫 답이 승인 대기로 늦어지면 사장실이 시점을 다시 정한다.
 
 ## 1. 뽑는 스크립트 확인
-- 지금(개발 큐 `ceo-view` 병합 뒤, 2026-12-05 23:2x KST 교체): Library `/mnt/project-files/ceo-view-1201/tool/ceo_view_extract.py` = 저장소 `manage-us-stock-strategy/scripts/ceo_view_extract.py`(커밋 fb107fd) 그대로, sha256 `0e81c0f28142f5ba1eb21c00256feebb2110f438e3a493449e4140f83548dcfc`.
+- 지금(개발 큐 `ceo-mask2` 병합 7cfa65d 뒤, 2026-12-07 12:4x KST 교체 — '금액+단위+조사'도 [금액]으로 가림, code-review-2026-12-06.md N-2): Library `/mnt/project-files/ceo-view-1201/tool/ceo_view_extract.py` = 저장소 `manage-us-stock-strategy/scripts/ceo_view_extract.py`(커밋 7cfa65d, 회사PC 작업 폴더 CRLF 바이트) 그대로, sha256 `7f6ecdffe9fa77a6b27d40c83d0dc01ee8440563e84e05b8a07627c05c4df2de`. 바로 앞 판(fb107fd, sha256 `0e81c0f2…`)은 Library `ceo_view_extract.pre-ceo-mask2-0e81c0f2.py`로 보관만 한다(쓰지 않음).
 - 옛 병합 전 시범판(sha256 `ae742f8b…`)은 Library `ceo_view_extract.pre-merge-ae742f8b.py`로 보관만 한다(쓰지 않음).
 - 개발 큐 `ceo-view` 병합 뒤: 저장소 `manage-us-stock-strategy/scripts/ceo_view_extract.py`가 원본이다. 회사PC에서 그 파일을 받아(device_stage_files) Library 사본을 바꾸고, 이 절의 sha256 줄을 새 값으로 고친다. 적는 값은 **Library에 놓은 사본(실제로 돌리는 파일)**의 `sha256sum`이다(회사PC 작업 폴더 사본은 줄바꿈 때문에 다를 수 있음). 화면 meta의 '뽑은 스크립트 sha256'과 같아야 한다.
 - `sha256sum`이 위 값과 다르면 **뽑지 않고** 한 줄만 알린다("회사 운영 대시보드 스크립트 해시 다름 — 확인 필요").
