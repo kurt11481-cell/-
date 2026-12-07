@@ -20,7 +20,7 @@ KST = dt.timezone(dt.timedelta(hours=9))
 
 MONEY = [
     re.compile(r"[$\u20a9]\s?\d[\d,]*(?:\.\d+)?"),
-    re.compile(r"\d[\d,]*(?:\.\d+)?\s?(?:\ub9cc\uc6d0|\uc5b5\uc6d0|\uc5b5|\uc6d0|\ub2ec\ub7ec|USD|KRW)(?![\uac00-\ud7a3])"),
+    re.compile(r"\d[\d,]*(?:\.\d+)?\s?(?:\ub9cc\uc6d0|\uc5b5\uc6d0|\uc5b5|\uc6d0|\ub2ec\ub7ec|USD|KRW)(?:(?=(?:\uc5d0\uc11c|\uc73c\ub85c|\uc774\ub2e4|\uc774\uace0|\uc774\uba70|\uc815\ub3c4|\uac00\ub7c9|\uc5b4\uce58|\uae4c\uc9c0|\uc529|\uc744|\ub97c|\uc774|\uac00|\uc740|\ub294|\uc758|\uc5d0|\ub85c|\uacfc|\uc640|\ub3c4|\ub9cc))|(?![\uac00-\ud7a3]))"),
 ]
 SHARES = re.compile(r"(?<![\d.])(\d{2,}(?:,\d{3})*)\s?\uc8fc(?!\s?(?:\uc2e0\uace0\uac00|\uc2e0\uc800\uac00|\ub3d9\uc548|\ud558\ud55c|\ubbf8\ub2ec|\ub4a4|\ucc3d|\ube48\ub3c4|\uc77c\ubab0|\ub118\uac8c|\uac04|\ucc28|\ub9c8\ub2e4|\uc9f8))")
 QTY = re.compile(r"\uc218\ub7c9\s?\d[\d,]*")

@@ -32,9 +32,10 @@ PILOT_LINES = ["실행", "전략", "배움", "체력", "눈"]
 PILOT_STREAM_TO_LINE = {"policy": "전략", "recon": "실행", "cards": "전략",
                         "strategy": "전략", "external": "눈", "system": "체력"}
 PILOT_TAGS = ["기대대로", "다름", "아직 모름"]
+# ceo-mask 2026-12-07: 원+조사 가리기로 바뀜(시범 명세 docs/claude/ceo-view-builder-prompt.md 95행은 옛 판)
 PILOT_MONEY = [
     r"[$₩]\s?\d[\d,]*(?:\.\d+)?",
-    r"\d[\d,]*(?:\.\d+)?\s?(?:만원|억원|억|원|달러|USD|KRW)(?![가-힣])",
+    r"\d[\d,]*(?:\.\d+)?\s?(?:만원|억원|억|원|달러|USD|KRW)(?:(?=(?:에서|으로|이다|이고|이며|정도|가량|어치|까지|씩|을|를|이|가|은|는|의|에|로|과|와|도|만))|(?![가-힣]))",
 ]
 PILOT_SHARES = r"(?<![\d.])(\d{2,}(?:,\d{3})*)\s?주(?!\s?(?:신고가|신저가|동안|하한|미달|뒤|창|빈도|일몰|넘게|간|차|마다|째))"
 PILOT_QTY = r"수량\s?\d[\d,]*"
@@ -231,6 +232,29 @@ class CeoViewExtractTests(unittest.TestCase):
         }
         for src, want in cases.items():
             self.assertEqual(ex.mask(src), want, src)
+
+    def test_mask_hides_amount_followed_by_unit_and_particle(self):
+        cases = {
+            "출금 1,250,000원을 확인": "출금 [금액]을 확인",
+            "5000원이 남음": "[금액]이 남음",
+            "300원에 샀다": "[금액]에 샀다",
+            "1,000원으로": "[금액]으로",
+            "2,500원과 3,000원": "[금액]과 [금액]",
+            "1,234.5원은": "[금액]은",
+            "99원을": "[금액]을",
+            "50만원을 출금": "[금액]을 출금",
+            "3억을 넘음": "[금액]을 넘음",
+            "30억원이": "[금액]이",
+            "1.5억원을": "[금액]을",
+            "20달러에 삼": "[금액]에 삼",
+        }
+        for src, want in cases.items():
+            self.assertEqual(ex.mask(src), want, src)
+            self.assertNotRegex(ex.mask(src), r"\d", src)
+
+    def test_mask_keeps_unit_words_that_are_not_amounts(self):
+        for keep in ("3원짜리", "500원짜리", "오류 300 원인", "2 원인", "10개 원본", "120건 원문"):
+            self.assertEqual(ex.mask(keep), keep, keep)
 
     def test_mask_keeps_years_versions_ids_and_counts(self):
         for keep in ("20주", "52주 신고가", "2026년", "2026", "v3.12.17", "cmsg_01ABC123", "0bd3dee", "fab690d",
