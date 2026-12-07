@@ -4,6 +4,7 @@ param(
     [switch]$Login,
     [switch]$SetupLow,
     [switch]$UndoLow,
+    [switch]$R1Trial,
     [string]$RepositoryRoot = "",
     [string]$PythonPath = ""
 )
@@ -33,7 +34,7 @@ function Write-WrapperLine {
     Add-Content -LiteralPath $logPath -Value ($started.ToString("yyyy-MM-ddTHH:mm:ss") + " - " + $Text) -Encoding ASCII
 }
 
-if (@($Probe, $Login, $SetupLow, $UndoLow | Where-Object { $_.IsPresent }).Count -gt 1) {
+if (@($Probe, $Login, $SetupLow, $UndoLow, $R1Trial | Where-Object { $_.IsPresent }).Count -gt 1) {
     Write-WrapperLine "WRAPPER_FAIL BOTH_SWITCHES exit=2"
     exit 2
 }
@@ -63,6 +64,7 @@ if ($Probe) { $arguments += "--probe" }
 if ($Login) { $arguments += "--login" }
 if ($SetupLow) { $arguments += "--setup-low" }
 if ($UndoLow) { $arguments += "--undo-low" }
+if ($R1Trial) { $arguments += "--r1-trial" }
 
 Set-Location -LiteralPath $resolvedRepository
 $previousErrorActionPreference = $ErrorActionPreference

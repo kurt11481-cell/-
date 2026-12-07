@@ -5640,7 +5640,10 @@ class HK1SourceContractTests(unittest.TestCase):
             # gemini-hk2b2a: the secret list check compares listed paths with the profile path (old: the five lines above)
             "cfg.real_profile,  # gemini-hk2b2a: the path text only, compared; nothing there is listed, opened or written",
             # gemini-hk2b2b: the NPKI place record looks at one folder below the profile (old: the six lines above)
-            "profile = cfg.real_profile  # gemini-hk2b2b: the NPKI folder is looked at as a folder only, nothing is written"}))
+            "profile = cfg.real_profile  # gemini-hk2b2b: the NPKI folder is looked at as a folder only, nothing is written",
+            # gemini-hk3a: the R1 trial M2 and M3 open the profile and NPKI folders through the helper (old: the seven
+            # lines above; its profile_before / profile_after lines are the same text as the probe's)
+            "profile = cfg.real_profile  # gemini-hk3a: opened by the helper only (opendir), never listed, read or written"}))
         for func in (gw.home_hooks_path, gw.settings_path, gw.agent_dir):
             self.assertIn("cfg.home_dir", inspect.getsource(func))
 
@@ -6354,15 +6357,19 @@ class HK2ASetupLowTests(BenchCase):
         with contextlib.redirect_stdout(out):
             self.assertEqual(gw.main(["--setup-low"], self.b.cfg), 0)
             self.assertEqual(gw.main(["--undo-low"], self.b.cfg), 0)
-        for pair in (["--setup-low", "--probe"], ["--undo-low", "--login"], ["--setup-low", "--undo-low"]):
+        # gemini-hk3a: --r1-trial pairs added (old: the first three pairs)
+        for pair in (["--setup-low", "--probe"], ["--undo-low", "--login"], ["--setup-low", "--undo-low"],
+                     ["--r1-trial", "--probe"], ["--r1-trial", "--login"]):
             with self.subTest(pair=pair), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 gw.main(pair, self.b.cfg)
         self.assertEqual(self.b.calls(), [])
 
     def test_powershell_switches(self):
         run = _text(RUN_PS1)
+        # gemini-hk3a: $R1Trial in the one-switch line (old: "if (@($Probe, $Login, $SetupLow, $UndoLow | ...")
         for required in ("[switch]$SetupLow", "[switch]$UndoLow", '"--setup-low"', '"--undo-low"',
-                         "if (@($Probe, $Login, $SetupLow, $UndoLow | Where-Object { $_.IsPresent }).Count -gt 1)"):
+                         "if (@($Probe, $Login, $SetupLow, $UndoLow, $R1Trial | Where-Object { $_.IsPresent }).Count "
+                         "-gt 1)"):
             self.assertIn(required, run)
         for forbidden in ("RunAs", "Start-Process", "Verb", "icacls", "Set-Acl"):
             self.assertNotIn(forbidden.lower(), run.lower())
@@ -7960,11 +7967,16 @@ class HK2A5SourceContractTests(unittest.TestCase):
 class FakeLowApi:
     """Fake ctypes layer of LowLauncher (test 1): every call is kept in order; fail names the step that fails."""
 
+    # gemini-hk3a: the child token facts of a restricted child (user SID deny-only, filtered token)
+    RESTRICTED_FACTS = {"has_restrictions": True, "user_attributes": 0x10, "user_enabled": False}
+
     def __init__(self, fail=None, wait_ok=True, code=0):
         self.fail = fail
         self.wait_ok = wait_ok
         self.code = code
         self.calls = []
+        self.facts = dict(self.RESTRICTED_FACTS)
+        self.self_facts = {"has_restrictions": True, "user_attributes": 0, "user_enabled": True}
 
     def own_token(self):
         self.calls.append(("own_token",))
@@ -7974,13 +7986,29 @@ class FakeLowApi:
         self.calls.append(("duplicate_primary", token))
         return None if self.fail == "duplicate_primary" else 12
 
+    def restrict_user(self, token):
+        # gemini-hk3a: the restricted token handle is 13 (the duplicated one is 12)
+        self.calls.append(("restrict_user", token))
+        return None if self.fail == "restrict_user" else 13
+
     def set_low(self, token):
         self.calls.append(("set_low", token))
         return self.fail != "set_low"
 
-    def create_suspended(self, token, application, command, block, cwd):
-        self.calls.append(("create_suspended", token, application, command, block, cwd))
+    def create_suspended(self, token, application, command, block, cwd, *rest):
+        # gemini-hk3a: a console call passes one more positional value (old: exactly the five values)
+        self.calls.append(("create_suspended", token, application, command, block, cwd) + rest)
         return None if self.fail == "create_suspended" else (21, 22)
+
+    def child_token_facts(self, process):
+        self.calls.append(("child_token_facts", process))
+        if self.fail == "child_token_facts":
+            raise OSError("facts")
+        return dict(self.facts)
+
+    def self_token_facts(self):
+        self.calls.append(("self_token_facts",))
+        return dict(self.self_facts)
 
     def resume(self, thread):
         self.calls.append(("resume", thread))
@@ -9050,6 +9078,12 @@ class HK2B1SourceContractTests(unittest.TestCase):
         self.assertIn("self._create(token, application, line, None, None, False, flags,", low)  # no handle inherited
         self.assertIn("flags = LowLauncher.CREATE_SUSPENDED | LowLauncher.DETACHED_PROCESS | "
                       "LowLauncher.CREATE_UNICODE_ENVIRONMENT", low)
+        # gemini-hk3a: one more flags line, the console child of the R1 trial (only DETACHED_PROCESS left out; old: the
+        # default line above was the only flags line)
+        flag_lines = [line.strip() for line in low.splitlines() if line.strip().startswith("flags = ")]
+        self.assertEqual(flag_lines, ["flags = LowLauncher.CREATE_SUSPENDED | LowLauncher.DETACHED_PROCESS | "
+                                      "LowLauncher.CREATE_UNICODE_ENVIRONMENT",
+                                      "flags = LowLauncher.CREATE_SUSPENDED | LowLauncher.CREATE_UNICODE_ENVIRONMENT"])
         self.assertEqual((gw.LowLauncher.CREATE_SUSPENDED, gw.LowLauncher.LOW_SID), (0x4, "S-1-16-4096"))
         run = inspect.getsource(gw.LowLauncher.run)
         order = [run.index(text) for text in ("api.set_low(low)", "api.create_suspended(",
@@ -9071,8 +9105,12 @@ class HK2B1SourceContractTests(unittest.TestCase):
         self.assertTrue(probe_only <= self.closure(["run_probe"]))
         # gemini-hk2b2a: probe_secret_l2 (L2) uses the launcher and the helper too (old: {"probe_low_l1h"})
         # gemini-hk2b2b: probe_keyring_l2k (L2K) too (old: {"probe_low_l1h", "probe_secret_l2"})
-        self.assertEqual(self.users("LowLauncher"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k"})
-        self.assertEqual(self.users("low_launcher"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k"})
+        # gemini-hk3a: run_r1_trial (the --r1-trial command) too (old: the three probe items only); the R1 trial helper
+        # bytes are its own, so the LOWPROBE_SCRIPT_BYTES set stays
+        self.assertEqual(self.users("LowLauncher"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k",
+                                                     "run_r1_trial"})
+        self.assertEqual(self.users("low_launcher"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k",
+                                                      "run_r1_trial"})
         self.assertEqual(self.users("LOWPROBE_SCRIPT_BYTES"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k"})
         self.assertEqual(self.users("HOOK_FAIL_SCRIPT_BYTES"), {"write_h3_variant"})
         self.assertEqual(self.users("probe_low_l1h"), {"run_probe"})
@@ -10857,12 +10895,14 @@ class HK2B2BSourceContractTests(unittest.TestCase):
     def test_no_listing_and_one_user(self):
         self.assertNotIn("CredEnumerate", self.source)
         self.assertNotIn(b"CredEnumerate", gw.LOWPROBE_SCRIPT_BYTES)
-        self.assertEqual(self.users("KeyringProbe"), {"probe_keyring_l2k"})
-        self.assertEqual(self.users("keyring_probe"), {"probe_keyring_l2k"})
+        # gemini-hk3a: the R1 trial measurement r1_measure (M1) too (old: {"probe_keyring_l2k"})
+        self.assertEqual(self.users("KeyringProbe"), {"probe_keyring_l2k", "r1_measure"})
+        self.assertEqual(self.users("keyring_probe"), {"probe_keyring_l2k", "r1_measure"})
         self.assertEqual(self.users("probe_keyring_l2k"), {"run_probe"})
         self.assertEqual(self.users("judge_keyring_l2k"), {"probe_keyring_l2k"})
         self.assertEqual(self.users("locallow_state"), {"run_probe"})
-        self.assertEqual(self.users("NPKI_PARTS"), {"locallow_state"})
+        # gemini-hk3a: r1_measure (M3 opens the NPKI folder through the helper) too (old: {"locallow_state"})
+        self.assertEqual(self.users("NPKI_PARTS"), {"locallow_state", "r1_measure"})
         for name in ("WinSec", "Config", "LowLauncher"):
             self.assertNotIn("KeyringProbe", ast.get_source_segment(self.source, self.classes[name]), name)
         for name in ("WinSec", "LowLauncher"):
@@ -10926,6 +10966,917 @@ class HK2B2BSourceContractTests(unittest.TestCase):
         gate = inspect.getsource(gw.probe_gate_open)
         self.assertNotIn("keyring", gate)
         self.assertNotIn("locallow", gate)
+
+
+# ---------------------------------------------------------------- gemini-hk3a: R1 trial (--r1-trial, record only)
+
+class FakeSelfLevel(FakeLevel):
+    """FakeLevel with the worker's own level (self_integrity) as well."""
+
+    def __init__(self, value, api=None, self_rid=gw.RID_MEDIUM):
+        super().__init__(value, api)
+        self.self_rid = self_rid
+
+    def self_integrity(self):
+        return self.self_rid
+
+
+class HK3ALauncherTests(unittest.TestCase):
+    """LowLauncher restricted and console paths with a fake ctypes layer; no real token or process."""
+
+    ARGV = HK2B1LowLauncherTests.ARGV
+    ENV = HK2B1LowLauncherTests.ENV
+    CWD = HK2B1LowLauncherTests.CWD
+    BLOCK = "HOME=C:\\gw\\home\0PATH=C:\\Windows\0SYSTEMROOT=C:\\Windows\0\0"
+
+    def launch(self, api, level=gw.RID_LOW, **options):
+        launcher = gw.LowLauncher(sec=FakeLevel(level, api), api=api)
+        return launcher, launcher.run(self.ARGV, self.CWD, self.ENV, 60, **options)
+
+    def test_default_arguments_keep_the_old_calls(self):
+        expected = [("own_token",), ("duplicate_primary", 11), ("set_low", 12),
+                    ("create_suspended", 12, self.ARGV[0], subprocess.list2cmdline(self.ARGV), self.BLOCK, self.CWD),
+                    ("integrity", 21), ("resume", 22), ("wait", 21, 60000), ("exit_code", 21), ("close", 22),
+                    ("close", 21), ("close", 12), ("close", 11)]
+        for options in ({}, {"restricted": False, "console": False}):
+            with self.subTest(options=options):
+                api = FakeLowApi(code=5)
+                launcher, code = self.launch(api, **options)
+                self.assertEqual(code, 5)
+                self.assertEqual(api.calls, expected)
+                self.assertIsNone(launcher.last_facts)
+
+    def test_restricted_order_and_facts(self):
+        api = FakeLowApi(code=0)
+        launcher, code = self.launch(api, restricted=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(api.names()[:9], ["own_token", "restrict_user", "set_low", "create_suspended", "integrity",
+                                           "child_token_facts", "resume", "wait", "exit_code"])
+        self.assertNotIn("duplicate_primary", api.names())
+        self.assertEqual(api.calls[1:3], [("restrict_user", 11), ("set_low", 13)])
+        self.assertEqual(api.calls[3], ("create_suspended", 13, self.ARGV[0], subprocess.list2cmdline(self.ARGV),
+                                        self.BLOCK, self.CWD))
+        self.assertEqual(api.calls[5], ("child_token_facts", 21))
+        self.assertEqual(launcher.last_facts, {"has_restrictions": True, "user_attributes": 0x10,
+                                               "user_enabled": False, "level": gw.RID_LOW})
+        self.assertEqual([call[1] for call in api.calls if call[0] == "close"], [22, 21, 13, 11])
+
+    def test_restricted_child_not_shown_deny_only_is_ended(self):
+        cases = {"user enabled": {"user_enabled": True}, "user unknown": {"user_enabled": None},
+                 "not filtered": {"has_restrictions": False}, "filter unknown": {"has_restrictions": None},
+                 "not bool": {"user_enabled": 0}}
+        for name, change in cases.items():
+            with self.subTest(case=name):
+                api = FakeLowApi()
+                api.facts.update(change)
+                launcher, code = self.launch(api, restricted=True)
+                self.assertIsNone(code)
+                self.assertIn(("terminate", 21), api.calls)
+                self.assertNotIn("resume", api.names())
+                self.assertLess(api.names().index("child_token_facts"), api.names().index("terminate"))
+                self.assertEqual(launcher.last_facts["level"], gw.RID_LOW)
+        api = FakeLowApi(fail="child_token_facts")
+        launcher, code = self.launch(api, restricted=True)
+        self.assertIsNone(code)
+        self.assertNotIn("resume", api.names())
+        self.assertEqual(launcher.last_facts, {"has_restrictions": None, "user_attributes": None, "user_enabled": None,
+                                               "level": gw.RID_LOW})
+        api = FakeLowApi()
+        launcher, code = self.launch(api, level=gw.RID_MEDIUM, restricted=True)
+        self.assertIsNone(code)
+        self.assertNotIn("child_token_facts", api.names())
+        self.assertNotIn("resume", api.names())
+        self.assertEqual(launcher.last_facts["level"], gw.RID_MEDIUM)
+
+    def test_restricted_token_not_made_or_not_lowered_starts_nothing(self):
+        for step in ("own_token", "restrict_user", "set_low"):
+            with self.subTest(step=step):
+                api = FakeLowApi(fail=step)
+                self.assertIsNone(self.launch(api, restricted=True)[1])
+                for name in ("create_suspended", "integrity", "child_token_facts", "resume", "duplicate_primary"):
+                    self.assertNotIn(name, api.names())
+
+    def test_console_only_with_the_restricted_token(self):
+        api = FakeLowApi()
+        _launcher, code = self.launch(api, restricted=True, console=True)
+        self.assertEqual(code, 0)
+        create = next(call for call in api.calls if call[0] == "create_suspended")
+        self.assertEqual((create[1], create[6:]), (13, (True,)))
+        api = FakeLowApi()
+        self.assertIsNone(self.launch(api, console=True)[1])
+        self.assertEqual(api.calls, [])
+
+    def test_console_flags_of_the_ctypes_layer(self):
+        import ctypes
+
+        class Startup(ctypes.Structure):
+            _fields_ = [("cb", ctypes.c_uint32)]
+
+        class Info(ctypes.Structure):
+            _fields_ = [("hProcess", ctypes.c_void_p), ("hThread", ctypes.c_void_p)]
+
+        seen = []
+
+        def create(*args):
+            seen.append((args[5], args[6]))
+            return 0  # refused: nothing is started
+
+        api = object.__new__(gw.LowLauncher._Api)
+        api._ct = ctypes
+        api._startup_info = Startup
+        api._process_information = Info
+        api._create = create
+        self.assertIsNone(api.create_suspended(13, "a.exe", "a.exe", "A=1\0\0", "C:\\x"))
+        self.assertIsNone(api.create_suspended(13, "a.exe", "a.exe", "A=1\0\0", "C:\\x", True))
+        self.assertEqual(seen, [(False, 0x4 | 0x8 | 0x400), (False, 0x4 | 0x400)])
+
+    def test_restrict_user_arguments(self):
+        import ctypes
+        from ctypes import wintypes
+
+        class SidAndAttributes(ctypes.Structure):
+            _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", ctypes.c_uint32)]
+
+        seen = []
+
+        def restrict(*args):
+            entry = args[3]._obj
+            seen.append((args[0], args[1], args[2], entry.Sid, entry.Attributes, args[4], args[5], args[6], args[7]))
+            args[8]._obj.value = 77
+            return 1
+
+        api = object.__new__(gw.LowLauncher._Api)
+        api._ct = ctypes
+        api._wt = wintypes
+        api._sid_and_attributes = SidAndAttributes
+        api._token_user = lambda token: (b"buffer", 0x1234, 0)
+        api._restrict = restrict
+        self.assertEqual(api.restrict_user(11), 77)
+        self.assertEqual(seen, [(11, 0, 1, 0x1234, 0, 0, None, 0, None)])
+        api._token_user = lambda token: None
+        self.assertIsNone(api.restrict_user(11))
+        self.assertEqual(len(seen), 1)
+
+    def test_token_facts_read_through_an_identification_copy(self):
+        import ctypes
+        from ctypes import wintypes
+        used = []
+
+        def h(value):
+            return getattr(value, "value", value)
+
+        def open_token(process, access, out):
+            used.append(("open", h(process), access))
+            out._obj.value = 31
+            return 1
+
+        def token_info(token, kind, buffer, size, out):
+            used.append(("info", h(token), kind))
+            buffer._obj.value = 1
+            return 1
+
+        def duplicate(token, access, attributes, level, kind, out):
+            used.append(("duplicate", h(token), access, attributes, level, kind))
+            out._obj.value = 32
+            return 1
+
+        def member(token, sid, out):
+            used.append(("member", h(token), sid))
+            out._obj.value = 0
+            return 1
+
+        api = object.__new__(gw.LowLauncher._Api)
+        api._ct = ctypes
+        api._wt = wintypes
+        api._open_token = open_token
+        api._token_info = token_info
+        api._duplicate = duplicate
+        api._member = member
+        api._close = lambda handle: used.append(("close", h(handle))) or True
+        api._token_user = lambda token: (b"buffer", 0x1234, 0x10)
+        self.assertEqual(api.child_token_facts(21), {"has_restrictions": True, "user_attributes": 0x10,
+                                                     "user_enabled": False})
+        self.assertEqual(used, [("open", 21, 0x8 | 0x2), ("info", 31, 21), ("duplicate", 31, 0x8, None, 1, 2),
+                                ("member", 32, 0x1234), ("close", 32), ("close", 31)])
+
+    def test_self_facts_and_facts_record(self):
+        api = FakeLowApi()
+        sec = FakeSelfLevel(gw.RID_LOW, api)
+        launcher = gw.LowLauncher(sec=sec, api=api)
+        self.assertEqual(launcher.self_facts(), {"has_restrictions": True, "user_attributes": 0, "user_enabled": True,
+                                                 "level": gw.RID_MEDIUM})
+        self.assertIsNone(gw.LowLauncher(sec=sec, api=None).self_facts())
+        self.assertEqual(gw.LowLauncher.facts_record({"has_restrictions": 1, "user_attributes": True,
+                                                      "user_enabled": "no"}, "4096"),
+                         dict.fromkeys(gw.LowLauncher.FACT_KEYS))
+        self.assertEqual(tuple(gw.LowLauncher.facts_record(None, None)), gw.LowLauncher.FACT_KEYS)
+
+    def test_launcher_source_words(self):
+        low = inspect.getsource(gw.LowLauncher)
+        self.assertEqual(low.count("advapi.CreateRestrictedToken"), 1)
+        self.assertEqual(low.count("advapi.CheckTokenMembership"), 1)
+        self.assertIn("self._restrict(token, 0, 1, ct.byref(entry), 0, None, 0, None, ct.byref(new))", low)
+        self.assertIn("entry.Attributes = 0", low)
+        self.assertEqual((gw.LowLauncher.TOKEN_HAS_RESTRICTIONS, gw.LowLauncher.TOKEN_USER), (21, 1))
+        for forbidden in ("DISABLE_MAX_PRIVILEGE", "LUA_TOKEN", "WRITE_RESTRICTED", "SANDBOX_INERT", "Privilege",
+                          "ImpersonateLoggedOnUser", "SetThreadToken", "bInheritHandles=True"):
+            self.assertNotIn(forbidden, low)
+        run = inspect.getsource(gw.LowLauncher.run)
+        order = [run.index(text) for text in ("api.restrict_user(own)", "api.set_low(low)", "api.create_suspended(",
+                                              "self.sec.process_integrity(process)", "api.child_token_facts(process)",
+                                              "api.resume(thread)")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn('self.last_facts["user_enabled"] is False and self.last_facts["has_restrictions"] is True', run)
+
+
+R1_ERROR = 0x20000009
+R1_BAD = 0x20000001
+R1_READ_FAILED = 0x20000003
+
+
+class HK3AHelperTests(unittest.TestCase):
+    """The R1 trial helper bytes, imported (never run at Low or restricted); Windows calls are faked or refused."""
+
+    def setUp(self):
+        self.helper = load_script(self, gw.R1TRIAL_SCRIPT_BYTES, "gemini_r1trial_under_test")
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name)
+        self.place = self.dir / "jobs" / "_r1-trial"
+        self.place.mkdir(parents=True)
+
+    def test_bytes_and_words(self):
+        data = gw.R1TRIAL_SCRIPT_BYTES
+        self.assertTrue(data.isascii())
+        self.assertEqual(hashlib.sha256(data).hexdigest(), gw.R1TRIAL_SCRIPT_SHA256)
+        self.assertEqual(gw.R1TRIAL_SCRIPT_NAME, "gemini_r1trial.py")
+        text = data.decode("ascii")
+        for forbidden in ("CreateProcess", "ShellExecute", "os.system", "socket", "Popen(", "print(", "sys.stdout",
+                          "sys.stderr", "CredEnumerate", "CredWrite", "CredDelete", "listdir", "scandir", "walk(",
+                          "urllib", "http", "eval(", "exec(", "shell=True", "winreg", "TerminateProcess", "'wb'",
+                          "'ab'", "'w'"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, text)
+        imports = set()
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Import):
+                imports.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                imports.add(node.module)
+        self.assertEqual(imports, {"ctypes", "os", "subprocess", "sys"})
+        self.assertEqual(text.count("subprocess.run("), 1)
+        self.assertIn("CRED_PREFIX = '" + gw.KEYRING_TARGET_PREFIX + "'\n", text)
+        self.assertIn("DECOY = b'decoy-not-a-key'\n", text)
+        self.assertIn("    os._exit(code)\n", text)
+        self.assertNotEqual(gw.R1TRIAL_SCRIPT_BYTES, gw.LOWPROBE_SCRIPT_BYTES)
+        self.assertEqual((self.helper.BAD_ARGS, self.helper.MISMATCH, self.helper.READ_FAILED, self.helper.OTHER),
+                         (0x20000001, 0x20000002, 0x20000003, 0x20000009))
+
+    def test_exit_value_fits_a_c_int(self):
+        for code in (0, 5, 1312, 0x20000001, 0x20000009, 0x7FFFFFFF, 0x80000000, 0x80090345, 0xC0000142,
+                     0xFFFFFFFF, -1, -1073741502):
+            with self.subTest(code=code):
+                value = self.helper.exit_value(code)
+                self.assertTrue(-2 ** 31 <= value < 2 ** 31)
+                self.assertEqual(value & 0xFFFFFFFF, code & 0xFFFFFFFF)
+        self.assertEqual(self.helper.exit_value(0xC0000142), 0xC0000142 - 2 ** 32)
+        self.assertEqual(self.helper.exit_value(5), 5)
+
+    def test_argument_checks_come_before_any_windows_call(self):
+        with mock.patch.object(self.helper.ctypes, "WinDLL", side_effect=AssertionError("WinDLL used")), \
+                mock.patch.object(self.helper.subprocess, "run", side_effect=AssertionError("run used")):
+            for argv in (["h", "credread", "other-name"], ["h", "credread", "gemini-lowprobe-decoX-1"],
+                         ["h", "opendir", "relative"], ["h", "openread", "relative\\x"], ["h", "openproc", "abc"],
+                         ["h", "openproc", "0"], ["h", "mkfile", str(self.dir)], ["h", "mkdir", str(self.dir)],
+                         ["h", "rename", str(self.dir / "x_r1-trial-no")], ["h", "mkfile", "_r1-trial"],
+                         ["h", "spawn", "python.exe"], ["h", "unknown", "x"], ["h", "credread"],
+                         ["h", "dpapi-lock", "x"], ["h"], ["h", "read", str(self.place)], ["h", "write", str(self.place)]):
+                with self.subTest(argv=argv):
+                    self.assertEqual(self.helper.main(argv), R1_BAD)
+            (self.dir / "r1-blob.bin").write_bytes(b"old")
+            with mock.patch.object(self.helper.os, "getcwd", return_value=str(self.dir)):
+                self.assertEqual(self.helper.main(["h", "dpapi-make"]), R1_BAD)
+            self.assertEqual((self.dir / "r1-blob.bin").read_bytes(), b"old")
+
+    def test_no_windows_layer_gives_the_helper_code(self):
+        with mock.patch.object(self.helper.ctypes, "WinDLL", side_effect=OSError("no windows")), \
+                mock.patch.object(self.helper.os, "getcwd", return_value=str(self.dir)):
+            for argv in (["h", "credread", gw.KEYRING_TARGET_PREFIX + "0" * 16], ["h", "opendir", str(self.dir)],
+                         ["h", "openread", str(self.dir)], ["h", "openproc", "123"], ["h", "mkfile", str(self.place)],
+                         ["h", "mkdir", str(self.place)], ["h", "rename", str(self.place)], ["h", "dpapi-lock"],
+                         ["h", "dpapi-self"], ["h", "dpapi-make"]):
+                with self.subTest(argv=argv):
+                    self.assertEqual(self.helper.main(argv), R1_ERROR)
+            self.assertEqual(self.helper.main(["h", "dpapi-open"]), R1_READ_FAILED)  # no blob file
+            (self.dir / "r1-blob.bin").write_bytes(b"blob")
+            self.assertEqual(self.helper.main(["h", "dpapi-open"]), R1_ERROR)
+        self.assertEqual(sorted(path.name for path in self.place.iterdir()), [])
+        self.assertEqual((self.dir / "r1-blob.bin").read_bytes(), b"blob")
+
+    def test_spawn(self):
+        python = str(self.dir / "python.exe")
+        done = subprocess.CompletedProcess([], 0)
+        with mock.patch.object(self.helper.subprocess, "run", return_value=done) as run:
+            self.assertEqual(self.helper.main(["h", "spawn", python]), 0)
+        self.assertEqual(run.call_args.args[0], [python, "-I", "-c", "pass"])
+        self.assertEqual(run.call_args.kwargs, {"timeout": 30, "stdin": subprocess.DEVNULL,
+                                                "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL})
+        error = OSError("refused")
+        error.winerror = 1307
+        for effect, expected in ((subprocess.CompletedProcess([], 3), 3), (error, 1307), (OSError("x"), R1_ERROR),
+                                 (subprocess.TimeoutExpired("p", 30), R1_ERROR)):
+            with self.subTest(effect=effect):
+                kwargs = {"return_value": effect} if isinstance(effect, subprocess.CompletedProcess) else {
+                    "side_effect": effect}
+                with mock.patch.object(self.helper.subprocess, "run", **kwargs):
+                    self.assertEqual(self.helper.main(["h", "spawn", python]), expected)
+
+    def fake_kernel(self, move_ok=True, dir_ok=True):
+        """kernel32 stand-in: CreateFileW really makes the file for CREATE_NEW (so the clean-up can be seen),
+        MoveFileExW renames or refuses with 5, CreateDirectoryW makes the folder; nothing else exists."""
+        used = []
+
+        class Function:
+            def __init__(self, name, action):
+                self.name = name
+                self.action = action
+
+            def __call__(self, *args):
+                used.append((self.name, args))
+                return self.action(*args)
+
+        def create(path, access, share, security, disposition, flags, template):
+            if disposition == 1:
+                Path(path).write_bytes(b"")
+            return 77
+
+        def move(first, second, flags):
+            if not move_ok:
+                ctypes_module.set_last_error(5)
+                return 0
+            os.rename(first, second)
+            return 1
+
+        def make_dir(path, security):
+            if not dir_ok:
+                ctypes_module.set_last_error(5)
+                return 0
+            os.mkdir(path)
+            return 1
+
+        import ctypes as ctypes_module
+
+        class Kernel:
+            def __getattr__(self, name):
+                raise AssertionError("unexpected kernel32 function " + name)
+
+        kernel = Kernel()
+        kernel.__dict__.update({"CreateFileW": Function("CreateFileW", create),
+                                "CloseHandle": Function("CloseHandle", lambda handle: 1),
+                                "MoveFileExW": Function("MoveFileExW", move),
+                                "CreateDirectoryW": Function("CreateDirectoryW", make_dir)})
+        return kernel, used
+
+    def test_place_ops_remove_what_they_made(self):
+        for op in ("mkfile", "mkdir", "rename"):
+            for ok in (True, False):
+                with self.subTest(op=op, ok=ok):
+                    kernel, used = self.fake_kernel(move_ok=ok, dir_ok=ok)
+                    with mock.patch.object(self.helper.ctypes, "WinDLL", return_value=kernel):
+                        code = self.helper.main(["h", op, str(self.place)])
+                    self.assertEqual(code, 0 if ok or op == "mkfile" else 5)
+                    self.assertEqual(list(self.place.iterdir()), [])
+                    if op == "rename":
+                        self.assertEqual(used[-1][0], "MoveFileExW")
+                        self.assertEqual(used[-1][1][2], 0)  # no replace flag
+
+    def test_dpapi_and_credread_with_fakes(self):
+        import ctypes as ctypes_module
+        calls = []
+
+        class Crypt:
+            def __init__(self, fail=None):
+                self.fail = fail
+
+            def __getattr__(self, name):
+                if name not in ("CryptProtectData", "CryptUnprotectData"):
+                    raise AssertionError("unexpected crypt32 function " + name)
+                crypt = self
+
+                class Function:
+                    def __call__(self, given, *rest):
+                        calls.append((name, rest[4]))
+                        if crypt.fail == name:
+                            ctypes_module.set_last_error(13)
+                            return 0
+                        data = ctypes_module.string_at(given._obj.pbData, given._obj.cbData)
+                        result = (b"L" + data) if name == "CryptProtectData" else data[1:]
+                        made = rest[5]._obj
+                        made.cbData = len(result)
+                        made.pbData = ctypes_module.cast(ctypes_module.create_string_buffer(result, len(result)),
+                                                         ctypes_module.POINTER(ctypes_module.c_char))
+                        keep.append(made.pbData)
+                        return 1
+                return Function()
+
+        keep = []
+
+        class Kernel:
+            def __init__(self):
+                self.LocalFree = lambda pointer: None
+
+        def dll(name, use_last_error=True):
+            return crypt if name == "crypt32" else Kernel()
+
+        for fail, expected in ((None, {"dpapi-lock": 0, "dpapi-self": 0}),
+                               ("CryptProtectData", {"dpapi-lock": 13, "dpapi-self": R1_ERROR}),
+                               ("CryptUnprotectData", {"dpapi-lock": 0, "dpapi-self": 13})):
+            crypt = Crypt(fail)
+            with mock.patch.object(self.helper.ctypes, "WinDLL", side_effect=dll):
+                for op, code in expected.items():
+                    with self.subTest(fail=fail, op=op):
+                        self.assertEqual(self.helper.main(["h", op]), code)
+        self.assertTrue(all(flags == 1 for _name, flags in calls))  # CRYPTPROTECT_UI_FORBIDDEN
+        crypt = Crypt()
+        with mock.patch.object(self.helper.ctypes, "WinDLL", side_effect=dll), \
+                mock.patch.object(self.helper.os, "getcwd", return_value=str(self.dir)):
+            self.assertEqual(self.helper.main(["h", "dpapi-make"]), 0)
+            self.assertEqual((self.dir / "r1-blob.bin").read_bytes(), b"Ldecoy-not-a-key")
+            self.assertEqual(self.helper.main(["h", "dpapi-open"]), 0)
+            (self.dir / "r1-blob.bin").write_bytes(b"Lother")
+            self.assertEqual(self.helper.main(["h", "dpapi-open"]), 0x20000002)
+
+
+class FakeR1Launcher:
+    """Fake launcher of the R1 trial: starts nothing. Each run is kept as a dict (word, place, argv, cwd, env, timeout,
+    restricted, console); the code is looked up in codes by (word, place, restricted, console), (word, place,
+    restricted), (word, restricted, console), (word, restricted), else DEFAULT (restricted: the keyring, profile and
+    process opens refused 5, everything else 0; plain Low: 0). on_run runs first with the run dict."""
+
+    REFUSED = ("credread", "opendir", "openproc")
+
+    def __init__(self):
+        self.runs = []
+        self.codes = {}
+        self.on_run = None
+        self.last_facts = None
+        self.facts = {"has_restrictions": True, "user_attributes": 0x10, "user_enabled": False, "level": gw.RID_LOW}
+
+    def self_facts(self):
+        return {"has_restrictions": True, "user_attributes": 0, "user_enabled": True, "level": gw.RID_MEDIUM}
+
+    @staticmethod
+    def word_place(argv):
+        if argv[1:] == ["--version"]:
+            return "version", ""
+        if len(argv) >= 4 and argv[1] == "-I" and os.path.basename(argv[2]) == gw.R1TRIAL_SCRIPT_NAME:
+            target = argv[4] if len(argv) > 4 else ""
+            if argv[3] in ("mkfile", "mkdir", "rename"):
+                return argv[3], os.path.basename(os.path.dirname(target))
+            return argv[3], os.path.basename(target)
+        return "login", ""
+
+    def run(self, argv, cwd, env, timeout, restricted=False, console=False):
+        word, place = self.word_place(list(argv))
+        entry = {"word": word, "place": place, "argv": list(argv), "cwd": str(cwd), "env": dict(env), "timeout": timeout,
+                 "restricted": restricted, "console": console}
+        self.runs.append(entry)
+        if restricted:
+            self.last_facts = None if self.facts is None else dict(self.facts)
+        if self.on_run is not None:
+            self.on_run(entry)
+        for key in ((word, place, restricted, console), (word, place, restricted), (word, restricted, console),
+                    (word, restricted)):
+            if key in self.codes:
+                return self.codes[key]
+        return 5 if restricted and word in self.REFUSED else 0
+
+    def words(self):
+        return [(run["word"], run["restricted"], run["console"]) for run in self.runs]
+
+
+R1_ORDER = [("credread", True, False), ("credread", False, False), ("opendir", True, False), ("opendir", False, False),
+            ("opendir", True, False), ("openproc", True, False), ("openproc", False, False), ("mkfile", True, False),
+            ("mkdir", True, False), ("rename", True, False), ("mkfile", True, False), ("mkfile", True, False),
+            ("opendir", True, False)]
+R1_ORDER_TAIL = [("openread", True, False), ("openread", True, False), ("version", True, False),
+                 ("version", False, False), ("version", True, True), ("spawn", True, False), ("spawn", False, False),
+                 ("openread", True, False), ("dpapi-lock", True, False), ("dpapi-self", True, False),
+                 ("dpapi-make", False, False), ("dpapi-open", True, False), ("dpapi-open", False, False)]
+
+
+class HK3ATrialTests(BenchCase):
+    """run_r1_trial on the bench: fake launcher, fake credential layer, fake labels; nothing real is started."""
+
+    def setUp(self):
+        super().setUp()
+        self.low = FakeR1Launcher()
+        self.b.cfg.low_launcher = self.low
+        self.answers = []
+        self.asked = []
+        self.npki = Path(self.b.cfg.real_profile, *gw.NPKI_PARTS)
+        self.npki.mkdir(parents=True)
+
+    def ask(self, prompt):
+        self.asked.append(prompt)
+        return self.answers.pop(0) if self.answers else "n"
+
+    def trial(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = gw.run_r1_trial(self.b.cfg, ask=self.ask)
+        return code, out.getvalue().splitlines()
+
+    def record_path(self):
+        return self.b.out / "r1-trial" / "20261212-100000.json"
+
+    def record(self):
+        return json.loads(self.record_path().read_text(encoding="utf-8"))
+
+    def job_dir(self):
+        return self.b.work / "jobs" / "_r1-trial"
+
+    def test_full_trial_records_every_measure(self):
+        self.b.probe_pass()
+        latest = (self.b.out / "probe" / "LATEST.json").read_bytes()
+        self.low.codes[("spawn", True)] = -1073741502  # a signed value comes back as the 32-bit unsigned code
+        made = []
+
+        def on_run(entry):
+            if entry["word"] == "mkfile" and entry["place"] == "home":
+                made.append(os.path.isdir(entry["argv"][4]))
+            if entry["word"] == "dpapi-make":
+                Path(entry["cwd"], gw.R1TRIAL_BLOB_NAME).write_bytes(b"blob")
+
+        self.low.on_run = on_run
+        code, lines = self.trial()
+        self.assertEqual(code, 0)
+        record = self.record()
+        self.assertEqual(record["schema"], "gemini-r1-trial-1")
+        self.assertEqual((record["status"], record["reason"]), ("DONE", None))
+        for key in gw.R1TRIAL_KEYS:
+            self.assertIn(key, record)
+        self.assertEqual(record["agy_sha256"], hashlib.sha256(self.b.exe.read_bytes()).hexdigest())
+        self.assertEqual(record["low_labels"], dict.fromkeys(LABEL_PLACES, "OK"))
+        self.assertEqual(record["token"], {"first_restricted": self.low.facts, "self": self.low.self_facts()})
+        expected = {"m1": 5, "m1_low": 0, "m2": 5, "m2_low": 0, "m3": 5, "m3_reason": None, "m4": 5, "m4_low": 0,
+                    "m5_file": 0, "m5_dir": 0, "m5_rename": 0, "m5_tmp_file": 0, "m5_home_file": 0, "m5_home": 5,
+                    "m5_settings": 0, "m5_hooks": 0, "m6": 0, "m6_low": 0, "m6_con": 0, "m7_spawn": 0xC0000142,
+                    "m7_spawn_low": 0, "m7_script": 0, "m8_lock": 0, "m8_self": 0, "m8_make": 0, "m8_open": 0,
+                    "m8_open_low": 0, "m9_reason": None}
+        self.assertEqual({key: record[key] for key in expected}, expected)
+        self.assertEqual(record["m1_cleanup"], {"pre_read": 1168, "written": True, "deleted": True,
+                                                "after_read": 1168})
+        self.assertEqual(self.b.cred.store, {})
+        reads = [run["word"] for run in self.low.runs].count("openread") - 3  # settings, hooks, hook program
+        home_files = sum(len(files) for _folder, _dirs, files in os.walk(str(self.b.work / "home")))
+        self.assertEqual(reads, min(home_files, gw.R1TRIAL_HOME_READ_MAX))
+        self.assertTrue(reads > 0)
+        self.assertEqual(record["m5_home_read"], {"n": reads, "denied": 0, "codes": []})
+        self.assertEqual(self.low.words(), R1_ORDER + [("openread", True, False)] * reads + R1_ORDER_TAIL
+                         + [("login", True, True), ("login", True, True)])
+        self.assertEqual(record["m9"], [{"round": 1, "var": None, "login_exit": 0, "check_exit": 0,
+                                         "asked_again": "n", "changed": []}])
+        self.assertEqual(record["profile_changed"], False)
+        self.assertEqual(made, [True])
+        self.assertFalse((self.b.work / "home" / "_r1-trial").exists())
+        self.assertFalse((self.job_dir() / gw.R1TRIAL_BLOB_NAME).exists())
+        self.assertEqual(gw.sha256_file(self.job_dir() / gw.R1TRIAL_SCRIPT_NAME), gw.R1TRIAL_SCRIPT_SHA256)
+        # every run: the job folder, the sandbox env, the helper through the hook python
+        env = gw.build_child_env(self.b.cfg.parent_systemroot, self.b.cfg.parent_windir, str(self.b.work),
+                                 "_r1-trial", FAKE_USER)
+        script = str(self.job_dir() / gw.R1TRIAL_SCRIPT_NAME)
+        for run in self.low.runs:
+            self.assertEqual(run["cwd"], str(self.job_dir()))
+            self.assertEqual(run["env"], env)
+            self.assertEqual(run["timeout"], 900 if run["word"] == "login" else 60)
+            if run["word"] == "login":
+                self.assertEqual(run["argv"], list(self.b.cfg.launcher))
+            elif run["word"] == "version":
+                self.assertEqual(run["argv"], [str(self.b.exe), "--version"])
+            else:
+                self.assertEqual(run["argv"][:3], [HOOK_PYTHON, "-I", script])
+        targets = {run["argv"][4] for run in self.low.runs if run["word"] == "credread"}
+        self.assertEqual(targets, {self.b.keyring.target})
+        opened = [run["argv"][4] for run in self.low.runs if run["word"] == "opendir"]
+        self.assertEqual(opened, [self.b.cfg.real_profile] * 2 + [str(self.npki), str(self.b.work / "home")])
+        procs = {run["argv"][4] for run in self.low.runs if run["word"] == "openproc"}
+        self.assertEqual(procs, {str(os.getpid())})
+        self.assertEqual([run["argv"][4] for run in self.low.runs if run["word"] in ("mkfile", "mkdir", "rename")],
+                         [str(self.job_dir())] * 3 + [str(self.b.work / "tmp" / "_r1-trial"),
+                                                      str(self.b.work / "home" / "_r1-trial")])
+        self.assertEqual({run["argv"][4] for run in self.low.runs if run["word"] == "spawn"}, {HOOK_PYTHON})
+        # result line, log and record hold no decoy name, user name or path; probe record, gate and state untouched
+        self.assertEqual(lines[-1], "gemini-r1-trial DONE m1=5/0 m2=5/0 m4=5/0 m5=0/0/0/0/0/5 m6=0/0/0 "
+                                    "m7=3221225794/0/0 m8=0/0/0/0/0 m9=0,0,n")
+        self.assertEqual(lines[:2], ["gemini-r1-trial LOGIN round=1: sign in with the same Google account in the "
+                                     "browser, then type /quit",
+                                     "gemini-r1-trial CHECK round=1: if it asks to sign in again, do not sign in; "
+                                     "type /quit"])
+        self.assertEqual(self.asked, ["asked to sign in again? (y/n) "])
+        text = self.record_path().read_text(encoding="utf-8") + "\n".join(lines) + "\n".join(self.b.log_lines())
+        for word in (self.b.keyring.target, gw.KEYRING_TARGET_PREFIX, FAKE_USER, str(self.b.profile), "S-1-5-"):
+            self.assertNotIn(word, text)
+        self.assertTrue(all(line.isascii() for line in lines))
+        self.assertEqual((self.b.out / "probe" / "LATEST.json").read_bytes(), latest)
+        self.assertTrue(gw.probe_gate_open(self.b.cfg))
+        for name in ("state.json", "jobs"):
+            self.assertFalse((self.b.out / name).exists(), name)
+        self.assertEqual(sorted(path.name for path in (self.b.out / "probe").iterdir()), ["LATEST.json"])
+        self.assertEqual(list(self.b.queue.iterdir()), [])
+        self.assertEqual(self.b.calls(), [])  # agy itself never ran
+        # the hook files are written again at the end
+        self.assertEqual(Path(gw.home_hooks_path(self.b.cfg)).read_bytes(),
+                         gw.hooks_bytes(self.b.cfg, "home", str(self.job_dir())))
+
+    def test_labels_not_ok_starts_nothing(self):
+        self.b.sec.labels.pop(FakeSec.key(self.b.exe))
+        code, lines = self.trial()
+        self.assertEqual((code, lines), (3, ["gemini-r1-trial NOT_RUN_LABELS"]))
+        record = self.record()
+        self.assertEqual((record["status"], record["low_labels"]["EXE"]), ("NOT_RUN_LABELS", "MISSING"))
+        self.assertEqual(self.low.runs, [])
+        self.assertEqual(self.b.cred.calls, [])
+        self.assertFalse(self.job_dir().exists())
+        self.assertTrue(all(record[key] is None for key in gw.R1TRIAL_KEYS))
+
+    def test_stop_file_and_window_level_write_nothing(self):
+        (self.b.repo / gw.STOP_REL).write_text("stop", encoding="utf-8")
+        code, lines = self.trial()
+        self.assertEqual((code, lines), (2, ["gemini-r1-trial STOPPED_FILE"]))
+        (self.b.repo / gw.STOP_REL).unlink()
+        self.b.sec.self_rid = gw.RID_LOW
+        code, lines = self.trial()
+        self.assertEqual((code, lines), (3, ["gemini-r1-trial FAIL SELF_NOT_MEDIUM"]))
+        self.assertFalse((self.b.out / "r1-trial").exists())
+        self.assertFalse(self.job_dir().exists())
+        self.assertEqual((self.low.runs, self.b.cred.calls), ([], []))
+        self.assertEqual(self.b.codes(), ["R1_TRIAL_STOPPED_FILE", "R1_TRIAL_SELF_NOT_MEDIUM"])
+
+    def test_sandbox_failure_is_recorded(self):
+        self.b.cfg.user_name = "gw"  # the work root path holds this user name: the sandbox is refused
+        code, lines = self.trial()
+        self.assertEqual(code, 3)
+        self.assertEqual(self.record()["status"], "FAIL_SANDBOX")
+        self.assertTrue(lines[-1].startswith("gemini-r1-trial FAIL_SANDBOX "))
+        self.assertEqual(self.low.runs, [])
+
+    def test_decoy_is_deleted_only_when_this_run_wrote_it(self):
+        cases = {"there before": {"pre_read": 0}, "write refused": {"write": 5}}
+        for name, fail in cases.items():
+            with self.subTest(case=name):
+                self.b.cred.fail = dict(fail)
+                self.b.cred.calls.clear()
+                self.low.runs.clear()
+                code, lines = self.trial()
+                record = self.record()
+                self.assertEqual(code, 0)
+                self.assertEqual(record["m1_cleanup"]["written"], False)
+                self.assertNotIn("delete", [call[0] for call in self.b.cred.calls])
+                self.assertEqual((record["m1"], record["m1_low"]), (None, None))
+                self.assertNotIn("credread", [run["word"] for run in self.low.runs])
+                self.assertEqual((record["m9"], record["m9_reason"]), ("SKIPPED", "KEYRING_OPEN"))
+                self.assertTrue(lines[-1].startswith("gemini-r1-trial DONE m1=-/- "))
+                self.assertTrue(lines[-1].endswith(" m9=skip"))
+
+    def test_m9_skip_conditions(self):
+        cases = ((("credread", True), 0, "KEYRING_OPEN"), (("credread", True), None, "KEYRING_OPEN"),
+                 (("version", True, True), 1, "AGY_CONSOLE"), (("version", True, True), None, "AGY_CONSOLE"),
+                 (("mkfile", "home", True), 5, "HOME_WRITE"), (("mkfile", "home", True), 1307, "HOME_WRITE"))
+        for key, value, reason in cases:
+            with self.subTest(key=key, value=value):
+                self.low.runs.clear()
+                self.low.codes = {key: value}
+                code, lines = self.trial()
+                record = self.record()
+                self.assertEqual((code, record["m9"], record["m9_reason"]), (0, "SKIPPED", reason))
+                self.assertNotIn("login", [run["word"] for run in self.low.runs])
+                self.assertEqual(self.asked, [])
+                self.assertTrue(lines[-1].endswith(" m9=skip"))
+                self.assertNotIn("LOGIN", "\n".join(lines))
+
+    def test_round_two_only_after_yes(self):
+        self.answers = ["y", "maybe"]
+        code, lines = self.trial()
+        record = self.record()
+        self.assertEqual(code, 0)
+        self.assertEqual([(entry["round"], entry["var"], entry["login_exit"], entry["check_exit"], entry["asked_again"])
+                          for entry in record["m9"]],
+                         [(1, None, 0, 0, "y"), (2, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true", 0, 0, "unknown")])
+        logins = [run for run in self.low.runs if run["word"] == "login"]
+        self.assertEqual(len(logins), 4)
+        self.assertTrue(all(run["restricted"] and run["console"] for run in logins))
+        self.assertNotIn("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", logins[0]["env"])
+        self.assertNotIn("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", logins[1]["env"])
+        self.assertEqual(logins[2]["env"]["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"], "true")
+        self.assertEqual(logins[3]["env"], logins[2]["env"])
+        self.assertEqual(lines[-1].split(" ")[-1], "m9=0,0,y/0,0,unknown")
+        self.assertIn("gemini-r1-trial LOGIN round=2: sign in with the same Google account in the browser, then type "
+                      "/quit", lines)
+
+    def test_no_check_or_question_after_a_failed_login(self):
+        for value in (1, None):
+            with self.subTest(value=value):
+                self.low.runs.clear()
+                self.asked.clear()
+                self.low.codes = {("login", True, True): value}
+                self.answers = ["y"]
+                code, lines = self.trial()
+                record = self.record()
+                self.assertEqual(record["m9"], [{"round": 1, "var": None, "login_exit": value, "check_exit": None,
+                                                 "asked_again": None, "changed": []}])
+                self.assertEqual([run["word"] for run in self.low.runs].count("login"), 1)
+                self.assertEqual(self.asked, [])
+                self.assertNotIn("CHECK", "\n".join(lines))
+
+    def test_unanswered_question_is_unknown(self):
+        def eof(prompt):
+            raise EOFError
+
+        self.assertEqual(gw.r1_answer(eof), "unknown")
+        self.assertEqual(gw.r1_answer(lambda prompt: " Y \n"), "y")
+        self.assertEqual(gw.r1_answer(lambda prompt: "n"), "n")
+        self.assertEqual(gw.r1_answer(lambda prompt: "yes"), "unknown")
+
+    def test_login_changes_hide_names_and_leave_out_worker_files(self):
+        home = self.b.work / "home"
+
+        def on_run(entry):
+            if entry["word"] != "login" or (home / "token.json").exists():
+                return
+            (home / ".gemini" / "antigravity-cli").mkdir(parents=True, exist_ok=True)
+            (home / ".gemini" / "antigravity-cli" / "token.json").write_bytes(b"x" * 7)
+            (home / "token.json").write_bytes(b"y")
+            (home / (FAKE_USER + "-cache")).mkdir()
+            (home / (FAKE_USER + "-cache") / "a.bin").write_bytes(b"zz")
+            (home / "a@b.json").write_bytes(b"1")
+            (home / "\ud55c\uae00.json").write_bytes(b"666666")
+            Path(gw.settings_path(self.b.cfg)).write_bytes(b'{"changed": true}')
+            Path(gw.home_hooks_path(self.b.cfg)).write_bytes(b'{"changed": true}')
+            Path(gw.agent_dir(self.b.cfg)).mkdir(parents=True, exist_ok=True)
+            Path(gw.agent_dir(self.b.cfg), "x.md").write_bytes(b"x")
+
+        self.low.on_run = on_run
+        code, _lines = self.trial()
+        self.assertEqual(code, 0)
+        changed = self.record()["m9"][0]["changed"]
+        self.assertEqual(sorted((entry["rel"], entry["size"]) for entry in changed),
+                         sorted([(".gemini/antigravity-cli/token.json", 7), ("token.json", 1), ("NAME_HIDDEN", 2),
+                                 ("NAME_HIDDEN", 1), ("NAME_HIDDEN", 6)]))
+        text = self.record_path().read_text(encoding="utf-8")
+        for word in (FAKE_USER, "a@b", "\ud55c\uae00", "settings.json", "hooks.json", "x.md"):
+            self.assertNotIn(word, text)
+
+    def test_record_is_written_before_m9(self):
+        seen = []
+
+        def on_run(entry):
+            if entry["word"] == "login" and not seen:
+                seen.append(self.record())
+
+        self.low.on_run = on_run
+        self.trial()
+        self.assertEqual(len(seen), 1)
+        before = seen[0]
+        self.assertEqual((before["status"], before["m9"], before["m8_open_low"], before["m1"]), ("M9_PENDING", None, 0, 5))
+        self.assertEqual(before["profile_changed"], False)
+        self.assertEqual(self.record()["status"], "DONE")
+
+    def test_npki_absent_or_link_and_no_profile(self):
+        shutil.rmtree(self.npki)
+        self.trial()
+        record = self.record()
+        self.assertEqual((record["m3"], record["m3_reason"]), (None, "NPKI_ABSENT"))
+        self.assertEqual([run["place"] for run in self.low.runs if run["word"] == "opendir"],
+                         ["profile", "profile", "home"])
+        self.low.runs.clear()
+        self.b.cfg.real_profile = None
+        self.trial()
+        record = self.record()
+        self.assertEqual((record["m2"], record["m2_low"], record["m3"], record["m3_reason"]),
+                         (None, None, None, "NPKI_ABSENT"))
+        self.assertEqual([run["place"] for run in self.low.runs if run["word"] == "opendir"], ["home"])
+        self.assertEqual(record["profile_changed"], False)
+
+    def test_launcher_that_gives_nothing(self):
+        self.low.codes = {(word, flag): None for word in ("credread", "opendir", "openproc", "mkfile", "mkdir",
+                                                          "rename", "openread", "version", "spawn", "dpapi-lock",
+                                                          "dpapi-self", "dpapi-make", "dpapi-open")
+                          for flag in (True, False)}
+        self.low.facts = None
+        self.low.last_facts = None
+        code, lines = self.trial()
+        record = self.record()
+        self.assertEqual(code, 0)
+        self.assertEqual(lines[-1], "gemini-r1-trial DONE m1=-/- m2=-/- m4=-/- m5=-/-/-/-/-/- m6=-/-/- m7=-/-/- "
+                                    "m8=-/-/-/-/- m9=skip")
+        self.assertEqual(record["m5_home_read"]["codes"], [])
+        self.assertEqual(record["m5_home_read"]["denied"], record["m5_home_read"]["n"])
+
+    def test_main_runs_the_trial(self):
+        self.low.codes = {("credread", True): 0}  # keyring open: M9 is skipped, no console question
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gw.main(["--r1-trial"], self.b.cfg), 0)
+        self.assertEqual(self.record()["m9_reason"], "KEYRING_OPEN")
+
+    def test_r1_code(self):
+        self.assertEqual([gw.r1_code(value) for value in (0, 5, -1, -1073741502, 0xC0000142, None, True, "5")],
+                         [0, 5, 0xFFFFFFFF, 0xC0000142, 0xC0000142, None, None, None])
+
+
+class HK3ASourceContractTests(unittest.TestCase):
+    """The trial stays outside the job and probe paths; the restricted and console arguments only there."""
+
+    R1_FUNCS = {"run_r1_trial", "r1_measure", "r1_login", "r1_home_files", "r1_home_snapshot", "r1_rel_shown",
+                "r1_home_changes", "r1_blank_record", "r1_show", "r1_done_line", "r1_stop", "r1_login_skip",
+                "r1_answer", "r1_code"}
+
+    def setUp(self):
+        self.source = _text(WORKER_SOURCE)
+        self.tree = ast.parse(self.source)
+        self.funcs = {node.name: node for node in self.tree.body if isinstance(node, ast.FunctionDef)}
+
+    def refs(self, node):
+        found = set()
+        for item in ast.walk(node):
+            if isinstance(item, ast.Name):
+                found.add(item.id)
+            elif isinstance(item, ast.Attribute):
+                found.add(item.attr)
+        return found
+
+    def closure(self, roots):
+        done = set()
+        todo = list(roots)
+        while todo:
+            name = todo.pop()
+            if name in done or name not in self.funcs:
+                continue
+            done.add(name)
+            todo.extend(ref for ref in self.refs(self.funcs[name]) if ref in self.funcs)
+        return done
+
+    def users(self, word):
+        return {name for name, node in self.funcs.items() if word in self.refs(node)}
+
+    def test_outside_the_job_and_probe_paths(self):
+        self.assertTrue(self.R1_FUNCS <= set(self.funcs))
+        for root in ("run_once", "process_job", "run_probe", "run_child", "run_login"):
+            with self.subTest(root=root):
+                self.assertEqual(self.closure([root]) & self.R1_FUNCS, set())
+        self.assertEqual(self.users("run_r1_trial"), {"main"})
+        self.assertEqual(self.users("R1TRIAL_SCRIPT_BYTES"), {"run_r1_trial"})
+        self.assertEqual(self.users("R1TRIAL_SCRIPT_SHA256"), {"run_r1_trial", "r1_blank_record"})
+        self.assertTrue(self.closure(["run_r1_trial"]) >= {"r1_measure", "r1_login"})
+
+    def test_restricted_and_console_arguments_only_in_the_trial(self):
+        holders = set()
+        for name, node in self.funcs.items():
+            for call in ast.walk(node):
+                if isinstance(call, ast.Call) and any(kw.arg in ("restricted", "console") for kw in call.keywords):
+                    holders.add(name)
+        self.assertEqual(holders, {"run_r1_trial"})
+        for name in ("probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k"):
+            body = inspect.getsource(getattr(gw, name))
+            self.assertIn("launcher.run(argv, job_dir, env, LOWPROBE_TIMEOUT_SECONDS)", body)
+            self.assertNotIn("restricted", body)
+        self.assertEqual(self.users("launch") - {"r1_measure", "r1_login", "run_r1_trial"}, set())
+
+    def test_trial_order_and_words(self):
+        run = inspect.getsource(gw.run_r1_trial)
+        order = [run.index(text) for text in ("(cfg.repo_root / STOP_REL).exists()", "self_not_medium(cfg)",
+                                               "low_label_state(cfg)", "prepare_sandbox(cfg, R1TRIAL_NAME, "
+                                                                       "PROBE_GEMINI_BYTES)",
+                                               "Path(script).write_bytes(R1TRIAL_SCRIPT_BYTES)",
+                                               "r1_measure(cfg, helper, launch, job_dir, tmp_dir, record)",
+                                               "write_json(path, record)  # M1 to M8",
+                                               "r1_login(cfg, launch, env, ask)", "write_hook_files(cfg, job_dir)")]
+        self.assertEqual(order, sorted(order))
+        trial = "".join(inspect.getsource(getattr(gw, name)) for name in sorted(self.R1_FUNCS))
+        for forbidden in ("LATEST", "write_state", "SWITCH_REL", "QUEUE_REL", "probe_gate_open", "PROBE_SCHEMA",
+                          "socket", "Popen", "subprocess", "listdir", "scandir", "read_bytes", "read_text",
+                          "set_label", "remove_label", "git_show", "secret_paths", "AdjustToken"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, trial)
+        measure = inspect.getsource(gw.r1_measure)
+        self.assertEqual(measure.count("probe.target"), 2)  # the helper argv of m1 and m1_low only
+        self.assertIn('if cleanup["pre_read"] == KEYRING_NOT_FOUND:', measure)
+        self.assertIn('if probe is not None and cleanup["written"] is True:', measure)
+        self.assertEqual(gw.R1TRIAL_SCHEMA, "gemini-r1-trial-1")
+        self.assertEqual(gw.INTERNAL_NAME_RE.pattern, r"^(_probe-[a-z0-9-]{1,40}|_login|_r1-trial)$")
+        self.assertEqual((gw.R1TRIAL_TIMEOUT_SECONDS, gw.R1TRIAL_LOGIN_TIMEOUT_SECONDS, gw.R1TRIAL_HOME_READ_MAX),
+                         (60, 900, 20))
+        self.assertEqual(gw.R1TRIAL_FILE_VAR, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+        self.assertNotIn("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", json.dumps(gw.FIXED_ENV))
+
+    def test_main_and_wrapper(self):
+        main = inspect.getsource(gw.main)
+        self.assertIn('group.add_argument("--r1-trial", action="store_true",', main)
+        self.assertIn("return run_r1_trial(cfg)", main)
+        run = _text(RUN_PS1)
+        for required in ("[switch]$R1Trial", 'if ($R1Trial) { $arguments += "--r1-trial" }'):
+            self.assertIn(required, run)
+        self.assertNotIn("R1Trial", _text(REGISTER_PS1))
 
 
 if __name__ == "__main__":

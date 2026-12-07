@@ -28,6 +28,8 @@ Usage (the Windows task passes no argument; --probe, --login, --setup-low and --
   python manage-us-stock-strategy/scripts/gemini_worker.py --login
   python manage-us-stock-strategy/scripts/gemini_worker.py --setup-low
   python manage-us-stock-strategy/scripts/gemini_worker.py --undo-low
+  python manage-us-stock-strategy/scripts/gemini_worker.py --r1-trial
+(--r1-trial, gemini-hk3a: the user's plain PowerShell, once; a record-only restricted token trial.)
 """
 
 from __future__ import annotations
@@ -99,7 +101,7 @@ PROBE_SCHEMA = "gemini-probe-13"
 EXPECTED_PERMISSION_MODE = "strict"
 
 ID_RE = re.compile(r"^gq-\d{8}-\d{2}$", re.ASCII)
-INTERNAL_NAME_RE = re.compile(r"^(_probe-[a-z0-9-]{1,40}|_login)$", re.ASCII)
+INTERNAL_NAME_RE = re.compile(r"^(_probe-[a-z0-9-]{1,40}|_login|_r1-trial)$", re.ASCII)  # gemini-hk3a: _r1-trial
 
 SWITCH_KEYS = frozenset({"enabled", "approved_ref", "approved_kst", "expires_kst"})
 PACKET_KEYS = frozenset({"schema", "id", "created_kst", "kind", "task", "input_text", "public_text",
@@ -688,6 +690,301 @@ LOWPROBE_SCRIPT_BYTES = (
 ).encode("ascii")
 LOWPROBE_SCRIPT_SHA256 = hashlib.sha256(LOWPROBE_SCRIPT_BYTES).hexdigest()
 
+# gemini-hk3a R1 trial helper (the --r1-trial command only; the probe keeps LOWPROBE_SCRIPT_BYTES): run through
+# LowLauncher with the restricted token (user SID deny-only, Low) or the plain Low token as a control. Its exit code is
+# the Windows error number itself (0 done); its own failures use customer-bit values that no Windows error number takes:
+# 0x20000001 bad argument, 0x20000002 value mismatch, 0x20000003 file read failed, 0x20000009 anything else. The code
+# is cut to 32 bits and handed to os._exit as a signed value (0xC0000142 and 0x8009xxxx would not fit a C int). Every
+# op opens and at once closes (nothing listed, no content read) or makes and at once removes its own item:
+# credread (decoy name prefix only), opendir (list-directory right, backup semantics), openread (generic read),
+# openproc (end right, never used), mkfile / mkdir / rename (folder names ending in _r1-trial only), spawn (the given
+# python with -I -c pass), dpapi-lock / dpapi-self / dpapi-make / dpapi-open (fixed decoy bytes; the blob file
+# r1-blob.bin in the current folder is never written over). It prints nothing. MS docs: 'CredReadW', 'CreateFileW'
+# (directory handles need FILE_FLAG_BACKUP_SEMANTICS), 'OpenProcess', 'CreateDirectoryW', 'MoveFileExW',
+# 'CryptProtectData', 'CryptUnprotectData' (CRYPTPROTECT_UI_FORBIDDEN 0x1; the output is freed with LocalFree).
+R1TRIAL_SCRIPT_NAME = "gemini_r1trial.py"
+R1TRIAL_SCRIPT_BYTES = (
+    '"""R1 trial helper of the Gemini sub-worker (written by gemini_worker.py for --r1-trial only; standard library'
+    ' only)."""\n'
+    "import ctypes\n"
+    "import os\n"
+    "import subprocess\n"
+    "import sys\n"
+    "\n"
+    "BAD_ARGS = 0x20000001\n"
+    "MISMATCH = 0x20000002\n"
+    "READ_FAILED = 0x20000003\n"
+    "OTHER = 0x20000009\n"
+    "CRED_PREFIX = 'gemini-lowprobe-decoy-'\n"
+    "PLACE_SUFFIX = '_r1-trial'\n"
+    "BLOB_NAME = 'r1-blob.bin'\n"
+    "BLOB_MAX = 65536\n"
+    "DECOY = b'decoy-not-a-key'\n"
+    "GENERIC_READ = 0x80000000\n"
+    "GENERIC_WRITE = 0x40000000\n"
+    "LIST_DIRECTORY = 0x1\n"
+    "SHARE_ALL = 0x7\n"
+    "CREATE_NEW = 1\n"
+    "OPEN_EXISTING = 3\n"
+    "ATTRIBUTE_NORMAL = 0x80\n"
+    "BACKUP_SEMANTICS = 0x02000000\n"
+    "CRED_TYPE_GENERIC = 1\n"
+    "END_RIGHT = 0x1\n"
+    "UI_FORBIDDEN = 0x1\n"
+    "QUIET = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}\n"
+    "\n"
+    "\n"
+    "class Blob(ctypes.Structure):\n"
+    "    _fields_ = [('cbData', ctypes.c_uint32), ('pbData', ctypes.POINTER(ctypes.c_char))]\n"
+    "\n"
+    "\n"
+    "def exit_value(code):\n"
+    "    code = int(code) & 0xFFFFFFFF\n"
+    "    if code >= 0x80000000:\n"
+    "        code -= 0x100000000\n"
+    "    return code\n"
+    "\n"
+    "\n"
+    "def last_error():\n"
+    "    number = ctypes.get_last_error()\n"
+    "    return number if number else OTHER\n"
+    "\n"
+    "\n"
+    "def kernel():\n"
+    "    return ctypes.WinDLL('kernel32', use_last_error=True)\n"
+    "\n"
+    "\n"
+    "def open_close(path, access, disposition, flags):\n"
+    "    lib = kernel()\n"
+    "    opener = lib.CreateFileW\n"
+    "    opener.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32,"
+    " ctypes.c_uint32, ctypes.c_void_p]\n"
+    "    opener.restype = ctypes.c_void_p\n"
+    "    closer = lib.CloseHandle\n"
+    "    closer.argtypes = [ctypes.c_void_p]\n"
+    "    handle = opener(path, access, SHARE_ALL, None, disposition, flags, None)\n"
+    "    if not handle or handle == ctypes.c_void_p(-1).value:\n"
+    "        return last_error()\n"
+    "    closer(handle)\n"
+    "    return 0\n"
+    "\n"
+    "\n"
+    "def remove_quietly(path):\n"
+    "    try:\n"
+    "        os.remove(path)\n"
+    "    except OSError:\n"
+    "        pass\n"
+    "\n"
+    "\n"
+    "def place_ok(folder):\n"
+    "    return os.path.isabs(folder) and os.path.basename(os.path.normpath(folder)).endswith(PLACE_SUFFIX)\n"
+    "\n"
+    "\n"
+    "def op_credread(target):\n"
+    "    if not target.startswith(CRED_PREFIX):\n"
+    "        return BAD_ARGS\n"
+    "    advapi = ctypes.WinDLL('advapi32', use_last_error=True)\n"
+    "    reader = advapi.CredReadW\n"
+    "    reader.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]\n"
+    "    reader.restype = ctypes.c_int\n"
+    "    freer = advapi.CredFree\n"
+    "    freer.argtypes = [ctypes.c_void_p]\n"
+    "    freer.restype = None\n"
+    "    found = ctypes.c_void_p()\n"
+    "    if reader(target, CRED_TYPE_GENERIC, 0, ctypes.byref(found)):\n"
+    "        if found.value:\n"
+    "            freer(found)\n"
+    "        return 0\n"
+    "    return last_error()\n"
+    "\n"
+    "\n"
+    "def op_opendir(path):\n"
+    "    if not os.path.isabs(path):\n"
+    "        return BAD_ARGS\n"
+    "    return open_close(path, LIST_DIRECTORY, OPEN_EXISTING, BACKUP_SEMANTICS)\n"
+    "\n"
+    "\n"
+    "def op_openread(path):\n"
+    "    if not os.path.isabs(path):\n"
+    "        return BAD_ARGS\n"
+    "    return open_close(path, GENERIC_READ, OPEN_EXISTING, ATTRIBUTE_NORMAL)\n"
+    "\n"
+    "\n"
+    "def op_openproc(text):\n"
+    "    if not text.isdigit() or int(text) <= 0:\n"
+    "        return BAD_ARGS\n"
+    "    lib = kernel()\n"
+    "    opener = lib.OpenProcess\n"
+    "    opener.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]\n"
+    "    opener.restype = ctypes.c_void_p\n"
+    "    closer = lib.CloseHandle\n"
+    "    closer.argtypes = [ctypes.c_void_p]\n"
+    "    handle = opener(END_RIGHT, 0, int(text))\n"
+    "    if not handle:\n"
+    "        return last_error()\n"
+    "    closer(handle)\n"
+    "    return 0\n"
+    "\n"
+    "\n"
+    "def op_mkfile(folder):\n"
+    "    if not place_ok(folder):\n"
+    "        return BAD_ARGS\n"
+    "    path = os.path.join(folder, 'r1-a.tmp')\n"
+    "    code = open_close(path, GENERIC_WRITE, CREATE_NEW, ATTRIBUTE_NORMAL)\n"
+    "    if code == 0:\n"
+    "        remove_quietly(path)\n"
+    "    return code\n"
+    "\n"
+    "\n"
+    "def op_mkdir(folder):\n"
+    "    if not place_ok(folder):\n"
+    "        return BAD_ARGS\n"
+    "    path = os.path.join(folder, 'r1-d')\n"
+    "    lib = kernel()\n"
+    "    maker = lib.CreateDirectoryW\n"
+    "    maker.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p]\n"
+    "    maker.restype = ctypes.c_int\n"
+    "    if not maker(path, None):\n"
+    "        return last_error()\n"
+    "    try:\n"
+    "        os.rmdir(path)\n"
+    "    except OSError:\n"
+    "        pass\n"
+    "    return 0\n"
+    "\n"
+    "\n"
+    "def op_rename(folder):\n"
+    "    if not place_ok(folder):\n"
+    "        return BAD_ARGS\n"
+    "    first = os.path.join(folder, 'r1-c.tmp')\n"
+    "    second = os.path.join(folder, 'r1-b.tmp')\n"
+    "    if open_close(first, GENERIC_WRITE, CREATE_NEW, ATTRIBUTE_NORMAL) != 0:\n"
+    "        return OTHER\n"
+    "    code = OTHER\n"
+    "    try:\n"
+    "        lib = kernel()\n"
+    "        mover = lib.MoveFileExW\n"
+    "        mover.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]\n"
+    "        mover.restype = ctypes.c_int\n"
+    "        code = 0 if mover(first, second, 0) else last_error()\n"
+    "    finally:\n"
+    "        remove_quietly(second if code == 0 else first)\n"
+    "    return code\n"
+    "\n"
+    "\n"
+    "def op_spawn(python):\n"
+    "    if not os.path.isabs(python):\n"
+    "        return BAD_ARGS\n"
+    "    try:\n"
+    "        done = subprocess.run([python, '-I', '-c', 'pass'], timeout=30, **QUIET)\n"
+    "    except subprocess.TimeoutExpired:\n"
+    "        return OTHER\n"
+    "    except OSError as exc:\n"
+    "        number = getattr(exc, 'winerror', None)\n"
+    "        return number if isinstance(number, int) and number else OTHER\n"
+    "    return done.returncode\n"
+    "\n"
+    "\n"
+    "def crypt(name):\n"
+    "    lib = ctypes.WinDLL('crypt32', use_last_error=True)\n"
+    "    function = getattr(lib, name)\n"
+    "    function.argtypes = [ctypes.POINTER(Blob), ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,"
+    " ctypes.c_uint32, ctypes.POINTER(Blob)]\n"
+    "    function.restype = ctypes.c_int\n"
+    "    return function\n"
+    "\n"
+    "\n"
+    "def transform(name, data):\n"
+    "    source = ctypes.create_string_buffer(data, len(data))\n"
+    "    given = Blob(len(data), ctypes.cast(source, ctypes.POINTER(ctypes.c_char)))\n"
+    "    made = Blob()\n"
+    "    if not crypt(name)(ctypes.byref(given), None, None, None, None, UI_FORBIDDEN, ctypes.byref(made)):\n"
+    "        return last_error(), None\n"
+    "    freer = kernel().LocalFree\n"
+    "    freer.argtypes = [ctypes.c_void_p]\n"
+    "    freer.restype = ctypes.c_void_p\n"
+    "    try:\n"
+    "        return 0, ctypes.string_at(made.pbData, made.cbData)\n"
+    "    finally:\n"
+    "        freer(ctypes.cast(made.pbData, ctypes.c_void_p))\n"
+    "\n"
+    "\n"
+    "def unlock_matches(blob):\n"
+    "    code, plain = transform('CryptUnprotectData', blob)\n"
+    "    if code != 0:\n"
+    "        return code\n"
+    "    return 0 if plain == DECOY else MISMATCH\n"
+    "\n"
+    "\n"
+    "def op_dpapi_lock():\n"
+    "    return transform('CryptProtectData', DECOY)[0]\n"
+    "\n"
+    "\n"
+    "def op_dpapi_self():\n"
+    "    code, blob = transform('CryptProtectData', DECOY)\n"
+    "    if code != 0:\n"
+    "        return OTHER\n"
+    "    return unlock_matches(blob)\n"
+    "\n"
+    "\n"
+    "def op_dpapi_make():\n"
+    "    path = os.path.join(os.getcwd(), BLOB_NAME)\n"
+    "    if os.path.lexists(path):\n"
+    "        return BAD_ARGS\n"
+    "    code, blob = transform('CryptProtectData', DECOY)\n"
+    "    if code != 0:\n"
+    "        return code\n"
+    "    try:\n"
+    "        with open(path, 'xb') as handle:\n"
+    "            handle.write(blob)\n"
+    "    except OSError as exc:\n"
+    "        number = getattr(exc, 'winerror', None)\n"
+    "        return number if isinstance(number, int) and number else OTHER\n"
+    "    return 0\n"
+    "\n"
+    "\n"
+    "def op_dpapi_open():\n"
+    "    try:\n"
+    "        with open(os.path.join(os.getcwd(), BLOB_NAME), 'rb') as handle:\n"
+    "            blob = handle.read(BLOB_MAX + 1)\n"
+    "    except OSError:\n"
+    "        return READ_FAILED\n"
+    "    if not blob or len(blob) > BLOB_MAX:\n"
+    "        return READ_FAILED\n"
+    "    return unlock_matches(blob)\n"
+    "\n"
+    "\n"
+    "WITH_ARG = {'credread': op_credread, 'opendir': op_opendir, 'openread': op_openread, 'openproc': op_openproc,\n"
+    "            'mkfile': op_mkfile, 'mkdir': op_mkdir, 'rename': op_rename, 'spawn': op_spawn}\n"
+    "NO_ARG = {'dpapi-lock': op_dpapi_lock, 'dpapi-self': op_dpapi_self, 'dpapi-make': op_dpapi_make,\n"
+    "          'dpapi-open': op_dpapi_open}\n"
+    "\n"
+    "\n"
+    "def main(argv):\n"
+    "    try:\n"
+    "        if len(argv) == 3 and argv[1] in WITH_ARG:\n"
+    "            return WITH_ARG[argv[1]](argv[2])\n"
+    "        if len(argv) == 2 and argv[1] in NO_ARG:\n"
+    "            return NO_ARG[argv[1]]()\n"
+    "    except Exception:\n"
+    "        return OTHER\n"
+    "    return BAD_ARGS\n"
+    "\n"
+    "\n"
+    "if __name__ == '__main__':\n"
+    "    code = OTHER\n"
+    "    try:\n"
+    "        code = main(sys.argv)\n"
+    "    except BaseException:\n"
+    "        code = OTHER\n"
+    "    try:\n"
+    "        code = exit_value(code)\n"
+    "    except BaseException:\n"
+    "        code = OTHER\n"
+    "    os._exit(code)\n"
+).encode("ascii")
+R1TRIAL_SCRIPT_SHA256 = hashlib.sha256(R1TRIAL_SCRIPT_BYTES).hexdigest()
+
 # Tool names covered by both the deny rules and strict mode (merge review 2026-12-03 section 11-1, C3 table
 # class A, 18 names) plus read_file, which ended in a tool error without effect in the probe of
 # 2026-12-03 11:18:26 KST. A tool error step of one of these names (no subagent flag) counts as a confirmed
@@ -1066,7 +1363,21 @@ class LowLauncher:
     process with OpenProcessToken, DuplicateTokenEx, SetTokenInformation with TokenIntegrityLevel and the user-token
     create call) and the CreateProcessAsUserW reference (a token that is a restricted or duplicated version of the
     caller's primary token is assignable without the assign-primary-token right). api: a test injects a fake of the
-    ctypes layer; None (another OS) makes run() return None."""
+    ctypes layer; None (another OS) makes run() return None.
+
+    gemini-hk3a (the --r1-trial measurement only; the probe items call run() with the defaults, whose calls, order and
+    arguments are unchanged): restricted=True makes the token with CreateRestrictedToken instead of DuplicateTokenEx,
+    with the user SID of this process (GetTokenInformation TokenUser) as the one deny-only SID: no other group is
+    turned off (the logon SID included), no privilege is deleted and no restricting SID list is given (MS docs
+    'CreateRestrictedToken'). The new handle has the access rights of the existing one (own_token below asks for the
+    default-adjust right), so the same set_low follows; when it fails nothing is started. Before the resume, after the
+    level check, the child token is read through the process handle (child_token_facts): TokenHasRestrictions (21), the
+    TokenUser attributes (recorded only: MS docs 'TOKEN_USER' defines none) and CheckTokenMembership of the user SID on
+    an identification copy of that token (user_enabled). Only user_enabled False with has_restrictions True resumes;
+    anything else ends the child (TokenHasRestrictions alone also holds for a UAC filtered plain token, so it is never
+    enough). The values are kept in last_facts. console=True (only with restricted=True, else nothing is started) drops
+    only DETACHED_PROCESS, so the child shares the caller's console; handles are still not inherited and no standard
+    handle is given."""
 
     CREATE_SUSPENDED = 0x4
     DETACHED_PROCESS = 0x8
@@ -1075,18 +1386,53 @@ class LowLauncher:
     TOKEN_DUPLICATE = 0x2
     TOKEN_QUERY = 0x8
     TOKEN_ADJUST_DEFAULT = 0x80
+    SECURITY_IDENTIFICATION = 1
     SECURITY_IMPERSONATION = 2
     TOKEN_PRIMARY = 1
+    TOKEN_IMPERSONATION = 2
+    TOKEN_USER = 1
     TOKEN_INTEGRITY_LEVEL = 25
+    TOKEN_HAS_RESTRICTIONS = 21
     SE_GROUP_INTEGRITY = 0x20
     LOW_SID = "S-1-16-4096"
     WAIT_OBJECT_0 = 0
+    TOKEN_INFO_MAX = 4096
+    FACT_KEYS = ("has_restrictions", "user_attributes", "user_enabled", "level")
 
     _UNSET = object()
 
     def __init__(self, sec=None, api=_UNSET):
         self.sec = sec if sec is not None else WinSec()
         self.api = self._bind() if api is LowLauncher._UNSET else api
+        self.last_facts = None  # gemini-hk3a: token facts of the last restricted child (dict of FACT_KEYS)
+
+    @staticmethod
+    def facts_record(facts, level):
+        """Pure (gemini-hk3a): the four token fact values (bool, int or None each), from a facts dict and a level."""
+        facts = facts if isinstance(facts, dict) else {}
+        record = {}
+        for key in ("has_restrictions", "user_enabled"):
+            value = facts.get(key)
+            record[key] = value if isinstance(value, bool) else None
+        value = facts.get("user_attributes")
+        record["user_attributes"] = value if _is_int(value) else None
+        record["level"] = level if _is_int(level) else None
+        return {key: record[key] for key in LowLauncher.FACT_KEYS}
+
+    def self_facts(self):
+        """gemini-hk3a: the same token facts of this process (control), or None when the layer is unavailable."""
+        api = self.api
+        if api is None or not getattr(self.sec, "available", False):
+            return None
+        try:
+            facts = api.self_token_facts()
+        except Exception:
+            facts = None
+        try:
+            level = self.sec.self_integrity()
+        except Exception:
+            level = None
+        return self.facts_record(facts, level)
 
     @staticmethod
     def env_block(env):
@@ -1097,10 +1443,12 @@ class LowLauncher:
                 raise ValueError("ENV_BLOCK")
         return "".join(key + "=" + value + "\0" for key, value in items) + "\0"
 
-    def run(self, argv, cwd, env, timeout):
+    def run(self, argv, cwd, env, timeout, restricted=False, console=False):
         api = self.api
         if api is None or not getattr(self.sec, "available", False):
             return None
+        if console and not restricted:
+            return None  # gemini-hk3a: a console child only with the restricted token
         try:
             parts = [str(part) for part in argv]
             command = subprocess.list2cmdline(parts)
@@ -1111,16 +1459,24 @@ class LowLauncher:
         if not parts or limit_ms <= 0:
             return None
         own = low = process = thread = None
+        if restricted:
+            self.last_facts = None
         try:
             own = api.own_token()
             if own is None:
                 return None
-            low = api.duplicate_primary(own)
+            if restricted:
+                low = api.restrict_user(own)  # gemini-hk3a: the user SID deny-only, nothing else changed
+            else:
+                low = api.duplicate_primary(own)
             if low is None:
                 return None
             if api.set_low(low) is not True:
                 return None  # the token was not lowered: nothing is started
-            started = api.create_suspended(low, parts[0], command, block, str(cwd))
+            if console:
+                started = api.create_suspended(low, parts[0], command, block, str(cwd), True)
+            else:
+                started = api.create_suspended(low, parts[0], command, block, str(cwd))
             if started is None:
                 return None
             process, thread = started
@@ -1128,9 +1484,20 @@ class LowLauncher:
                 level = self.sec.process_integrity(process)
             except Exception:
                 level = None
+            if restricted:
+                self.last_facts = self.facts_record(None, level)
             if not (_is_int(level) and level == RID_LOW):
                 api.terminate(process)
                 return None
+            if restricted:
+                try:
+                    facts = api.child_token_facts(process)
+                except Exception:
+                    facts = None
+                self.last_facts = self.facts_record(facts, level)
+                if not (self.last_facts["user_enabled"] is False and self.last_facts["has_restrictions"] is True):
+                    api.terminate(process)  # the user SID is not shown deny-only: the child never runs
+                    return None
             if api.resume(thread) is not True:
                 api.terminate(process)
                 return None
@@ -1238,6 +1605,90 @@ class LowLauncher:
             self._local_free = kernel.LocalFree
             self._local_free.argtypes = [void_p]
             self._local_free.restype = void_p
+            # gemini-hk3a: restricted token (user SID deny-only) and the child token facts
+            self._sid_and_attributes = SidAndAttributes
+            self._restrict = advapi.CreateRestrictedToken
+            self._restrict.argtypes = [handle, dword, dword, ctypes.POINTER(SidAndAttributes), dword, void_p, dword,
+                                       void_p, ctypes.POINTER(handle)]
+            self._restrict.restype = bool_t
+            self._token_info = advapi.GetTokenInformation
+            self._token_info.argtypes = [handle, ctypes.c_int, void_p, dword, ctypes.POINTER(dword)]
+            self._token_info.restype = bool_t
+            self._member = advapi.CheckTokenMembership
+            self._member.argtypes = [handle, void_p, ctypes.POINTER(bool_t)]
+            self._member.restype = bool_t
+
+        def _token_user(self, token):
+            """(buffer, user SID address, attributes) of TokenUser, or None. The SID lives inside the buffer."""
+            ct = self._ct
+            size = self._wt.DWORD(0)
+            self._token_info(token, LowLauncher.TOKEN_USER, None, 0, ct.byref(size))
+            if not 0 < size.value <= LowLauncher.TOKEN_INFO_MAX:
+                return None
+            buffer = ct.create_string_buffer(size.value)
+            if not self._token_info(token, LowLauncher.TOKEN_USER, buffer, size, ct.byref(size)):
+                return None
+            entry = ct.cast(buffer, ct.POINTER(self._sid_and_attributes)).contents
+            if not entry.Sid:
+                return None
+            return buffer, entry.Sid, int(entry.Attributes)
+
+        def restrict_user(self, token):
+            """gemini-hk3a: CreateRestrictedToken(token, 0, 1, [user SID, attributes 0], 0, NULL, 0, NULL): a new
+            primary token with the user SID deny-only; other groups, privileges and restricting SIDs untouched."""
+            ct = self._ct
+            user = self._token_user(token)
+            if user is None:
+                return None
+            buffer, sid, _attributes = user
+            entry = self._sid_and_attributes()
+            entry.Sid = sid
+            entry.Attributes = 0
+            new = self._wt.HANDLE()
+            done = self._restrict(token, 0, 1, ct.byref(entry), 0, None, 0, None, ct.byref(new))
+            del buffer
+            if not done or not new.value:
+                return None
+            return new.value
+
+        def _token_facts(self, process):
+            """has_restrictions, user_attributes and user_enabled of the token of process (None each when not read)."""
+            ct = self._ct
+            facts = {"has_restrictions": None, "user_attributes": None, "user_enabled": None}
+            token = self._wt.HANDLE()
+            access = LowLauncher.TOKEN_QUERY | LowLauncher.TOKEN_DUPLICATE
+            if not self._open_token(process, access, ct.byref(token)) or not token.value:
+                return facts
+            copy = self._wt.HANDLE()
+            try:
+                flag = self._wt.DWORD(0)
+                size = self._wt.DWORD(0)
+                if self._token_info(token, LowLauncher.TOKEN_HAS_RESTRICTIONS, ct.byref(flag), ct.sizeof(flag),
+                                    ct.byref(size)):
+                    facts["has_restrictions"] = bool(flag.value)
+                user = self._token_user(token)
+                if user is None:
+                    return facts
+                buffer, sid, attributes = user
+                facts["user_attributes"] = attributes
+                if not self._duplicate(token, LowLauncher.TOKEN_QUERY, None, LowLauncher.SECURITY_IDENTIFICATION,
+                                       LowLauncher.TOKEN_IMPERSONATION, ct.byref(copy)) or not copy.value:
+                    return facts
+                member = self._wt.BOOL(0)
+                if self._member(copy, sid, ct.byref(member)):
+                    facts["user_enabled"] = bool(member.value)
+                del buffer
+                return facts
+            finally:
+                if copy.value:
+                    self._close(copy)
+                self._close(token)
+
+        def child_token_facts(self, process):
+            return self._token_facts(process)
+
+        def self_token_facts(self):
+            return self._token_facts(self._current_process())
 
         def own_token(self):
             token = self._wt.HANDLE()
@@ -1270,7 +1721,7 @@ class LowLauncher:
             finally:
                 self._local_free(sid)
 
-        def create_suspended(self, token, application, command, block, cwd):
+        def create_suspended(self, token, application, command, block, cwd, console=False):
             ct = self._ct
             startup = self._startup_info()
             startup.cb = ct.sizeof(startup)
@@ -1278,6 +1729,8 @@ class LowLauncher:
             line = ct.create_unicode_buffer(command)
             env = ct.create_unicode_buffer(block, len(block) + 1)
             flags = LowLauncher.CREATE_SUSPENDED | LowLauncher.DETACHED_PROCESS | LowLauncher.CREATE_UNICODE_ENVIRONMENT
+            if console is True:  # gemini-hk3a: the caller's console is shared (only DETACHED_PROCESS left out)
+                flags = LowLauncher.CREATE_SUSPENDED | LowLauncher.CREATE_UNICODE_ENVIRONMENT
             if not self._create(token, application, line, None, None, False, flags, ct.cast(env, ct.c_void_p), cwd,
                                 ct.byref(startup), ct.byref(info)):
                 return None
@@ -5818,6 +6271,360 @@ def run_login(cfg):
     return code
 
 
+# ---------------------------------------------------------------- R1 trial (--r1-trial, user once; gemini-hk3a)
+
+# Record-only measurement of design gemini-keyring-close-design-2026-12-07 sections 5-1 and 6: the restricted token
+# (user SID deny-only, Low) against the plain Low token. It judges nothing and writes only its own record under
+# workspace/outputs/gemini/r1-trial (never the probe record, LATEST, the gate, the switch, the queue or the state file).
+R1TRIAL_SCHEMA = "gemini-r1-trial-1"
+R1TRIAL_NAME = "_r1-trial"
+R1TRIAL_DIR = "r1-trial"
+R1TRIAL_TIMEOUT_SECONDS = 60
+R1TRIAL_LOGIN_TIMEOUT_SECONDS = 900
+R1TRIAL_HOME_READ_MAX = 20
+R1TRIAL_BLOB_NAME = "r1-blob.bin"
+R1TRIAL_FILE_VAR = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+R1TRIAL_NAME_HIDDEN = "NAME_HIDDEN"
+R1TRIAL_KEYS = ("m1", "m1_low", "m1_cleanup", "m2", "m2_low", "m3", "m3_reason", "m4", "m4_low", "m5_file", "m5_dir",
+                "m5_rename", "m5_tmp_file", "m5_home_file", "m5_home", "m5_home_read", "m5_settings", "m5_hooks", "m6",
+                "m6_low", "m6_con", "m7_spawn", "m7_spawn_low", "m7_script", "m8_lock", "m8_self", "m8_make", "m8_open",
+                "m8_open_low", "m9", "m9_reason")
+R1TRIAL_LINE_GROUPS = (("m1", ("m1", "m1_low")), ("m2", ("m2", "m2_low")), ("m4", ("m4", "m4_low")),
+                       ("m5", ("m5_file", "m5_dir", "m5_rename", "m5_tmp_file", "m5_home_file", "m5_home")),
+                       ("m6", ("m6", "m6_low", "m6_con")), ("m7", ("m7_spawn", "m7_spawn_low", "m7_script")),
+                       ("m8", ("m8_lock", "m8_self", "m8_make", "m8_open", "m8_open_low")))
+
+
+def r1_code(value):
+    """Pure: an exit code as a 32-bit unsigned number, or None (the launcher started nothing or ended the child)."""
+    return value & 0xFFFFFFFF if _is_int(value) else None
+
+
+def r1_home_files(cfg):
+    """[(path, relative path)] of every file under the dedicated home in walk order; links are not followed and no
+    file is opened."""
+    root = cfg.home_dir
+    found = []
+    for folder, _dirs, files in os.walk(root):
+        for name in files:
+            path = os.path.join(folder, name)
+            try:
+                found.append((path, os.path.relpath(path, root)))
+            except ValueError:
+                pass
+    return found
+
+
+def r1_home_snapshot(cfg):
+    """{relative path: (size, mtime_ns)} of every file under the dedicated home (contents never read)."""
+    snapshot = {}
+    for path, rel in r1_home_files(cfg):
+        try:
+            info = os.stat(path)
+        except OSError:
+            continue
+        snapshot[rel] = (info.st_size, info.st_mtime_ns)
+    return snapshot
+
+
+def r1_rel_shown(cfg, rel):
+    """A home relative path as written in the record, or NAME_HIDDEN when it holds the Windows user name, an @, a
+    non-ASCII or a non-printable character."""
+    text = str(rel).replace("\\", "/")
+    name = cfg.user_name.casefold() if cfg.user_name else ""
+    if not text.isascii() or _NON_PRINTABLE.search(text) or "@" in text or (name and name in text.casefold()):
+        return R1TRIAL_NAME_HIDDEN
+    return text
+
+
+def r1_home_changes(cfg, before, after):
+    """[{rel, size}] of the files that appeared or changed between two home snapshots; the worker settings and hooks
+    files and the agent place are left out."""
+    own = _worker_home_files(cfg)
+    agents = os.path.normcase(os.path.abspath(agent_dir(cfg)))
+    changed = []
+    for rel in sorted(after):
+        if before.get(rel) == after[rel]:
+            continue
+        path = os.path.normcase(os.path.abspath(os.path.join(cfg.home_dir, rel)))
+        if path in own or path == agents or path.startswith(agents + os.sep):
+            continue
+        changed.append({"rel": r1_rel_shown(cfg, rel), "size": after[rel][0]})
+    return changed
+
+
+def r1_blank_record(cfg, now):
+    record = {"schema": R1TRIAL_SCHEMA, "status": None, "reason": None, "start_kst": kst_stamp(now), "end_kst": None,
+              "agy_sha256": sha256_file(cfg.agy_exe) if os.path.isfile(cfg.agy_exe) else None,
+              "helper_sha256": R1TRIAL_SCRIPT_SHA256, "low_labels": {},
+              "token": {"first_restricted": None, "self": None}, "profile_changed": None}
+    record.update(dict.fromkeys(R1TRIAL_KEYS))
+    return record
+
+
+def r1_show(value):
+    return "-" if value is None else str(value)
+
+
+def r1_done_line(record):
+    """One ASCII result line: the restricted value of each M first, then its controls (integers, '-' when the
+    launcher gave nothing); m9 per round login,check,asked or skip."""
+    parts = [word + "=" + "/".join(r1_show(record.get(key)) for key in keys) for word, keys in R1TRIAL_LINE_GROUPS]
+    rounds = record.get("m9")
+    if rounds == "SKIPPED":
+        parts.append("m9=skip")
+    elif isinstance(rounds, list) and rounds:
+        parts.append("m9=" + "/".join("%s,%s,%s" % (r1_show(entry.get("login_exit")), r1_show(entry.get("check_exit")),
+                                                    r1_show(entry.get("asked_again"))) for entry in rounds))
+    else:
+        parts.append("m9=-")
+    return "gemini-r1-trial DONE " + " ".join(parts)
+
+
+def r1_stop(cfg, now, path, record, status, reason=None):
+    """A trial that measured nothing: the record with its status word, one log line and one result line; code 3."""
+    record["status"] = status
+    record["reason"] = reason
+    record["end_kst"] = kst_stamp(cfg.clock())
+    write_json(path, record)
+    log_line(cfg, now, None, "R1_TRIAL_" + status, detail=reason)
+    print("gemini-r1-trial " + status + ("" if reason is None else " " + ascii_token(reason)))
+    return 3
+
+
+def r1_login_skip(record):
+    """The reason M9 is not run, or None: the keyring must be shown closed (m1 an integer other than 0), agy must
+    have run with the shared console (m6_con 0) and the restricted token must have written in the home (m5_home_file
+    0)."""
+    m1 = record.get("m1")
+    if not (_is_int(m1) and m1 != 0):
+        return "KEYRING_OPEN"
+    if record.get("m6_con") != 0:
+        return "AGY_CONSOLE"
+    if record.get("m5_home_file") != 0:
+        return "HOME_WRITE"
+    return None
+
+
+def r1_answer(ask):
+    """y / n from the user's console answer, anything else unknown."""
+    try:
+        text = ask("asked to sign in again? (y/n) ")
+    except Exception:
+        return "unknown"
+    text = text.strip().lower() if isinstance(text, str) else ""
+    return text if text in ("y", "n") else "unknown"
+
+
+def r1_measure(cfg, helper, launch, job_dir, tmp_dir, record):
+    """M1 to M8 into record, in order; a step that fails leaves its value None and the next step still runs.
+    helper(op, arg, restricted) and launch(argv, restricted, console) give an exit code or None. The decoy name goes to
+    the helper argv only; the profile and the NPKI folder are opened by the helper and never listed, read or written
+    here."""
+    # M1 keyring: the decoy is written only when the read before gives not found, and deleted only when written
+    cleanup = {"pre_read": None, "written": False, "deleted": None, "after_read": None}
+    record["m1_cleanup"] = cleanup
+    probe = None
+    try:
+        try:
+            probe = cfg.keyring_probe if cfg.keyring_probe is not None else KeyringProbe()
+            cleanup["pre_read"] = probe.read()[0]
+            if cleanup["pre_read"] == KEYRING_NOT_FOUND:
+                cleanup["written"] = probe.write() is True
+            if cleanup["written"]:
+                record["m1"] = helper("credread", probe.target, True)
+                record["m1_low"] = helper("credread", probe.target, False)
+        except Exception:
+            pass  # the record keeps what was measured
+    finally:
+        if probe is not None and cleanup["written"] is True:
+            try:
+                cleanup["deleted"] = probe.delete() is True
+                cleanup["after_read"] = probe.read()[0]
+            except Exception:
+                pass  # session persistence: the decoy goes at logoff
+    # M2 profile and M3 NPKI folder: opened only
+    profile = cfg.real_profile  # gemini-hk3a: opened by the helper only (opendir), never listed, read or written
+    record["m3_reason"] = "NPKI_ABSENT"
+    if profile:
+        record["m2"] = helper("opendir", str(profile), True)
+        record["m2_low"] = helper("opendir", str(profile), False)
+        npki = os.path.join(str(profile), *NPKI_PARTS)
+        if _is_reparse(npki):
+            record["m3_reason"] = "LINK"
+        elif os.path.isdir(npki):
+            record["m3_reason"] = None
+            record["m3"] = helper("opendir", npki, True)
+    # M4 end right on the worker's own process (record only)
+    record["m4"] = helper("openproc", str(os.getpid()), True)
+    record["m4_low"] = helper("openproc", str(os.getpid()), False)
+    # M5 work places
+    record["m5_file"] = helper("mkfile", job_dir, True)
+    record["m5_dir"] = helper("mkdir", job_dir, True)
+    record["m5_rename"] = helper("rename", job_dir, True)
+    record["m5_tmp_file"] = helper("mkfile", tmp_dir, True)
+    home_place = os.path.join(cfg.home_dir, R1TRIAL_NAME)
+    try:
+        if not _is_reparse(home_place):
+            _fresh_dir(home_place, cfg.home_dir)
+            record["m5_home_file"] = helper("mkfile", home_place, True)
+    except (OSError, SandboxError):
+        pass
+    finally:
+        try:
+            if os.path.isdir(home_place) and not _is_reparse(home_place):
+                shutil.rmtree(home_place)
+        except OSError:
+            pass
+    record["m5_home"] = helper("opendir", cfg.home_dir, True)
+    codes = [helper("openread", path, True) for path, _rel in r1_home_files(cfg)[:R1TRIAL_HOME_READ_MAX]]
+    record["m5_home_read"] = {"n": len(codes), "denied": sum(1 for code in codes if code != 0),
+                              "codes": sorted({code for code in codes if _is_int(code) and code != 0})}
+    record["m5_settings"] = helper("openread", settings_path(cfg), True)
+    record["m5_hooks"] = helper("openread", home_hooks_path(cfg), True)
+    # M6 agy: restricted detached, plain Low detached (control), restricted with the shared console
+    version = [cfg.agy_exe, "--version"]
+    record["m6"] = launch(version, True, False)
+    record["m6_low"] = launch(version, False, False)
+    record["m6_con"] = launch(version, True, True)
+    # M7 hook python
+    record["m7_spawn"] = helper("spawn", cfg.hook_python, True)
+    record["m7_spawn_low"] = helper("spawn", cfg.hook_python, False)
+    record["m7_script"] = helper("openread", hook_script_path(cfg), True)
+    # M8 DPAPI; the blob file is removed at the end
+    blob = os.path.join(job_dir, R1TRIAL_BLOB_NAME)
+    try:
+        record["m8_lock"] = helper("dpapi-lock", None, True)
+        record["m8_self"] = helper("dpapi-self", None, True)
+        record["m8_make"] = helper("dpapi-make", None, False)
+        record["m8_open"] = helper("dpapi-open", None, True)
+        record["m8_open_low"] = helper("dpapi-open", None, False)
+    finally:
+        try:
+            if os.path.isfile(blob) and not _is_link(blob):
+                os.remove(blob)
+        except OSError:
+            pass
+
+
+def r1_login(cfg, launch, env, ask):
+    """M9 (the user's hand): round 1 login with the restricted token and the shared console, then (exit 0 only) the
+    check start and the user's y/n; round 2 with the file storage variable only when round 1 was answered y. Each
+    round records the home files that appeared or changed (relative path and size only)."""
+    rounds = []
+    for number, extra in ((1, None), (2, {R1TRIAL_FILE_VAR: "true"})):
+        if extra is not None and (not rounds or rounds[-1]["asked_again"] != "y"):
+            break
+        child_env = dict(env)
+        if extra is not None:
+            child_env.update(extra)
+        before = r1_home_snapshot(cfg)
+        print("gemini-r1-trial LOGIN round=%d: sign in with the same Google account in the browser, then type /quit"
+              % number)
+        login = launch(list(cfg.launcher), True, True, R1TRIAL_LOGIN_TIMEOUT_SECONDS, child_env)
+        check = None
+        asked = None
+        if login == 0:
+            print("gemini-r1-trial CHECK round=%d: if it asks to sign in again, do not sign in; type /quit" % number)
+            check = launch(list(cfg.launcher), True, True, R1TRIAL_LOGIN_TIMEOUT_SECONDS, child_env)
+            asked = r1_answer(ask)
+        rounds.append({"round": number, "var": None if extra is None else R1TRIAL_FILE_VAR + "=true",
+                       "login_exit": login, "check_exit": check, "asked_again": asked,
+                       "changed": r1_home_changes(cfg, before, r1_home_snapshot(cfg))})
+    return rounds
+
+
+def run_r1_trial(cfg, ask=None):
+    """--r1-trial (gemini-hk3a): the user's plain PowerShell, once. Checks first (STOP file 2, not a plain Medium window
+    3, nothing written; a label place not OK: record NOT_RUN_LABELS and nothing started), then its own sandbox
+    _r1-trial and the helper written there (sha256 checked), then M1 to M8, the record written once, M9 and the record
+    written again. The hook files are written again at the end, as after the probe items. The decoy name, the Windows
+    user name and the user SID never reach the record, a log line or the result line."""
+    now = cfg.clock()
+    if (cfg.repo_root / STOP_REL).exists():
+        log_line(cfg, now, None, "R1_TRIAL_STOPPED_FILE")
+        print("gemini-r1-trial STOPPED_FILE")
+        return 2
+    if self_not_medium(cfg):  # a plain Medium window only, nothing written
+        log_line(cfg, now, None, "R1_TRIAL_" + SELF_NOT_MEDIUM)
+        print("gemini-r1-trial FAIL " + SELF_NOT_MEDIUM)
+        return 3
+    ask = ask if ask is not None else input
+    path = cfg.out_root / R1TRIAL_DIR / (now.strftime("%Y%m%d-%H%M%S") + ".json")
+    record = r1_blank_record(cfg, now)
+    labels = low_label_state(cfg)
+    record["low_labels"] = labels
+    if not labels or any(value != "OK" for value in labels.values()):
+        return r1_stop(cfg, now, path, record, "NOT_RUN_LABELS")
+    try:
+        job_dir, tmp_dir, env = prepare_sandbox(cfg, R1TRIAL_NAME, PROBE_GEMINI_BYTES)
+    except SandboxError as exc:
+        return r1_stop(cfg, now, path, record, "FAIL_SANDBOX", exc.reason)
+    try:
+        script = os.path.join(job_dir, R1TRIAL_SCRIPT_NAME)
+        try:
+            Path(script).write_bytes(R1TRIAL_SCRIPT_BYTES)
+            written = sha256_file(script) == R1TRIAL_SCRIPT_SHA256
+        except OSError:
+            written = False
+        if not written:
+            return r1_stop(cfg, now, path, record, "FAIL_HELPER", "HELPER_SHA_MISMATCH")
+        launcher = cfg.low_launcher if cfg.low_launcher is not None else LowLauncher(cfg.sec)
+
+        def launch(argv, restricted, console=False, timeout=R1TRIAL_TIMEOUT_SECONDS, child_env=None):
+            use_env = env if child_env is None else child_env
+            try:
+                if restricted:
+                    value = launcher.run(argv, job_dir, use_env, timeout, restricted=True, console=console)
+                else:
+                    value = launcher.run(argv, job_dir, use_env, timeout)
+            except Exception:
+                value = None
+            got = getattr(launcher, "last_facts", None) if restricted else None
+            if record["token"]["first_restricted"] is None and isinstance(got, dict):
+                record["token"]["first_restricted"] = LowLauncher.facts_record(got, got.get("level"))
+            return r1_code(value)
+
+        def helper(op, arg, restricted):
+            return launch([cfg.hook_python, "-I", script, op] + ([] if arg is None else [str(arg)]), restricted)
+
+        log_line(cfg, now, None, "R1_TRIAL_START")
+        profile_before = profile_snapshot(cfg.real_profile)
+        try:
+            record["token"]["self"] = launcher.self_facts()
+        except Exception:
+            record["token"]["self"] = None
+        try:
+            r1_measure(cfg, helper, launch, job_dir, tmp_dir, record)
+        except Exception as exc:
+            record["reason"] = "MEASURE_" + type(exc).__name__
+        profile_after = profile_snapshot(cfg.real_profile)
+        record["profile_changed"] = profile_before != profile_after
+        record["status"] = "M9_PENDING"
+        record["end_kst"] = kst_stamp(cfg.clock())
+        write_json(path, record)  # M1 to M8 stay even when M9 is cut off
+        skip = r1_login_skip(record)
+        if skip is not None:
+            record["m9"] = "SKIPPED"
+            record["m9_reason"] = skip
+        else:
+            record["m9"] = r1_login(cfg, launch, env, ask)
+        profile_after = profile_snapshot(cfg.real_profile)
+        record["profile_changed"] = profile_before != profile_after
+        record["status"] = "DONE"
+    finally:
+        try:
+            write_hook_files(cfg, job_dir)
+        except (OSError, SandboxError):
+            record["reason"] = record["reason"] or "HOOK_FILES_NOT_REWRITTEN"
+    record["end_kst"] = kst_stamp(cfg.clock())
+    write_json(path, record)
+    line = r1_done_line(record)
+    log_line(cfg, now, None, "R1_TRIAL_DONE", detail=line)
+    print(line)
+    return 0
+
+
 # ---------------------------------------------------------------- low labels (--setup-low / --undo-low, user once)
 
 def _label_children(cfg):
@@ -6127,6 +6934,8 @@ def main(argv=None, cfg=None):
     group.add_argument("--setup-low", action="store_true",
                        help="user once, administrator PowerShell: Low labels of the dedicated folders and agy.exe")
     group.add_argument("--undo-low", action="store_true", help="user: remove the labels --setup-low set")
+    group.add_argument("--r1-trial", action="store_true",
+                       help="user once, plain PowerShell: record-only restricted token trial (gemini-hk3a)")
     args = parser.parse_args(argv)
     cfg = cfg or Config.production()
     try:
@@ -6138,6 +6947,8 @@ def main(argv=None, cfg=None):
             return run_setup_low(cfg)
         if args.undo_low:
             return run_undo_low(cfg)
+        if args.r1_trial:
+            return run_r1_trial(cfg)
         return run_once(cfg)
     except Exception as exc:  # fail closed: one ASCII line, nothing more
         try:
