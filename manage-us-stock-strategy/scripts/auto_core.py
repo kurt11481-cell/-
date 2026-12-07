@@ -15,7 +15,10 @@ The account reads run before the 30-minute collection so the broker snapshot is 
 written while it is fresh (the proposal expires 15 minutes after the read); a first collection of a new
 symbol can take minutes. There are no retries inside a run: the first failure of a held, configured extra,
 exposure-review or decide benchmark symbol, and any run-wide failure, stops it (status FAIL, exit 1) and the
-next scheduled run is the retry. A watch-only symbol whose own exchange lookup, 30-minute collection or close
+next scheduled run is the retry. The core loop gives each symbol's 30-minute collection CORE_SYMBOL_TIMEOUT_S,
+well inside the scheduled task's 60-minute limit; a timeout is the named failure BAR_COLLECTION_TIMEOUT:<symbol>:
+<seconds>, after the collection's process tree is ended and the pages that call left half written are removed.
+A watch-only symbol whose own exchange lookup, 30-minute collection or close
 history fails is isolated instead (bar-isolate: steps.bars.isolated; decide blocks its buy and alerts once)
 and the run goes on; when any of those symbol sets cannot be read, nothing is isolated. Running twice on
 one day gives the same result: the reconciliation of an already written snapshot is NO_CHANGE, saved
@@ -35,6 +38,7 @@ from __future__ import annotations
 import argparse
 import functools
 import json
+import os
 import re
 import subprocess
 import sys
@@ -74,6 +78,16 @@ SWING_SYMBOL_PATTERN = re.compile(r"[A-Z][A-Z0-9.]{0,11}")
 SWING_TIME_BUDGET_MIN = 20
 SWING_SYMBOL_TIMEOUT_S = 600
 SWING_REASON_MAX = 200
+# core-timeout: the core loop's per-symbol collection limit. The scheduled task InvestmentV2-AutoCore is stopped
+# by Windows at 60 minutes (register_auto_core_task.ps1 LimitMinutes = 60) and the longest measured daily run
+# was about 12 minutes (2026-11-20, a first swing collection), so a stuck symbol ends as a named FAIL record
+# long before the task limit would cut the run without one. collect_bars' own default (3600) is unchanged.
+CORE_SYMBOL_TIMEOUT_S = 900
+# A timed-out collection's process tree is ended with taskkill (that PID's tree only); each step waits 60 s.
+KILL_WAIT_S = 60
+# Half-written pages: files modified from (call start - this) on; covers the precise Python clock vs NTFS mtime.
+PARTIAL_PAGE_CLOCK_SLACK_S = 2
+PARTIAL_PAGE_DELETE_RETRIES = 5
 EXCHANGES = {"ND": "NASDAQ", "NY": "NYSE", "NA": "AMEX"}
 READY_FOR_RECORDING = "\uae30\ub85d \ubaa8\ub4dc \ucf24 \uc900\ube44\ub428"  # "ready to switch recording on" (Korean)
 # "recording mode needed (baseline old)" (Korean): compare mode past 80% of the fill window (T1 r3 C4).
@@ -215,15 +229,97 @@ def resolve_exchange(symbol: str, *, runtime: Path, rate_policy: dict[str, Any],
     return EXCHANGES[next(iter(codes))]
 
 
+def _end_tree(proc: Any, killer: Callable[..., Any]) -> None:
+    """Ends a timed-out collection: taskkill of that PID's tree (never by image name), then proc.kill() when
+    taskkill fails or the process is still running. Every error here is swallowed."""
+    try:
+        killer(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdin=subprocess.DEVNULL,
+               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=KILL_WAIT_S)
+        proc.wait(timeout=KILL_WAIT_S)
+        return
+    except Exception:  # noqa: BLE001 - TimeoutExpired, OSError: fall back to killing the child itself
+        pass
+    try:
+        proc.kill()
+    except Exception:  # noqa: BLE001 - the original timeout is what the caller reports
+        pass
+
+
+def run_collection(command: list[str], *, timeout: float, popen: Callable[..., Any] = subprocess.Popen,
+                   killer: Callable[..., Any] = subprocess.run, **_ignored: Any) -> subprocess.CompletedProcess:
+    """Runs the collection without pipes (a grandchild holding a pipe cannot keep the wait open). On a timeout
+    the process tree is ended and the original subprocess.TimeoutExpired is raised again."""
+    proc = popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        returncode = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _end_tree(proc, killer)
+        raise
+    return subprocess.CompletedProcess(command, returncode)
+
+
+def _page_valid(path: Path) -> bool:
+    """collect_30m.ps1's page check: UTF-8 JSON, return_code 0 and a non-empty result_list list."""
+    try:
+        page = json.loads(Path(path).read_bytes().decode("utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(page, dict):
+        return False
+    rows = page.get("result_list")
+    return page.get("return_code") == 0 and isinstance(rows, list) and len(rows) > 0
+
+
+def remove_partial_pages(pages_root: Path, symbol: str, since_epoch: float, *,
+                         sleeper: Callable[[float], Any] = time.sleep,
+                         remover: Callable[[Path], Any] = os.remove) -> list[str]:
+    """After a timed-out collection: removes the pages under pages_root/<symbol>/ modified since the call started
+    (with PARTIAL_PAGE_CLOCK_SLACK_S) that fail the page check, so they are never reused as already saved.
+    Older files, valid files and other symbols' folders are left alone. A delete that fails is retried every
+    second up to PARTIAL_PAGE_DELETE_RETRIES times. Never raises; returns the removed file names."""
+    removed: list[str] = []
+    try:
+        folder = Path(pages_root) / symbol
+        if not folder.is_dir():
+            return removed
+        for path in sorted(folder.glob("*.json")):
+            try:
+                if path.stat().st_mtime < since_epoch - PARTIAL_PAGE_CLOCK_SLACK_S or _page_valid(path):
+                    continue
+            except OSError:
+                continue
+            for attempt in range(PARTIAL_PAGE_DELETE_RETRIES + 1):
+                try:
+                    remover(path)
+                    removed.append(path.name)
+                    break
+                except FileNotFoundError:
+                    break
+                except OSError as exc:
+                    if attempt == PARTIAL_PAGE_DELETE_RETRIES:
+                        print(f"auto-core: half-written page not removed: {symbol}/{path.name}: "
+                              f"{type(exc).__name__}", file=sys.stderr)
+                        break
+                    sleeper(1)
+    except Exception:  # noqa: BLE001 - the cleanup never changes the failure reason
+        pass
+    return removed
+
+
 def collect_bars(symbol: str, exchange: str, *, newest: date, oldest: date, profile: str,
-                 pages_root: Path, runner: Callable[..., Any] = subprocess.run, timeout: int = 3600) -> None:
-    """Run collect_30m.ps1 (read-only kiwoomcli usa06011). Saved pages are reused; no retry."""
+                 pages_root: Path, runner: Callable[..., Any] = run_collection, timeout: int = 3600) -> None:
+    """Run collect_30m.ps1 (read-only kiwoomcli usa06011). Saved pages are reused; no retry. A timeout removes
+    the pages this call left half written and is the named failure BAR_COLLECTION_TIMEOUT:<symbol>:<timeout>."""
     command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                "-File", str(COLLECT_SCRIPT), "-Symbol", symbol, "-Exchange", exchange,
                "-Newest", newest.strftime("%Y%m%d"), "-Oldest", oldest.strftime("%Y%m%d"),
                "-KiwoomProfile", profile, "-OutRoot", str(pages_root)]
-    completed = runner(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       check=False, timeout=timeout)
+    started = time.time()
+    try:
+        completed = runner(command, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        remove_partial_pages(pages_root, symbol, started)
+        raise StepFailure(f"BAR_COLLECTION_TIMEOUT:{symbol}:{timeout}") from exc
     if completed.returncode != 0:
         raise StepFailure(f"BAR_COLLECTION_FAILED:{symbol}:{completed.returncode}")
 
@@ -463,7 +559,8 @@ def compare_streak(*, reconcile: dict[str, Any], previous_reconcile_result: dict
 def daily(*, output_root: Path = AUTO_OUTPUT_ROOT, config_path: Path = core.CONFIG_PATH,
           now: datetime | None = None, reader: Callable[..., list[dict[str, Any]]] | None = None,
           exchange_reader: Callable[..., list[dict[str, Any]]] | None = None,
-          collector: Callable[..., None] = collect_bars, history_updater: Callable[..., dict[str, Any]] = update_history,
+          collector: Callable[..., None] = functools.partial(collect_bars, timeout=CORE_SYMBOL_TIMEOUT_S),
+          history_updater: Callable[..., dict[str, Any]] = update_history,
           exposure_runner: Callable[[], dict[str, Any]] = run_exposure,
           provenance: dict[str, Any] | None = None, policy_paths: dict[str, Path] | None = None,
           closes_root: Path = CLOSES_ROOT, watchlist_path: Path = WATCHLIST_PATH,
