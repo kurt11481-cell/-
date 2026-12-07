@@ -363,6 +363,9 @@ class ProposedSettingsOnlyAdd(unittest.TestCase):
         # room-pc-link-1130: the live file may also be exactly that proposed file (checked by test_room_pc_link_settings).
         if raw == (ROOT / "docs" / "claude" / "room-pc-link-1130-settings-proposed.json").read_bytes():
             return
+        # hooksguard-1207: the live file may also be exactly that proposed file (checked by test_hooksguard_settings).
+        if raw == (ROOT / "docs" / "claude" / "hooksguard-1207-settings-proposed.json").read_bytes():
+            return
         self.assertEqual(json.loads(raw.decode("utf-8")), BASE_SETTINGS)
 
     def test_existing_deny_and_ask_entries_are_kept_in_order(self):

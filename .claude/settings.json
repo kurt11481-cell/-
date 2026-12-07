@@ -47,7 +47,8 @@
       "Bash(*overseas orders*)",
       "PowerShell(*overseas orders*)",
       "Read(**/.env*)",
-      "mcp__*__kiwoom_commands"
+      "mcp__*__kiwoom_commands",
+      "Edit(/.claude/hooks/**)"
     ]
   },
   "hooks": {

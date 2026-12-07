@@ -107,7 +107,9 @@ class RoomPcLinkProposedSettings(unittest.TestCase):
 
     def test_live_settings_are_the_base_or_the_proposed_file(self):
         live = LIVE.read_bytes()
-        self.assertIn(live, (self.base_raw, self.raw))
+        # hooksguard-1207: the live file may also be exactly that proposed file (checked by test_hooksguard_settings).
+        hooksguard = (ROOT / "docs" / "claude" / "hooksguard-1207-settings-proposed.json").read_bytes()
+        self.assertIn(live, (self.base_raw, self.raw, hooksguard))
 
 
 if __name__ == "__main__":

@@ -1898,7 +1898,9 @@ class StaticScriptTests(unittest.TestCase):
         ]
         extra_deny = set(deny) - (OLD_DENY | P9_DENY)
         if "allow" in permissions:
-            self.assertEqual(extra_deny, KIWOOM_BLOCK_DENY | room_deny)
+            # hooksguard-1207 (code-review-2026-12-06 N-3): after that merge, exactly one more deny line.
+            self.assertIn(extra_deny, (KIWOOM_BLOCK_DENY | room_deny,
+                                       KIWOOM_BLOCK_DENY | room_deny | {"Edit(/.claude/hooks/**)"}))
             self.assertEqual(permissions["allow"], room_allow)
         else:
             self.assertIn(extra_deny, (set(), KIWOOM_BLOCK_DENY))
