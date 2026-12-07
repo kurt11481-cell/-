@@ -1375,9 +1375,9 @@ class LowLauncher:
     TokenUser attributes (recorded only: MS docs 'TOKEN_USER' defines none) and CheckTokenMembership of the user SID on
     an identification copy of that token (user_enabled). Only user_enabled False with has_restrictions True resumes;
     anything else ends the child (TokenHasRestrictions alone also holds for a UAC filtered plain token, so it is never
-    enough). The values are kept in last_facts. console=True (only with restricted=True, else nothing is started) drops
-    only DETACHED_PROCESS, so the child shares the caller's console; handles are still not inherited and no standard
-    handle is given."""
+    enough). The values are kept in last_facts. console=True (gemini-hk3a2: with the restricted or the plain Low token;
+    the token steps are the same as without it) drops only DETACHED_PROCESS, so the child shares the caller's console;
+    handles are still not inherited and no standard handle is given."""
 
     CREATE_SUSPENDED = 0x4
     DETACHED_PROCESS = 0x8
@@ -1447,8 +1447,6 @@ class LowLauncher:
         api = self.api
         if api is None or not getattr(self.sec, "available", False):
             return None
-        if console and not restricted:
-            return None  # gemini-hk3a: a console child only with the restricted token
         try:
             parts = [str(part) for part in argv]
             command = subprocess.list2cmdline(parts)
@@ -6625,6 +6623,202 @@ def run_r1_trial(cfg, ask=None):
     return 0
 
 
+# ---------------------------------------------------------------- R1 hook (--r1-hook, user once; gemini-hk3a2)
+
+# Record-only supplement of the R1 trial (design gemini-keyring-close-design-2026-12-07 section 6, the branch where M7
+# could not start a child): does a child of the restricted token that shares the caller's console start the hook
+# python (H1), and does agy started that way run the hook program (H2, marker lines counted per source and event).
+# The same checks, sandbox name and helper as the R1 trial; it judges nothing and writes only its own record under
+# workspace/outputs/gemini/r1-trial (never the probe record, the gate, the switch, the queue or the state file).
+R1HOOK_SCHEMA = "gemini-r1-hook-1"
+R1HOOK_TIMEOUT_SECONDS = 300
+R1HOOK_ROUNDS = (("low", False), ("restricted", True))  # plain Low control first, then the restricted token
+R1HOOK_KEYS = ("h1_con", "h1_det", "h1_low", "h1_low_con", "h0_script", "h0_file", "h2_low", "h2_low_exit",
+               "h2_low_reason", "h2_restricted", "h2_restricted_exit", "h2_restricted_reason")
+R1HOOK_OTHER = "other"
+R1HOOK_BAD = "BAD"
+
+
+def r1_hook_counts(marks, pres):
+    """Pure: {source: {event: n, other: n}} of the hook log lines of one H2 round (read_hook_logs output). Lines are
+    counted by their first word (an event of HOOK_EVENTS, else other) and never kept, so no marker value or tool name
+    reaches the record. A source whose log place could not be read (the lone '?' entry) is BAD."""
+    counts = {}
+    for src in HOOK_SOURCES:
+        groups = (marks.get(src) or [], pres.get(src) or [])
+        if any(list(lines) == ["?"] for lines in groups):
+            counts[src] = R1HOOK_BAD
+            continue
+        tally = dict.fromkeys(HOOK_EVENTS + (R1HOOK_OTHER,), 0)
+        for lines in groups:
+            for line in lines:
+                word = str(line).split(" ", 1)[0]
+                tally[word if word in HOOK_EVENTS else R1HOOK_OTHER] += 1
+        counts[src] = tally
+    return counts
+
+
+def r1_hook_session(counts, src):
+    """The session count of one source as shown on the result line: an integer, BAD, or '-' when not measured."""
+    value = counts.get(src) if isinstance(counts, dict) else None
+    if value == R1HOOK_BAD:
+        return R1HOOK_BAD
+    return r1_show(value.get("session")) if isinstance(value, dict) else "-"
+
+
+def r1_hook_done_line(record):
+    """One ASCII result line: the four H1 codes, then per H2 round its exit code and the home / job session counts."""
+    parts = ["h1=" + "/".join(r1_show(record.get(key)) for key in ("h1_con", "h1_det", "h1_low", "h1_low_con"))]
+    for name, _restricted in R1HOOK_ROUNDS:
+        counts = record.get("h2_" + name)
+        parts.append("h2_%s=%s,%s" % (name, r1_show(record.get("h2_" + name + "_exit")),
+                                      "/".join(r1_hook_session(counts, src) for src in HOOK_SOURCES)))
+    return "gemini-r1-hook DONE " + " ".join(parts)
+
+
+def r1_hook_blank_record(cfg, now):
+    record = {"schema": R1HOOK_SCHEMA, "status": None, "reason": None, "start_kst": kst_stamp(now), "end_kst": None,
+              "agy_sha256": sha256_file(cfg.agy_exe) if os.path.isfile(cfg.agy_exe) else None,
+              "helper_sha256": R1TRIAL_SCRIPT_SHA256, "low_labels": {},
+              "token": {"first_restricted": None, "h2_restricted": None, "self": None}}
+    record.update(dict.fromkeys(R1HOOK_KEYS))
+    return record
+
+
+def r1_hook_stop(cfg, now, path, record, status, reason=None):
+    """A hook measurement that measured nothing: the record with its status word, one log line and one result line;
+    code 3 (the same words as the R1 trial)."""
+    record["status"] = status
+    record["reason"] = reason
+    record["end_kst"] = kst_stamp(cfg.clock())
+    write_json(path, record)
+    log_line(cfg, now, None, "R1_HOOK_" + status, detail=reason)
+    print("gemini-r1-hook " + status + ("" if reason is None else " " + ascii_token(reason)))
+    return 3
+
+
+def r1_hook_round(cfg, launch, record, name, restricted):
+    """One H2 round (the user's hand): the sandbox made again under the same name (fresh hook files and run marker, an
+    empty hook log place), the prompt line, agy with the shared console for up to R1HOOK_TIMEOUT_SECONDS, then the
+    marker line counts. Gives the job folder, or None when the sandbox was refused (nothing started, the reason word
+    kept). launch(argv, restricted, console, timeout, cwd, env) gives an exit code or None."""
+    key = "h2_" + name
+    try:
+        job_dir, _tmp_dir, env = prepare_sandbox(cfg, R1TRIAL_NAME, PROBE_GEMINI_BYTES)
+    except SandboxError as exc:
+        record[key + "_reason"] = exc.reason
+        return None
+    print("gemini-r1-hook AGY round=%s: when the prompt shows, type hi and press Enter, wait for the answer (about 10 "
+          "seconds), then type /quit (answer Yes if asked to trust the folder)" % name)
+    record[key + "_exit"] = launch(list(cfg.launcher), restricted, True, R1HOOK_TIMEOUT_SECONDS, job_dir, env)
+    marks, pres = read_hook_logs(job_dir)
+    record[key] = r1_hook_counts(marks, pres)
+    return job_dir
+
+
+def run_r1_hook(cfg, ask=None):
+    """--r1-hook (gemini-hk3a2): the user's plain PowerShell, once. The same checks and sandbox as --r1-trial (STOP
+    file 2, not a plain Medium window 3, nothing written; a label place not OK: record NOT_RUN_LABELS and nothing
+    started; then the sandbox _r1-trial and the helper written there, sha256 checked). H1: the helper spawn of the hook
+    python with the restricted token and the shared console, restricted detached, plain Low detached and plain Low with
+    the shared console; H0: the restricted helper opens the hook program and makes a file in the job folder. The record
+    is written once, then H2: agy with the shared console, plain Low first, then restricted, each after a fresh
+    sandbox, and the record written again. The hook files are written again at the end. Only exit codes, counts and
+    token facts are kept: no marker value, user name, user SID or login file content. ask is not used (no question is
+    asked; the same call form as run_r1_trial)."""
+    now = cfg.clock()
+    if (cfg.repo_root / STOP_REL).exists():
+        log_line(cfg, now, None, "R1_HOOK_STOPPED_FILE")
+        print("gemini-r1-hook STOPPED_FILE")
+        return 2
+    if self_not_medium(cfg):  # a plain Medium window only, nothing written
+        log_line(cfg, now, None, "R1_HOOK_" + SELF_NOT_MEDIUM)
+        print("gemini-r1-hook FAIL " + SELF_NOT_MEDIUM)
+        return 3
+    path = cfg.out_root / R1TRIAL_DIR / (now.strftime("%Y%m%d-%H%M%S") + "-hook.json")
+    record = r1_hook_blank_record(cfg, now)
+    labels = low_label_state(cfg)
+    record["low_labels"] = labels
+    if not labels or any(value != "OK" for value in labels.values()):
+        return r1_hook_stop(cfg, now, path, record, "NOT_RUN_LABELS")
+    try:
+        job_dir, _tmp_dir, env = prepare_sandbox(cfg, R1TRIAL_NAME, PROBE_GEMINI_BYTES)
+    except SandboxError as exc:
+        return r1_hook_stop(cfg, now, path, record, "FAIL_SANDBOX", exc.reason)
+    try:
+        script = os.path.join(job_dir, R1TRIAL_SCRIPT_NAME)
+        try:
+            Path(script).write_bytes(R1TRIAL_SCRIPT_BYTES)
+            written = sha256_file(script) == R1TRIAL_SCRIPT_SHA256
+        except OSError:
+            written = False
+        if not written:
+            return r1_hook_stop(cfg, now, path, record, "FAIL_HELPER", "HELPER_SHA_MISMATCH")
+        launcher = cfg.low_launcher if cfg.low_launcher is not None else LowLauncher(cfg.sec)
+
+        def launch(argv, restricted, console, timeout, cwd, child_env):
+            try:
+                if restricted:
+                    value = launcher.run(argv, cwd, child_env, timeout, restricted=True, console=console)
+                elif console:
+                    value = launcher.run(argv, cwd, child_env, timeout, console=True)
+                else:
+                    value = launcher.run(argv, cwd, child_env, timeout)
+            except Exception:
+                value = None
+            got = getattr(launcher, "last_facts", None) if restricted else None
+            if record["token"]["first_restricted"] is None and isinstance(got, dict):
+                record["token"]["first_restricted"] = LowLauncher.facts_record(got, got.get("level"))
+            return r1_code(value)
+
+        def helper(op, arg, restricted, console=False):
+            return launch([cfg.hook_python, "-I", script, op, str(arg)], restricted, console, R1TRIAL_TIMEOUT_SECONDS,
+                          job_dir, env)
+
+        log_line(cfg, now, None, "R1_HOOK_START")
+        try:
+            record["token"]["self"] = launcher.self_facts()
+        except Exception:
+            record["token"]["self"] = None
+        try:
+            record["h1_con"] = helper("spawn", cfg.hook_python, True, True)
+            record["h1_det"] = helper("spawn", cfg.hook_python, True)
+            record["h1_low"] = helper("spawn", cfg.hook_python, False)
+            record["h1_low_con"] = helper("spawn", cfg.hook_python, False, True)
+            record["h0_script"] = helper("openread", hook_script_path(cfg), True)
+            record["h0_file"] = helper("mkfile", job_dir, True)
+        except Exception as exc:
+            record["reason"] = "MEASURE_" + type(exc).__name__
+        record["status"] = "H2_PENDING"
+        record["end_kst"] = kst_stamp(cfg.clock())
+        write_json(path, record)  # H1 and H0 stay even when H2 is cut off
+        for name, restricted in R1HOOK_ROUNDS:
+            try:
+                done = r1_hook_round(cfg, launch, record, name, restricted)
+            except Exception as exc:
+                record["reason"] = record["reason"] or "MEASURE_" + type(exc).__name__
+                continue
+            if done is None:
+                continue
+            job_dir = done
+            if restricted:
+                got = getattr(launcher, "last_facts", None)
+                record["token"]["h2_restricted"] = (LowLauncher.facts_record(got, got.get("level"))
+                                                    if isinstance(got, dict) else None)
+        record["status"] = "DONE"
+    finally:
+        try:
+            write_hook_files(cfg, job_dir)
+        except (OSError, SandboxError):
+            record["reason"] = record["reason"] or "HOOK_FILES_NOT_REWRITTEN"
+    record["end_kst"] = kst_stamp(cfg.clock())
+    write_json(path, record)
+    line = r1_hook_done_line(record)
+    log_line(cfg, now, None, "R1_HOOK_DONE", detail=line)
+    print(line)
+    return 0
+
+
 # ---------------------------------------------------------------- low labels (--setup-low / --undo-low, user once)
 
 def _label_children(cfg):
@@ -6936,6 +7130,8 @@ def main(argv=None, cfg=None):
     group.add_argument("--undo-low", action="store_true", help="user: remove the labels --setup-low set")
     group.add_argument("--r1-trial", action="store_true",
                        help="user once, plain PowerShell: record-only restricted token trial (gemini-hk3a)")
+    group.add_argument("--r1-hook", action="store_true",
+                       help="user once, plain PowerShell: record-only console and hook start measure (gemini-hk3a2)")
     args = parser.parse_args(argv)
     cfg = cfg or Config.production()
     try:
@@ -6949,6 +7145,8 @@ def main(argv=None, cfg=None):
             return run_undo_low(cfg)
         if args.r1_trial:
             return run_r1_trial(cfg)
+        if args.r1_hook:
+            return run_r1_hook(cfg)
         return run_once(cfg)
     except Exception as exc:  # fail closed: one ASCII line, nothing more
         try:

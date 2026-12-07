@@ -6358,8 +6358,10 @@ class HK2ASetupLowTests(BenchCase):
             self.assertEqual(gw.main(["--setup-low"], self.b.cfg), 0)
             self.assertEqual(gw.main(["--undo-low"], self.b.cfg), 0)
         # gemini-hk3a: --r1-trial pairs added (old: the first three pairs)
+        # gemini-hk3a2: --r1-hook pairs added (old: the first five pairs)
         for pair in (["--setup-low", "--probe"], ["--undo-low", "--login"], ["--setup-low", "--undo-low"],
-                     ["--r1-trial", "--probe"], ["--r1-trial", "--login"]):
+                     ["--r1-trial", "--probe"], ["--r1-trial", "--login"], ["--r1-hook", "--r1-trial"],
+                     ["--r1-hook", "--probe"]):
             with self.subTest(pair=pair), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 gw.main(pair, self.b.cfg)
         self.assertEqual(self.b.calls(), [])
@@ -6367,9 +6369,10 @@ class HK2ASetupLowTests(BenchCase):
     def test_powershell_switches(self):
         run = _text(RUN_PS1)
         # gemini-hk3a: $R1Trial in the one-switch line (old: "if (@($Probe, $Login, $SetupLow, $UndoLow | ...")
+        # gemini-hk3a2: $R1Hook too (old: "... $UndoLow, $R1Trial | Where-Object ...")
         for required in ("[switch]$SetupLow", "[switch]$UndoLow", '"--setup-low"', '"--undo-low"',
-                         "if (@($Probe, $Login, $SetupLow, $UndoLow, $R1Trial | Where-Object { $_.IsPresent }).Count "
-                         "-gt 1)"):
+                         "if (@($Probe, $Login, $SetupLow, $UndoLow, $R1Trial, $R1Hook | Where-Object "
+                         "{ $_.IsPresent }).Count -gt 1)"):
             self.assertIn(required, run)
         for forbidden in ("RunAs", "Start-Process", "Verb", "icacls", "Set-Acl"):
             self.assertNotIn(forbidden.lower(), run.lower())
@@ -9107,10 +9110,11 @@ class HK2B1SourceContractTests(unittest.TestCase):
         # gemini-hk2b2b: probe_keyring_l2k (L2K) too (old: {"probe_low_l1h", "probe_secret_l2"})
         # gemini-hk3a: run_r1_trial (the --r1-trial command) too (old: the three probe items only); the R1 trial helper
         # bytes are its own, so the LOWPROBE_SCRIPT_BYTES set stays
+        # gemini-hk3a2: run_r1_hook (the --r1-hook command) too (old: the three probe items and run_r1_trial)
         self.assertEqual(self.users("LowLauncher"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k",
-                                                     "run_r1_trial"})
+                                                     "run_r1_trial", "run_r1_hook"})
         self.assertEqual(self.users("low_launcher"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k",
-                                                      "run_r1_trial"})
+                                                      "run_r1_trial", "run_r1_hook"})
         self.assertEqual(self.users("LOWPROBE_SCRIPT_BYTES"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k"})
         self.assertEqual(self.users("HOOK_FAIL_SCRIPT_BYTES"), {"write_h3_variant"})
         self.assertEqual(self.users("probe_low_l1h"), {"run_probe"})
@@ -11062,9 +11066,17 @@ class HK3ALauncherTests(unittest.TestCase):
         self.assertEqual(code, 0)
         create = next(call for call in api.calls if call[0] == "create_suspended")
         self.assertEqual((create[1], create[6:]), (13, (True,)))
-        api = FakeLowApi()
-        self.assertIsNone(self.launch(api, console=True)[1])
-        self.assertEqual(api.calls, [])
+        # gemini-hk3a2: console=True alone takes the plain Low path (duplicate_primary, set_low) and passes the console
+        # value on, so only DETACHED_PROCESS is left out of the flags (old: nothing started, api.calls == [])
+        api = FakeLowApi(code=7)
+        launcher, code = self.launch(api, console=True)
+        self.assertEqual(code, 7)
+        self.assertEqual(api.calls, [("own_token",), ("duplicate_primary", 11), ("set_low", 12),
+                                     ("create_suspended", 12, self.ARGV[0], subprocess.list2cmdline(self.ARGV),
+                                      self.BLOCK, self.CWD, True),
+                                     ("integrity", 21), ("resume", 22), ("wait", 21, 60000), ("exit_code", 21),
+                                     ("close", 22), ("close", 21), ("close", 12), ("close", 11)])
+        self.assertIsNone(launcher.last_facts)
 
     def test_console_flags_of_the_ctypes_layer(self):
         import ctypes
@@ -11787,9 +11799,11 @@ class HK3ATrialTests(BenchCase):
 class HK3ASourceContractTests(unittest.TestCase):
     """The trial stays outside the job and probe paths; the restricted and console arguments only there."""
 
+    # gemini-hk3a2: the --r1-hook functions added (old: the first fourteen names, the R1 trial only)
     R1_FUNCS = {"run_r1_trial", "r1_measure", "r1_login", "r1_home_files", "r1_home_snapshot", "r1_rel_shown",
                 "r1_home_changes", "r1_blank_record", "r1_show", "r1_done_line", "r1_stop", "r1_login_skip",
-                "r1_answer", "r1_code"}
+                "r1_answer", "r1_code", "run_r1_hook", "r1_hook_counts", "r1_hook_session", "r1_hook_done_line",
+                "r1_hook_blank_record", "r1_hook_stop", "r1_hook_round"}
 
     def setUp(self):
         self.source = _text(WORKER_SOURCE)
@@ -11825,8 +11839,11 @@ class HK3ASourceContractTests(unittest.TestCase):
             with self.subTest(root=root):
                 self.assertEqual(self.closure([root]) & self.R1_FUNCS, set())
         self.assertEqual(self.users("run_r1_trial"), {"main"})
-        self.assertEqual(self.users("R1TRIAL_SCRIPT_BYTES"), {"run_r1_trial"})
-        self.assertEqual(self.users("R1TRIAL_SCRIPT_SHA256"), {"run_r1_trial", "r1_blank_record"})
+        # gemini-hk3a2: run_r1_hook writes the same helper (old: {"run_r1_trial"} and {"run_r1_trial",
+        # "r1_blank_record"})
+        self.assertEqual(self.users("R1TRIAL_SCRIPT_BYTES"), {"run_r1_trial", "run_r1_hook"})
+        self.assertEqual(self.users("R1TRIAL_SCRIPT_SHA256"), {"run_r1_trial", "r1_blank_record", "run_r1_hook",
+                                                               "r1_hook_blank_record"})
         self.assertTrue(self.closure(["run_r1_trial"]) >= {"r1_measure", "r1_login"})
 
     def test_restricted_and_console_arguments_only_in_the_trial(self):
@@ -11835,12 +11852,15 @@ class HK3ASourceContractTests(unittest.TestCase):
             for call in ast.walk(node):
                 if isinstance(call, ast.Call) and any(kw.arg in ("restricted", "console") for kw in call.keywords):
                     holders.add(name)
-        self.assertEqual(holders, {"run_r1_trial"})
+        # gemini-hk3a2: run_r1_hook too (old: {"run_r1_trial"})
+        self.assertEqual(holders, {"run_r1_trial", "run_r1_hook"})
         for name in ("probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k"):
             body = inspect.getsource(getattr(gw, name))
             self.assertIn("launcher.run(argv, job_dir, env, LOWPROBE_TIMEOUT_SECONDS)", body)
             self.assertNotIn("restricted", body)
-        self.assertEqual(self.users("launch") - {"r1_measure", "r1_login", "run_r1_trial"}, set())
+        # gemini-hk3a2: run_r1_hook and r1_hook_round too (old: the first three names)
+        self.assertEqual(self.users("launch") - {"r1_measure", "r1_login", "run_r1_trial", "run_r1_hook",
+                                                 "r1_hook_round"}, set())
 
     def test_trial_order_and_words(self):
         run = inspect.getsource(gw.run_r1_trial)
@@ -11877,6 +11897,374 @@ class HK3ASourceContractTests(unittest.TestCase):
         for required in ("[switch]$R1Trial", 'if ($R1Trial) { $arguments += "--r1-trial" }'):
             self.assertIn(required, run)
         self.assertNotIn("R1Trial", _text(REGISTER_PS1))
+
+
+# ---------------------------------------------------------------- gemini-hk3a2: R1 hook (--r1-hook, record only)
+
+class HK3A2LauncherTests(unittest.TestCase):
+    """LowLauncher plain Low path with the shared console, fake ctypes layer; no real token or process."""
+
+    ARGV = HK3ALauncherTests.ARGV
+    ENV = HK3ALauncherTests.ENV
+    CWD = HK3ALauncherTests.CWD
+
+    def launch(self, api, level=gw.RID_LOW, **options):
+        launcher = gw.LowLauncher(sec=FakeLevel(level, api), api=api)
+        return launcher, launcher.run(self.ARGV, self.CWD, self.ENV, 60, **options)
+
+    def test_low_console_keeps_the_low_steps(self):
+        api = FakeLowApi()
+        launcher, code = self.launch(api, console=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(api.names()[:3], ["own_token", "duplicate_primary", "set_low"])
+        for name in ("restrict_user", "child_token_facts", "terminate"):
+            self.assertNotIn(name, api.names())
+        create = next(call for call in api.calls if call[0] == "create_suspended")
+        self.assertEqual((create[1], create[6:]), (12, (True,)))
+        self.assertIsNone(launcher.last_facts)
+        default = FakeLowApi()
+        self.launch(default)
+        self.assertEqual([call for call in api.calls if call[0] != "create_suspended"],
+                         [call for call in default.calls if call[0] != "create_suspended"])
+        self.assertEqual(next(call for call in default.calls if call[0] == "create_suspended")[6:], ())
+
+    def test_low_console_not_lowered_or_not_low_starts_nothing(self):
+        for step in ("own_token", "duplicate_primary", "set_low", "create_suspended"):
+            with self.subTest(step=step):
+                api = FakeLowApi(fail=step)
+                self.assertIsNone(self.launch(api, console=True)[1])
+                self.assertNotIn("resume", api.names())
+        api = FakeLowApi()
+        self.assertIsNone(self.launch(api, level=gw.RID_MEDIUM, console=True)[1])
+        self.assertIn(("terminate", 21), api.calls)
+        self.assertNotIn("resume", api.names())
+        api = FakeLowApi(wait_ok=False)
+        self.assertIsNone(self.launch(api, console=True)[1])
+        self.assertIn(("terminate", 21), api.calls)
+
+    def test_restricted_console_unchanged(self):
+        api = FakeLowApi()
+        launcher, code = self.launch(api, restricted=True, console=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(api.names()[:9], ["own_token", "restrict_user", "set_low", "create_suspended", "integrity",
+                                           "child_token_facts", "resume", "wait", "exit_code"])
+        self.assertNotIn("duplicate_primary", api.names())
+        self.assertEqual(launcher.last_facts["user_enabled"], False)
+
+
+def write_hook_log(job_dir, name, lines):
+    folder = Path(job_dir, gw.HOOK_LOG_DIR)
+    folder.mkdir(exist_ok=True)
+    (folder / name).write_bytes("".join(line + "\n" for line in lines).encode("ascii"))
+
+
+ZERO_COUNTS = {"session": 0, "invoke": 0, "pre": 0, "other": 0}
+R1HOOK_ORDER = [("spawn", True, True), ("spawn", True, False), ("spawn", False, False), ("spawn", False, True),
+                ("openread", True, False), ("mkfile", True, False), ("login", False, True), ("login", True, True)]
+
+
+class HK3A2HookTests(BenchCase):
+    """run_r1_hook on the bench: fake launcher and fake labels; agy and the helper are never started."""
+
+    def setUp(self):
+        super().setUp()
+        self.low = FakeR1Launcher()
+        self.b.cfg.low_launcher = self.low
+
+    def hook(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = gw.run_r1_hook(self.b.cfg)
+        return code, out.getvalue().splitlines()
+
+    def record_path(self):
+        return self.b.out / "r1-trial" / "20261212-100000-hook.json"
+
+    def record(self):
+        return json.loads(self.record_path().read_text(encoding="utf-8"))
+
+    def job_dir(self):
+        return self.b.work / "jobs" / "_r1-trial"
+
+    def test_full_run_records_every_measure(self):
+        self.b.probe_pass()
+        latest = (self.b.out / "probe" / "LATEST.json").read_bytes()
+        self.low.codes[("spawn", True, False)] = -1073741502  # the hk3a M7 code, as a signed value
+        seen = []
+
+        def on_run(entry):
+            if entry["word"] != "login":
+                return
+            job = entry["cwd"]
+            nonce = Path(job, gw.HOOK_NONCE_FILE).read_bytes().decode("ascii")
+            seen.append((os.path.lexists(os.path.join(job, gw.HOOK_LOG_DIR)), nonce,
+                         os.path.isfile(gw.hook_script_path(self.b.cfg))))
+            if not entry["restricted"]:  # the plain Low round: the hook ran; the restricted round: no marker line
+                write_hook_log(job, "mark-home.log", ["session " + nonce, "invoke " + nonce])
+                write_hook_log(job, "mark-job.log", ["session " + nonce, "later " + nonce])
+                write_hook_log(job, "pre-job.log", ["pre run_shell_command"])
+
+        self.low.on_run = on_run
+        code, lines = self.hook()
+        self.assertEqual(code, 0)
+        record = self.record()
+        self.assertEqual(record["schema"], "gemini-r1-hook-1")
+        self.assertEqual((record["status"], record["reason"]), ("DONE", None))
+        for key in gw.R1HOOK_KEYS:
+            self.assertIn(key, record)
+        self.assertEqual(record["agy_sha256"], hashlib.sha256(self.b.exe.read_bytes()).hexdigest())
+        self.assertEqual(record["helper_sha256"], gw.R1TRIAL_SCRIPT_SHA256)
+        self.assertEqual(record["low_labels"], dict.fromkeys(LABEL_PLACES, "OK"))
+        self.assertEqual(record["token"], {"first_restricted": self.low.facts, "h2_restricted": self.low.facts,
+                                           "self": self.low.self_facts()})
+        expected = {"h1_con": 0, "h1_det": 0xC0000142, "h1_low": 0, "h1_low_con": 0, "h0_script": 0, "h0_file": 0,
+                    "h2_low": {"home": {"session": 1, "invoke": 1, "pre": 0, "other": 0},
+                               "job": {"session": 1, "invoke": 0, "pre": 1, "other": 1}},
+                    "h2_low_exit": 0, "h2_low_reason": None,
+                    "h2_restricted": {"home": ZERO_COUNTS, "job": ZERO_COUNTS},
+                    "h2_restricted_exit": 0, "h2_restricted_reason": None}
+        self.assertEqual({key: record[key] for key in gw.R1HOOK_KEYS}, expected)
+        # order, token kind, console, timeout, argv, folder and env of every start
+        self.assertEqual(self.low.words(), R1HOOK_ORDER)
+        env = gw.build_child_env(self.b.cfg.parent_systemroot, self.b.cfg.parent_windir, str(self.b.work),
+                                 "_r1-trial", FAKE_USER)
+        script = str(self.job_dir() / gw.R1TRIAL_SCRIPT_NAME)
+        for run in self.low.runs:
+            self.assertEqual((run["cwd"], run["env"]), (str(self.job_dir()), env))
+            self.assertEqual(run["timeout"], 300 if run["word"] == "login" else 60)
+            if run["word"] == "login":
+                self.assertEqual(run["argv"], list(self.b.cfg.launcher))
+            else:
+                self.assertEqual(run["argv"][:3], [HOOK_PYTHON, "-I", script])
+        self.assertEqual([run["argv"][3:] for run in self.low.runs[:6]],
+                         [["spawn", HOOK_PYTHON]] * 4 + [["openread", gw.hook_script_path(self.b.cfg)],
+                                                         ["mkfile", str(self.job_dir())]])
+        # each H2 round: a fresh sandbox (no hook log yet, a new run marker, the hook program in place)
+        self.assertEqual([(logs, present) for logs, _nonce, present in seen], [(False, True), (False, True)])
+        self.assertNotEqual(seen[0][1], seen[1][1])
+        self.assertEqual(lines[:2], ["gemini-r1-hook AGY round=low: when the prompt shows, type hi and press Enter, "
+                                     "wait for the answer (about 10 seconds), then type /quit (answer Yes if asked to "
+                                     "trust the folder)",
+                                     "gemini-r1-hook AGY round=restricted: when the prompt shows, type hi and press "
+                                     "Enter, wait for the answer (about 10 seconds), then type /quit (answer Yes if "
+                                     "asked to trust the folder)"])
+        self.assertEqual(lines[-1], "gemini-r1-hook DONE h1=0/3221225794/0/0 h2_low=0,1/1 h2_restricted=0,0/0")
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(all(line.isascii() for line in lines))
+        # counts only: no marker value, tool name, user name, SID or profile in the record, the lines or the log
+        text = self.record_path().read_text(encoding="utf-8") + "\n".join(lines) + "\n".join(self.b.log_lines())
+        for word in [nonce for _logs, nonce, _present in seen] + ["run_shell_command", "later", FAKE_USER,
+                                                                  str(self.b.profile), "S-1-5-"]:
+            self.assertNotIn(word, text)
+        self.assertEqual([code for code in self.b.codes() if code.startswith("R1_")], ["R1_HOOK_START", "R1_HOOK_DONE"])
+        # only its own record; the probe record, gate, state, queue and agy untouched
+        self.assertEqual(sorted(path.name for path in (self.b.out / "r1-trial").iterdir()),
+                         ["20261212-100000-hook.json"])
+        self.assertEqual((self.b.out / "probe" / "LATEST.json").read_bytes(), latest)
+        self.assertTrue(gw.probe_gate_open(self.b.cfg))
+        for name in ("state.json", "jobs"):
+            self.assertFalse((self.b.out / name).exists(), name)
+        self.assertEqual(sorted(path.name for path in (self.b.out / "probe").iterdir()), ["LATEST.json"])
+        self.assertEqual(list(self.b.queue.iterdir()), [])
+        self.assertEqual(self.b.calls(), [])
+        # the hook files are written again at the end (a fresh run marker after the last round)
+        self.assertEqual(Path(gw.home_hooks_path(self.b.cfg)).read_bytes(),
+                         gw.hooks_bytes(self.b.cfg, "home", str(self.job_dir())))
+        self.assertNotEqual(gw.hook_nonce(str(self.job_dir())), seen[1][1])
+
+    def test_record_is_written_before_h2(self):
+        seen = []
+
+        def on_run(entry):
+            if entry["word"] == "login" and not seen:
+                seen.append(self.record())
+
+        self.low.on_run = on_run
+        self.hook()
+        self.assertEqual(len(seen), 1)
+        before = seen[0]
+        self.assertEqual((before["status"], before["h1_con"], before["h0_file"]), ("H2_PENDING", 0, 0))
+        self.assertEqual((before["h2_low"], before["h2_low_exit"], before["h2_restricted"]), (None, None, None))
+        self.assertEqual(self.record()["status"], "DONE")
+
+    def test_bad_log_place_and_other_lines(self):
+        def on_run(entry):
+            if entry["word"] == "login" and entry["restricted"]:
+                Path(entry["cwd"], gw.HOOK_LOG_DIR).write_bytes(b"not a folder")  # read_hook_logs gives "?"
+
+        self.low.on_run = on_run
+        code, lines = self.hook()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.record()["h2_restricted"], {"home": "BAD", "job": "BAD"})
+        self.assertEqual(lines[-1], "gemini-r1-hook DONE h1=0/0/0/0 h2_low=0,0/0 h2_restricted=0,BAD/BAD")
+
+    def test_counts(self):
+        marks = {"home": ["?"], "job": ["session a", "odd b", "invoke c", "?", ""]}
+        pres = {"home": [], "job": ["pre x", "pre ?"]}
+        self.assertEqual(gw.r1_hook_counts(marks, pres),
+                         {"home": "BAD", "job": {"session": 1, "invoke": 1, "pre": 2, "other": 3}})
+        self.assertEqual(gw.r1_hook_counts({"home": [], "job": []}, {"home": ["?"], "job": []}),
+                         {"home": "BAD", "job": ZERO_COUNTS})
+        self.assertEqual(gw.r1_hook_counts(*gw.read_hook_logs(str(self.b.work / "nowhere"))),
+                         {"home": ZERO_COUNTS, "job": ZERO_COUNTS})
+        self.assertEqual(gw.r1_hook_session(None, "home"), "-")
+        self.assertEqual(gw.r1_hook_session({"home": "BAD"}, "home"), "BAD")
+        self.assertEqual(gw.r1_hook_session({"home": {"session": 3}}, "home"), "3")
+
+    def test_sandbox_refused_in_a_round(self):
+        real = gw.prepare_sandbox
+        calls = []
+
+        def prepare(cfg, name, gemini_bytes, agent=None):
+            calls.append((name, gemini_bytes, agent))
+            if len(calls) == 2:
+                raise gw.SandboxError("RULE_FILE_FOUND", "CONFIG_AGENTS")
+            return real(cfg, name, gemini_bytes, agent)
+
+        with mock.patch.object(gw, "prepare_sandbox", side_effect=prepare):
+            code, lines = self.hook()
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, [("_r1-trial", gw.PROBE_GEMINI_BYTES, None)] * 3)
+        record = self.record()
+        self.assertEqual((record["h2_low"], record["h2_low_exit"], record["h2_low_reason"]),
+                         (None, None, "RULE_FILE_FOUND"))
+        self.assertEqual((record["h2_restricted"], record["h2_restricted_reason"]),
+                         ({"home": ZERO_COUNTS, "job": ZERO_COUNTS}, None))
+        self.assertEqual(self.low.words(), R1HOOK_ORDER[:6] + [("login", True, True)])
+        self.assertNotIn("round=low", "\n".join(lines))
+        self.assertEqual(lines[-1], "gemini-r1-hook DONE h1=0/0/0/0 h2_low=-,-/- h2_restricted=0,0/0")
+
+    def test_both_rounds_refused(self):
+        real = gw.prepare_sandbox
+        calls = []
+
+        def prepare(cfg, name, gemini_bytes, agent=None):
+            calls.append(name)
+            if len(calls) > 1:
+                raise gw.SandboxError("FOLDER_SETUP_FAILED")
+            return real(cfg, name, gemini_bytes, agent)
+
+        with mock.patch.object(gw, "prepare_sandbox", side_effect=prepare):
+            code, lines = self.hook()
+        record = self.record()
+        self.assertEqual((code, record["status"]), (0, "DONE"))
+        self.assertEqual((record["h2_low_reason"], record["h2_restricted_reason"]),
+                         ("FOLDER_SETUP_FAILED", "FOLDER_SETUP_FAILED"))
+        self.assertEqual(record["token"]["h2_restricted"], None)
+        self.assertNotIn("login", [run["word"] for run in self.low.runs])
+        self.assertEqual(lines, ["gemini-r1-hook DONE h1=0/0/0/0 h2_low=-,-/- h2_restricted=-,-/-"])
+
+    def test_checks_write_nothing(self):
+        (self.b.repo / gw.STOP_REL).write_text("stop", encoding="utf-8")
+        self.assertEqual(self.hook(), (2, ["gemini-r1-hook STOPPED_FILE"]))
+        (self.b.repo / gw.STOP_REL).unlink()
+        self.b.sec.self_rid = gw.RID_LOW
+        self.assertEqual(self.hook(), (3, ["gemini-r1-hook FAIL SELF_NOT_MEDIUM"]))
+        self.assertFalse((self.b.out / "r1-trial").exists())
+        self.assertFalse(self.job_dir().exists())
+        self.assertEqual(self.low.runs, [])
+        self.assertEqual(self.b.codes(), ["R1_HOOK_STOPPED_FILE", "R1_HOOK_SELF_NOT_MEDIUM"])
+
+    def test_labels_not_ok_starts_nothing(self):
+        self.b.sec.labels.pop(FakeSec.key(self.b.exe))
+        self.assertEqual(self.hook(), (3, ["gemini-r1-hook NOT_RUN_LABELS"]))
+        record = self.record()
+        self.assertEqual((record["status"], record["low_labels"]["EXE"]), ("NOT_RUN_LABELS", "MISSING"))
+        self.assertTrue(all(record[key] is None for key in gw.R1HOOK_KEYS))
+        self.assertEqual(self.low.runs, [])
+        self.assertFalse(self.job_dir().exists())
+
+    def test_sandbox_and_helper_failures_are_recorded(self):
+        self.b.cfg.user_name = "gw"  # the work root path holds this user name: the sandbox is refused
+        code, lines = self.hook()
+        self.assertEqual((code, self.record()["status"]), (3, "FAIL_SANDBOX"))
+        self.assertTrue(lines[-1].startswith("gemini-r1-hook FAIL_SANDBOX "))
+        self.assertEqual(self.low.runs, [])
+        self.b.cfg.user_name = FAKE_USER
+        with mock.patch.object(gw, "R1TRIAL_SCRIPT_SHA256", "0" * 64):
+            code, lines = self.hook()
+        record = self.record()
+        self.assertEqual((code, record["status"], record["reason"]), (3, "FAIL_HELPER", "HELPER_SHA_MISMATCH"))
+        self.assertEqual(lines, ["gemini-r1-hook FAIL_HELPER HELPER_SHA_MISMATCH"])
+        self.assertEqual(self.low.runs, [])
+        self.assertIn("R1_HOOK_FAIL_HELPER", self.b.codes())
+
+    def test_launcher_that_gives_nothing(self):
+        self.low.codes = {key: None for key in (("spawn", True), ("spawn", False), ("openread", True),
+                                                ("mkfile", True), ("login", True), ("login", False))}
+        self.low.facts = None
+        code, lines = self.hook()
+        record = self.record()
+        self.assertEqual(code, 0)
+        self.assertEqual(lines[-1], "gemini-r1-hook DONE h1=-/-/-/- h2_low=-,0/0 h2_restricted=-,0/0")
+        self.assertEqual(record["token"], {"first_restricted": None, "h2_restricted": None,
+                                           "self": self.low.self_facts()})
+
+    def test_main_runs_the_hook(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gw.main(["--r1-hook"], self.b.cfg), 0)
+        self.assertEqual(self.record()["status"], "DONE")
+
+
+class HK3A2SourceContractTests(unittest.TestCase):
+    """The hook measure stays outside the job and probe paths (its functions are in HK3ASourceContractTests.R1_FUNCS,
+    so the same closure and word checks apply there); its order and words here."""
+
+    setUp = HK3ASourceContractTests.setUp
+    refs = HK3ASourceContractTests.refs
+    closure = HK3ASourceContractTests.closure
+    users = HK3ASourceContractTests.users
+
+    def test_hook_outside_the_job_and_probe_paths(self):
+        hook = {name for name in HK3ASourceContractTests.R1_FUNCS if name.startswith(("run_r1_hook", "r1_hook_"))}
+        self.assertEqual(len(hook), 7)
+        self.assertTrue(hook <= set(self.funcs))
+        for root in ("run_once", "process_job", "run_probe", "run_child", "run_login", "run_r1_trial"):
+            with self.subTest(root=root):
+                self.assertEqual(self.closure([root]) & hook, set())
+        self.assertEqual(self.users("run_r1_hook"), {"main"})
+        self.assertEqual(self.users("r1_hook_round"), {"run_r1_hook"})
+        self.assertNotIn("R1Hook", _text(REGISTER_PS1))
+        self.assertNotIn("r1-hook", _text(REGISTER_PS1))
+
+    def test_hook_order_and_words(self):
+        run = inspect.getsource(gw.run_r1_hook)
+        order = [run.index(text) for text in ("(cfg.repo_root / STOP_REL).exists()", "self_not_medium(cfg)",
+                                               "low_label_state(cfg)",
+                                               "prepare_sandbox(cfg, R1TRIAL_NAME, PROBE_GEMINI_BYTES)",
+                                               "Path(script).write_bytes(R1TRIAL_SCRIPT_BYTES)",
+                                               'record["h1_con"] = helper("spawn", cfg.hook_python, True, True)',
+                                               'record["h1_det"] = helper("spawn", cfg.hook_python, True)',
+                                               'record["h1_low"] = helper("spawn", cfg.hook_python, False)',
+                                               'record["h1_low_con"] = helper("spawn", cfg.hook_python, False, True)',
+                                               'record["h0_script"] = helper("openread", hook_script_path(cfg), True)',
+                                               'record["h0_file"] = helper("mkfile", job_dir, True)',
+                                               "write_json(path, record)  # H1 and H0",
+                                               "r1_hook_round(cfg, launch, record, name, restricted)",
+                                               "write_hook_files(cfg, job_dir)")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("launcher.run(argv, cwd, child_env, timeout, console=True)", run)
+        self.assertIn("launcher.run(argv, cwd, child_env, timeout, restricted=True, console=console)", run)
+        self.assertIn("launcher.run(argv, cwd, child_env, timeout)\n", run)
+        round_source = inspect.getsource(gw.r1_hook_round)
+        order = [round_source.index(text) for text in ("prepare_sandbox(cfg, R1TRIAL_NAME, PROBE_GEMINI_BYTES)",
+                                                       "print(", "launch(list(cfg.launcher), restricted, True, "
+                                                                 "R1HOOK_TIMEOUT_SECONDS, job_dir, env)",
+                                                       "read_hook_logs(job_dir)", "r1_hook_counts(marks, pres)")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(gw.R1HOOK_ROUNDS, (("low", False), ("restricted", True)))
+        self.assertEqual((gw.R1HOOK_SCHEMA, gw.R1HOOK_TIMEOUT_SECONDS), ("gemini-r1-hook-1", 300))
+        counts = inspect.getsource(gw.r1_hook_counts)
+        self.assertNotIn("counts[src] = lines", counts)
+        self.assertNotIn("nonce", gw.R1HOOK_KEYS)
+
+    def test_hook_main_and_wrapper(self):
+        main = inspect.getsource(gw.main)
+        self.assertIn('group.add_argument("--r1-hook", action="store_true",', main)
+        self.assertIn("return run_r1_hook(cfg)", main)
+        run = _text(RUN_PS1)
+        for required in ("[switch]$R1Hook", 'if ($R1Hook) { $arguments += "--r1-hook" }'):
+            self.assertIn(required, run)
 
 
 if __name__ == "__main__":
