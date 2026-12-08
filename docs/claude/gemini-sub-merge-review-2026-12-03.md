@@ -724,3 +724,30 @@ I11 하위 항목(`oot_denial_measured` false):
 - 갈림(설계 `gemini-keyring-close-design-2026-12-07.md` 6절): '제한 토큰 프로세스가 자식(훅 python)을 못 띄움' 조건에 운영에 가까운 조건(콘솔 공유)에서도 걸림, '실제 로그인 1회 뒤에도 인증 유지가 안 됨'도 이번 회차에서 한 번 관찰 → **안 B 카드**(격리 상자 / 전용 로컬 계정 / 원인 진단 1번 더).
 
 검토 완결(29): 원문 확인(hook.json 전 칸, 사장 결과 줄·화면 3장, 설계 6절, hk3a2 보고 (e)) · 미확인 2(훅이 안 뜬 원인, 로그인이 안 이어진 원인) · 자료 시점 2026-12-07 18:3x KST. 조언 생략(측정값 기계적 판독, 갈림 기준은 설계 6절에 미리 고정).
+
+## 30. hk3a5 병합(3b51d9d8) 뒤 R1 측정 판독 — 기본 DACL 고침·입력 없는 측정 (사장 실행 2026-12-08 14:57 KST, 판독 15:0x KST)
+
+29절의 '안 B 카드'는 같은 날 18:44 KST 사장 카드 '원인 한 번 더 진단'과 진단(전용 홈 agy 기록 `pipe: Access is denied` — 제한 토큰 기본 DACL)으로 보류됐다. 고침은 gemini-hk3a3(병합 중 끊김) → hk3a4(READY, 병합은 CLAUDE.md 커밋 2a6367a 때문에 `STOP_BASE_MOVED non_docs_commits`) → hk3a5(같은 내용, 12:2x KST 큐, 14:54 READY, Judge 한 번에 PASS, 시험 4,759→4,778, 새 실패 0)로 들어갔다.
+
+원문: `workspace/outputs/gemini/r1-trial/20261208-145726.json`(-R1Trial), `20261208-145740-hook.json`(-R1Hook), 사장 결과 줄 2개, 사장 붙여넣기 전용 홈 agy 기록 `cli-20261208_145730.log`·`_145741.log`·`_145751.log`(15:00~15:01 KST, 출력 일부).
+
+| 칸 | 값 | 읽기 |
+|---|---|---|
+| 토큰(first_restricted·h2_restricted) | has_restrictions True, user_enabled False, level 4096 | 측정 유효(제한 토큰 생성됨) |
+| M1 키링·M2 프로필·M3 NPKI | 5 / 5 / 5 (Low 0·0) | 거부 그대로 — 기본 DACL 고침으로 넓어지지 않음 |
+| M4 openproc | 0 / 0 | 열림 그대로(procrisk, 기록만) |
+| M5·M6·M7 | 모두 0 | 작업 폴더·홈 읽기·쓰기, 띄우기 됨 |
+| M8 | lock 5, self 536870921, make·open 0 | 기록만 |
+| m9 0회차(print, 제한) | check_exit 0, 전용 홈 `.gemini/antigravity-cli/antigravity-oauth-token` 584바이트 생김 | 제한 토큰 headless 로그인·답 됨(사장 입력 0) |
+| h1 | 0 / 0 / 0 / 0 | **h1_det 3221225794 → 0**: detached 제한 보조의 자식 실패(0xC0000142)도 기본 DACL 원인이었다 |
+| h2_low(-p, 대조) | exit 0, home·job session 1·invoke 1 | print 모드에서도 훅 표지가 찍힘 |
+| h2_restricted(-p) | exit 1, 표지 0 | **판독 불가** — agy가 'Authentication required'(사장 화면) |
+
+판독:
+1. 제한 agy의 훅 실패 줄: 14:57:30 제한 실행 기록에 `hooks_manager.go:54 loaded 1 named hooks from 2 hooks.json file(s)`가 있고, 'fail|denied' 줄 12개 중 훅 실패 줄 0(어제 cli-20261207_183421.log는 SessionStart·PreInvocation `pipe: Access is denied` 4건). 기본 DACL 고침이 먹었다는 **간접 확인**이다(직접 표지 수는 h2_restricted가 판독 불가라 없음).
+2. h2_restricted 로그인 실패 원인: 14:57:41 Low 대조 agy가 `ChainedAuth: authenticated via keyring`(윈도우 키링)으로 로그인했고, 그 뒤 전용 홈 `antigravity-oauth-token`이 없어졌다(15:00 icacls '파일 없음'). 14:57:51 제한 agy는 키링 거부 + 파일 없음 → `Starting OAuth authentication flow`. Low agy가 키링에 토큰이 있으니 파일 사본을 치운 것으로 **추정**(확인 필요). 고침 실패가 아니라 측정 순서(Low 대조를 제한 앞에) 문제.
+3. 운영 영향: 운영 전환(hk3b) 뒤에는 Low agy가 돌지 않아 이 문제가 없다. 다만 같은 전용 홈에서 Low agy(옛 -Login, Low 점검 항목, -R1Hook 대조)를 제한 agy 앞에 돌리면 파일 로그인이 지워진다 → hk3b에서 agy를 띄우는 모든 길을 제한 토큰으로, 사장 로그인도 제한 토큰으로.
+
+갈림(설계 `gemini-keyring-close-design-2026-12-07.md` 6절, hk3b 초안 확정 조건): ② M1·M2·M3 거부 그대로 = 충족 · ③ m9 0회차 0 = 충족 · ① h2_restricted = h2_low = 판독 불가, 대신 1번 간접 확인. → **hk3b로 간다**. 훅 실행의 직접 확인은 따로 재측정(새 개발 + 사장 로그인)하지 않고, hk3b의 점검(-Probe)이 운영 조건(제한 토큰)에서 훅 표지를 판정하게 한다 — 안 돌면 점검 FOLD로 관문이 닫힌다(안전 쪽 멈춤).
+
+검토 완결(30): 원문 확인(두 json 전 칸, 사장 결과 줄 2개, agy 기록 세 파일의 'secret|credential|authenticat|denied|hook'·'fail|denied' 줄) · 미확인 2(Low agy가 파일을 지운 동작의 정확한 조건, 제한 agy 훅 표지 직접 수) · 자료 시점 2026-12-08 15:01 KST. 조언 생략(측정값 기계적 판독, 갈림 기준은 hk3b 초안에 미리 고정).
