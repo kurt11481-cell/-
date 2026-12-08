@@ -164,3 +164,10 @@ source: 사장 결정 "결정 cs-1022b: 3 a, 5 a"(2026-10-22 14:02), docs/claude
 - 실행 id: dst-label, enter-window, enter-window2, recon-cap, t2rc-corefix, t2rc-eq-none
 - 원문: workspace/outputs/dev-runs/<id>/result.json reasons
 - 승격: 3회 넘음 → README.md '## 지시문' 줄 후보(harness2-rules-1202). 확인: 2026-12-02
+
+### D04 big-target-test (대상 시험에 큰 시험 파일을 적음 — 시간만 두 배)
+- 언제: dev-run 블록 target_tests에 test_gemini_worker*.py처럼 오래 걸리는 큰 파일을 적음 → 같은 시험이 대상 시험과 전체 시험에서 두 번 돌아 회차마다 약 19분(병합 재시험 약 21분)을 더 쓰고, 대상 시험 제한 30분(devpipe.py 73행)에 가까워진다(12/7 1,163~1,287초).
+- 이렇게: 그 작업의 새·바뀐 시험만 담은 작은 새 시험 파일(예: test_gemini_<작업 id>.py)을 allowed_paths에 넣고 target_tests에 그 파일만 적는다. 큰 파일은 전체 시험이 돌리므로 검증은 그대로다. 기존 시험 파일을 나누거나 시험을 옮기지 않는다(파일별 시험 수 감소 = TEST_DEFS_DECREASED, devpipe.py 716~731행).
+- 실행 id: gemini-hk3a, gemini-hk3a2, gemini-hk3a3 (12/7 사례, 시간 낭비만 — 실패 아님)
+- 원문: workspace/outputs/dev-runs/<id>/attempt-1/target-1.err 'Ran' 줄, docs/claude/dev-queue-speed-proposal-2026-12-08.md 4절 C0
+- 승격: 3회 → README.md '## 지시문' 줄 후보. 확인: 2026-12-08
