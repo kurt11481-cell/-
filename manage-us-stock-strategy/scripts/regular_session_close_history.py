@@ -12,6 +12,10 @@ other sessions (pre-market, after-hours, overnight) are dropped. The value is an
 not the official closing-auction price. A reference close, when supplied, is shown as a difference
 only and never changes a verdict. Low and high prices are never used.
 
+Page time labels come in two forms and both are accepted: the old form puts overnight bars on the start
+date as hours 24-27, and from 2026-12-08 Kiwoom gives bars starting at 20:00 ET or later the next business
+date as bus_dt; a page that mixes the two forms is rejected.
+
 build   pages -> history file (create-only; --update may extend it but never change an earlier close)
 verify  recompute page hashes and the history hash of an existing history file
 """
@@ -62,6 +66,11 @@ SYMBOL = re.compile(r"[A-Z][A-Z0-9.]{0,11}")
 # (Cowork measurements K3/C13, 2026-04-01..2026-09-30) and -05:00 (2026-11-02 session,
 # docs/claude/dst-label-measure-2026-11-03.md). Any other offset stays unverified until measured.
 LABEL_VERIFIED_UTC_OFFSETS = ("-04:00", "-05:00")
+# From the 2026-12-08 collection Kiwoom labels bars starting at 20:00 ET or later with the next business
+# date as bus_dt (measured on the BE page be_30m_20261208_p3.json: gap of 1 day at hours 20-23, 0 elsewhere).
+# Up to 4 days allows for a weekend plus one market holiday. Hours 24-27 (old form) never get this allowance.
+NEXT_DAY_LABEL_FIRST_HOUR = 20
+NEXT_DAY_LABEL_MAX_GAP_DAYS = 4
 
 
 class CloseHistoryError(ValueError):
@@ -149,6 +158,23 @@ def final_bar_label(session_row: dict[str, str]) -> tuple[str, str]:
     return start.strftime("%Y%m%d%H%M%S"), close_text[-6:]
 
 
+def _bus_dt_valid(stamp: str, bus_dt: str) -> bool:
+    """True when bus_dt fits the bar start stamp: the same date, or (new form) the next business date
+    1..NEXT_DAY_LABEL_MAX_GAP_DAYS days later for a bar starting at hour 20-23. Never raises."""
+    if bus_dt == stamp[:8]:
+        return True
+    try:
+        if re.fullmatch(r"\d{8}", bus_dt) is None or STAMP.fullmatch(stamp) is None:
+            return False
+        hour = int(stamp[8:10])
+        if not NEXT_DAY_LABEL_FIRST_HOUR <= hour <= 23:
+            return False
+        gap = (datetime.strptime(bus_dt, "%Y%m%d") - datetime.strptime(stamp[:8], "%Y%m%d")).days
+    except (ValueError, TypeError):
+        return False
+    return 1 <= gap <= NEXT_DAY_LABEL_MAX_GAP_DAYS
+
+
 def parse_page(path: Path) -> dict[str, Any]:
     """Row-format checks for one saved page file. Any deviation rejects the whole file."""
     raw = Path(path).read_bytes()
@@ -171,12 +197,15 @@ def parse_page(path: Path) -> dict[str, Any]:
         raise CloseHistoryError(f"PAGE_RETURN_CODE_NOT_ZERO:{name}")
     previous = None
     parsed = []
+    old_form = new_form = False
     for index, row in enumerate(rows):
         if not isinstance(row, dict) or tuple(row) != ROW_KEYS or any(not isinstance(row[key], str) for key in ROW_KEYS):
             raise CloseHistoryError(f"PAGE_ROW_KEYS_INVALID:{name}:{index}")
         stamp = row["cntr_tm"]
-        if STAMP.fullmatch(stamp) is None or TIME_LABEL.fullmatch(stamp[8:]) is None or row["bus_dt"] != stamp[:8]:
+        if STAMP.fullmatch(stamp) is None or TIME_LABEL.fullmatch(stamp[8:]) is None or not _bus_dt_valid(stamp, row["bus_dt"]):
             raise CloseHistoryError(f"PAGE_ROW_TIME_INVALID:{name}:{index}")
+        old_form = old_form or int(stamp[8:10]) >= 24
+        new_form = new_form or row["bus_dt"] != stamp[:8]
         if previous is not None and stamp >= previous:
             raise CloseHistoryError(f"PAGE_ROW_ORDER_INVALID:{name}:{index}")
         previous = stamp
@@ -188,6 +217,8 @@ def parse_page(path: Path) -> dict[str, Any]:
             # An unexpected adjustment field may mean adjusted prices; raw closes are required.
             raise CloseHistoryError(f"PAGE_ADJUSTMENT_FIELD_UNEXPECTED:{name}:{index}")
         parsed.append({"cntr_tm": stamp, "close": row["cur_prc"]})
+    if old_form and new_form:
+        raise CloseHistoryError(f"PAGE_ROW_TIME_FORMAT_MIXED:{name}")
     return {"file_name": name, "sha256": hashlib.sha256(raw).hexdigest(), "row_count": len(parsed),
             "first_cntr_tm": parsed[0]["cntr_tm"], "last_cntr_tm": parsed[-1]["cntr_tm"], "rows": parsed}
 
