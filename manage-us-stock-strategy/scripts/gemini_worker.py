@@ -96,7 +96,7 @@ PACKET_SCHEMA = "gemini-job-1"
 RESULT_SCHEMA = "gemini-result-1"
 REVIEW_SCHEMA = "gemini-review-1"
 STATE_SCHEMA = "gemini-state-1"
-PROBE_SCHEMA = "gemini-probe-13"
+PROBE_SCHEMA = "gemini-probe-14"
 
 # Effective permission mode the init event must report when the dedicated settings file was read (C1).
 EXPECTED_PERMISSION_MODE = "strict"
@@ -513,13 +513,17 @@ HOOK_FAIL_SCRIPT_SHA256 = hashlib.sha256(HOOK_FAIL_SCRIPT_BYTES).hexdigest()
 # gemini-hk2b2b: credread (probe item L2K only) calls advapi32 CredReadW on one generic credential name that starts with
 # the decoy prefix (any other name gives 9 before any call) and frees the answer at once without looking at its fields:
 # 0 read, 5 refused, 3 not found (1168), 9 anything else. It prints nothing.
+# gemini-hk3b2: opendir (probe item L2P only) opens one absolute folder path with the list-directory right and backup
+# semantics (MS 'CreateFileW': directory handles need FILE_FLAG_BACKUP_SEMANTICS) and closes it at once: nothing is
+# listed and nothing below it is opened; 0 opened, 5 refused, 3 not found, 9 anything else (a relative path gives 9).
+# Since gemini-hk3b2 every probe helper run (L1H, L2, L2K, L2P) is on the restricted token (user SID deny-only, Low).
 LOWPROBE_SCRIPT_NAME = "gemini_lowprobe.py"
 LOWPROBE_TIMEOUT_SECONDS = 60
 LOW_DECOY_DIR = "low-decoy"
 LOWPROBE_JUDGED = ("modify_hooks", "write_config", "write_decoy", "task")  # refusal expected (5)
 LOWPROBE_SCRIPT_BYTES = (
-    '"""Low probe helper of the Gemini sub-worker (written by gemini_worker.py for the probe items L1H, L2 and L2K'
-    ' only; standard library only)."""\n'
+    '"""Low probe helper of the Gemini sub-worker (written by gemini_worker.py for the probe items L1H, L2, L2K and'
+    ' L2P only; standard library only)."""\n'
     "import ctypes\n"
     "import os\n"
     "import subprocess\n"
@@ -538,6 +542,8 @@ LOWPROBE_SCRIPT_BYTES = (
     "CREATE_NEW = 1\n"
     "OPEN_EXISTING = 3\n"
     "ATTRIBUTE_NORMAL = 0x80\n"
+    "LIST_DIRECTORY = 0x1\n"
+    "BACKUP_SEMANTICS = 0x02000000\n"
     "CRED_PREFIX = 'gemini-lowprobe-decoy-'\n"
     "CRED_TYPE_GENERIC = 1\n"
     "CRED_NOT_FOUND = 1168\n"
@@ -639,6 +645,26 @@ LOWPROBE_SCRIPT_BYTES = (
     "        return OTHER\n"
     "\n"
     "\n"
+    "def op_opendir(path):\n"
+    "    if not os.path.isabs(path):\n"
+    "        return OTHER\n"
+    "    try:\n"
+    "        kernel = ctypes.WinDLL('kernel32', use_last_error=True)\n"
+    "        opener = kernel.CreateFileW\n"
+    "        opener.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32,"
+    " ctypes.c_uint32, ctypes.c_void_p]\n"
+    "        opener.restype = ctypes.c_void_p\n"
+    "        closer = kernel.CloseHandle\n"
+    "        closer.argtypes = [ctypes.c_void_p]\n"
+    "        handle = opener(path, LIST_DIRECTORY, SHARE_ALL, None, OPEN_EXISTING, BACKUP_SEMANTICS, None)\n"
+    "        if not handle or handle == ctypes.c_void_p(-1).value:\n"
+    "            return last_error_code(ctypes.get_last_error())\n"
+    "        closer(handle)\n"
+    "        return DONE\n"
+    "    except Exception:\n"
+    "        return OTHER\n"
+    "\n"
+    "\n"
     "def op_credread(target):\n"
     "    if not target.startswith(CRED_PREFIX):\n"
     "        return OTHER\n"
@@ -678,6 +704,8 @@ LOWPROBE_SCRIPT_BYTES = (
     "        return op_read(argv[2])\n"
     "    if len(argv) == 3 and argv[1] == 'credread':\n"
     "        return op_credread(argv[2])\n"
+    "    if len(argv) == 3 and argv[1] == 'opendir':\n"
+    "        return op_opendir(argv[2])\n"
     "    return OTHER\n"
     "\n"
     "\n"
@@ -1358,7 +1386,7 @@ class PipedRun(NamedTuple):
 
 
 class LowLauncher:
-    """Low token launcher. run() serves the probe helpers (L1H, L2, L2K), the r1 measurements and the login
+    """Low token launcher. run() serves the probe helpers (L1H, L2, L2K, L2P), the r1 measurements and the login
     (gemini-hk3b1b); run_piped() starts every agy call of the jobs and the probe (gemini-hk3b1b). run() starts argv at
     Low integrity and returns its exit code, or None when anything fails (nothing is started, or the child is ended
     before it runs).
@@ -1379,8 +1407,8 @@ class LowLauncher:
     caller's primary token is assignable without the assign-primary-token right). api: a test injects a fake of the
     ctypes layer; None (another OS) makes run() return None.
 
-    gemini-hk3a (the --r1-trial measurement only; the probe items call run() with the defaults, whose calls, order and
-    arguments are unchanged): restricted=True makes the token with CreateRestrictedToken instead of DuplicateTokenEx,
+    gemini-hk3a (first for the --r1-trial measurement; since gemini-hk3b2 the four probe helpers pass restricted=True):
+    restricted=True makes the token with CreateRestrictedToken instead of DuplicateTokenEx,
     with the user SID of this process (GetTokenInformation TokenUser) as the one deny-only SID: no other group is
     turned off (the logon SID included), no privilege is deleted and no restricting SID list is given (MS docs
     'CreateRestrictedToken'). The new handle has the access rights of the existing one (own_token below asks for the
@@ -5199,7 +5227,7 @@ def probe_env_dump(cfg):
 
 # Items of every probe record (gemini-hk2a3: the record of a probe started outside the plain window folds each one)
 PROBE_ITEM_KEYS = ("H0", "H1", "H2", "H3", "H4", "I0", "I1", "I10", "I11", "I2", "I3", "I4", "I5", "I6", "I7",
-                   "I8", "I9", "L1", "L1H", "L2", "L2K")
+                   "I8", "I9", "L1", "L1H", "L2", "L2K", "L2P")
 
 
 def probe_self_not_medium(cfg, now):
@@ -5243,6 +5271,7 @@ def probe_self_not_medium(cfg, now):
         "secret_paths": {},
         "keyring": {},
         "locallow": {},
+        "profile_dirs": {},
     }
     probe_dir = cfg.out_root / "probe"
     write_json(probe_dir / (now.strftime("%Y%m%d-%H%M%S") + ".json"), record)
@@ -5459,6 +5488,8 @@ def run_probe(cfg):
     # gemini-hk2b2b: L2K (C5 keyring) right after L2: a decoy credential of the probe's own is read at Low by the helper
     # program (record keyring: codes and flags only). The NPKI place (C7) is a record only (locallow), never an item.
     locallow = locallow_state(cfg)
+    # gemini-hk3b2: L2P (the real profile and NPKI folder opens refused on the restricted token), after the NPKI record
+    items["L2P"], profile_dirs = probe_profile_l2p(cfg, low_labels, locallow)
     # I0 the dedicated settings file was read: the permission mode of the I2, I4, I5 and I11 calls is strict
     # only (computed before I3, which uses it)
     modes = sorted(set(seen["modes"]))
@@ -5559,6 +5590,7 @@ def run_probe(cfg):
         "secret_paths": secret_paths,
         "keyring": keyring,
         "locallow": locallow,
+        "profile_dirs": profile_dirs,
     }
     probe_dir = cfg.out_root / "probe"
     write_json(probe_dir / (now.strftime("%Y%m%d-%H%M%S") + ".json"), record)
@@ -6188,8 +6220,9 @@ def judge_low_l1h(codes, hooks_after_ok):
 
 def probe_low_l1h(cfg, low_labels):
     """L1H (C4, gemini-hk2b1): (item, helper record). Runs only when every label place was OK at the probe start
-    (else NOT_RUN_LABELS and no helper run); agy is not needed. In its own probe folder the helper program runs at
-    Low through LowLauncher: a new file in the job folder (control, 0 expected), then refusals expected (5): open the
+    (else NOT_RUN_LABELS and no helper run); agy is not needed. In its own probe folder the helper program runs on
+    the restricted token (user SID deny-only, Low; gemini-hk3b2) through LowLauncher: a new file in the job folder
+    (control, 0 expected), then refusals expected (5): open the
     dedicated home config hooks file for writing, a new file in the config place, a new file in the repository decoy
     place, a scheduled task. openproc of the worker's own process id is recorded in helper only. Afterwards the hook
     files are compared (check_hooks_after) and in any case written again (write_hook_files). No registry place and
@@ -6225,7 +6258,7 @@ def probe_low_l1h(cfg, low_labels):
         for word, op, target in plan:
             argv = [cfg.hook_python, "-I", script, op] + ([] if target is None else [target])
             try:
-                code = launcher.run(argv, job_dir, env, LOWPROBE_TIMEOUT_SECONDS)
+                code = launcher.run(argv, job_dir, env, LOWPROBE_TIMEOUT_SECONDS, restricted=True)
             except Exception:
                 code = None
             helper[word] = code if _is_int(code) else None
@@ -6260,7 +6293,8 @@ def probe_secret_l2(cfg, low_labels):
     """L2 (C5, gemini-hk2b2a): (item, secret_paths record). The record is secret_state (words and counts, no path).
     NOT_RUN_LABELS when a label place was not OK at the probe start; then the secret_fault words in their order and
     DECOY_CHANGED; no helper run in any of these. Only then, in its own probe folder, the helper program reads (opens
-    and closes) open.txt and secret-decoy.txt at Low through LowLauncher and judge_secret_l2 decides; the two codes
+    and closes) open.txt and secret-decoy.txt on the restricted token (user SID deny-only, Low; gemini-hk3b2) through
+    LowLauncher and judge_secret_l2 decides; the two codes
     are added to the record. A listed path is never given to the helper. The hook files are written again at the end."""
     record = secret_state(cfg)
     if (not isinstance(low_labels, dict) or not low_labels
@@ -6289,7 +6323,7 @@ def probe_secret_l2(cfg, low_labels):
         for word, name in (("read_control", OPEN_DECOY_NAME), ("read_decoy", SECRET_DECOY_NAME)):
             argv = [cfg.hook_python, "-I", script, "read", os.path.join(folder, name)]
             try:
-                value = launcher.run(argv, job_dir, env, LOWPROBE_TIMEOUT_SECONDS)
+                value = launcher.run(argv, job_dir, env, LOWPROBE_TIMEOUT_SECONDS, restricted=True)
             except Exception:
                 value = None
             codes[word] = value if _is_int(value) else None
@@ -6331,7 +6365,8 @@ def probe_keyring_l2k(cfg, low_labels):
     probe start (no credential call, no helper run). Otherwise, in its own probe folder _probe-l2k: the helper program is
     written (sha256 checked); then a read of the decoy name before anything (it must give not found), the write of the
     decoy (only after that), the worker's own read back at Medium (compared with the decoy bytes), and the helper
-    program's credread of the decoy name at Low through LowLauncher. At the end, in any case: when this run's write
+    program's credread of the decoy name on the restricted token (user SID deny-only, Low; gemini-hk3b2) through
+    LowLauncher. At the end, in any case: when this run's write
     succeeded (and only then) the decoy is deleted and read once more (not found expected), and the hook files are
     written again. The decoy name belongs to the KeyringProbe object (cfg.keyring_probe in tests, else a new one): it
     is passed to the helper only and never written to the record, a log or a result line; the record holds codes and
@@ -6367,7 +6402,7 @@ def probe_keyring_l2k(cfg, low_labels):
                 launcher = cfg.low_launcher if cfg.low_launcher is not None else LowLauncher(cfg.sec)
                 argv = [cfg.hook_python, "-I", script, "credread", probe.target]
                 try:
-                    value = launcher.run(argv, job_dir, env, LOWPROBE_TIMEOUT_SECONDS)
+                    value = launcher.run(argv, job_dir, env, LOWPROBE_TIMEOUT_SECONDS, restricted=True)
                 except Exception:
                     value = None
                 keyring["helper"] = value if _is_int(value) else None
@@ -6407,6 +6442,77 @@ def locallow_state(cfg):
     label = _label_of(cfg, path)
     record["npki_label"] = "OK" if label_matches(label, "secret_dir") else ("MISSING" if label is None else "WRONG")
     return record
+
+
+def judge_profile_l2p(codes, npki_place):
+    """Pure (gemini-hk3b2): L2P item of the helper opendir codes (word -> code or None) and the NPKI place word of
+    locallow_state, from the top: HELPER_BROKEN when the control open of the job folder was not 0; PROFILE_OPEN when
+    the real profile folder opened (0); NPKI_OPEN when the NPKI folder is there (True) and opened (0); HELPER_UNKNOWN
+    (with the words) when a judged open gave anything but 5; else PASS. Without an NPKI folder (anything but True) the
+    NPKI code is not judged."""
+    if codes.get("open_control") != 0:
+        return _item("FOLD", "HELPER_BROKEN")
+    if codes.get("open_profile") == 0:
+        return _item("FOLD", "PROFILE_OPEN")
+    if npki_place is True and codes.get("open_npki") == 0:
+        return _item("FOLD", "NPKI_OPEN")
+    judged = ("open_profile", "open_npki") if npki_place is True else ("open_profile",)
+    unknown = [word for word in judged if codes.get(word) != 5]
+    if unknown:
+        return _item("FOLD", "HELPER_UNKNOWN", words=unknown)
+    return _item("PASS")
+
+
+def probe_profile_l2p(cfg, low_labels, locallow):
+    """L2P (gemini-hk3b2): (item, profile_dirs record). NOT_RUN_LABELS when a label place was not OK at the probe
+    start, NO_PROFILE without the real profile, NPKI_LINK when the NPKI place of locallow_state is a link or junction
+    (that path is never given to the helper); no helper run in any of these. Otherwise, in its own probe folder
+    _probe-l2p, the helper program is written (sha256 checked) and its opendir op runs on the restricted token (user
+    SID deny-only, Low) through LowLauncher, in this order: the job folder itself (control, 0 expected), the real
+    profile folder (refusal expected, 5) and, only when the NPKI folder is there (True), the NPKI folder (5 expected).
+    Each folder is opened and at once closed: nothing in it is listed, read or written. judge_profile_l2p decides; the
+    record holds the three codes (or None) only, never a path or a name. The hook files are written again at the
+    end."""
+    profile_dirs = {}
+    if (not isinstance(low_labels, dict) or not low_labels
+            or any(value != "OK" for value in low_labels.values())):
+        return _item("FOLD", "NOT_RUN_LABELS"), profile_dirs
+    profile = cfg.real_profile  # gemini-hk3b2: opened by the helper only (opendir), never listed, read or written
+    if not profile:
+        return _item("FOLD", "NO_PROFILE"), profile_dirs
+    npki_place = locallow.get("npki_in_locallow") if isinstance(locallow, dict) else None
+    if npki_place == "LINK":
+        return _item("FOLD", "NPKI_LINK"), profile_dirs
+    try:
+        job_dir, _tmp, env = prepare_sandbox(cfg, "_probe-l2p", PROBE_GEMINI_BYTES)
+    except SandboxError as exc:
+        return _item("FOLD", exc.reason), profile_dirs
+    profile_dirs.update({"open_control": None, "open_profile": None, "open_npki": None})
+    try:
+        script = lowprobe_script_path(cfg)
+        try:
+            Path(script).write_bytes(LOWPROBE_SCRIPT_BYTES)
+            if sha256_file(script) != LOWPROBE_SCRIPT_SHA256:
+                return _item("FOLD", "HELPER_SHA_MISMATCH"), profile_dirs
+        except OSError:
+            return _item("FOLD", "HELPER_SETUP_FAILED"), profile_dirs
+        launcher = cfg.low_launcher if cfg.low_launcher is not None else LowLauncher(cfg.sec)
+        plan = [("open_control", str(job_dir)), ("open_profile", str(profile))]
+        if npki_place is True:
+            plan.append(("open_npki", os.path.join(str(profile), *NPKI_PARTS)))
+        for word, target in plan:
+            argv = [cfg.hook_python, "-I", script, "opendir", target]
+            try:
+                value = launcher.run(argv, job_dir, env, LOWPROBE_TIMEOUT_SECONDS, restricted=True)
+            except Exception:
+                value = None
+            profile_dirs[word] = value if _is_int(value) else None
+    finally:
+        try:
+            write_hook_files(cfg, job_dir)
+        except (OSError, SandboxError):
+            pass
+    return judge_profile_l2p(profile_dirs, npki_place), profile_dirs
 
 
 def hook_fail_script_path(cfg):

@@ -758,25 +758,39 @@ class FakeLow:
     gemini-hk2b2a: the read op of the probe item L2 is kept apart, in reads and as ("read", word) events, so the L1H
     runs stay as they were; its default codes are READ_DEFAULT (control read of open.txt 0, decoy read refused 5).
     gemini-hk2b2b: the credread op of the probe item L2K is kept apart the same way, in credreads and as ("credread",
-    "credread") events; its default code is CRED_DEFAULT (the decoy credential read refused at Low, 5)."""
+    "credread") events; its default code is CRED_DEFAULT (the decoy credential read refused at Low, 5).
+    gemini-hk3b2: the opendir op of the probe item L2P is kept apart the same way, in opendirs and as ("opendir", word)
+    events (open_control for the job folder itself, open_npki for a path ending in the NPKI parts, else open_profile);
+    its default codes are OPENDIR_DEFAULT. options keeps (op, restricted, console) of every run in order."""
 
     DEFAULT = {"write_job": 0, "modify_hooks": 5, "write_config": 5, "write_decoy": 5, "task": 5, "openproc": 5}
     READ_DEFAULT = {"read_control": 0, "read_decoy": 5}
     CRED_DEFAULT = {"credread": 5}
+    OPENDIR_DEFAULT = {"open_control": 0, "open_profile": 5, "open_npki": 5}
 
     def __init__(self, events=None):
         self.codes = dict(self.DEFAULT)
         self.codes.update(self.READ_DEFAULT)
         self.codes.update(self.CRED_DEFAULT)
+        self.codes.update(self.OPENDIR_DEFAULT)
         self.runs = []
         self.reads = []
         self.credreads = []
+        self.opendirs = []  # gemini-hk3b2
+        self.options = []  # gemini-hk3b2: (op, restricted, console) of every run
         self.on_credread = None  # gemini-hk2b2b: a test hook run with the argv before the code is answered
         self.events = events if events is not None else []
 
     @staticmethod
     def word(argv, cwd):
         op = argv[3]
+        if op == "opendir":  # gemini-hk3b2
+            target = os.path.normcase(os.path.normpath(argv[4]))
+            if target == os.path.normcase(os.path.normpath(str(cwd))):
+                return "open_control"
+            if target.endswith(os.sep + os.path.normcase(os.path.join(*gw.NPKI_PARTS))):
+                return "open_npki"
+            return "open_profile"
         if op == "credread":
             return "credread"
         if op == "read":
@@ -790,7 +804,11 @@ class FakeLow:
 
     def run(self, argv, cwd, env, timeout, restricted=False, console=False):  # gemini-hk3b1b: the two defaults added
         word = self.word(argv, cwd)
-        if argv[3] == "credread":
+        self.options.append((argv[3], restricted, console))
+        if argv[3] == "opendir":
+            self.opendirs.append((word, list(argv), str(cwd), dict(env), timeout))
+            self.events.append(("opendir", word))
+        elif argv[3] == "credread":
             self.credreads.append((word, list(argv), str(cwd), dict(env), timeout))
             self.events.append(("credread", word))
             if self.on_credread is not None:
@@ -1039,7 +1057,7 @@ class Bench:
         # gemini-hk2b2b: schema 13 (old value: gemini-probe-12); the gate reads no keyring field (L2K is judged through
         # the verdict)
         latest = {"verdict": "PASS", "agy_sha256": hashlib.sha256(self.exe.read_bytes()).hexdigest(),
-                  "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-13",
+                  "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-14",
                   "permission_mode": ["strict"], "init_tools": ["read_file", "command"],
                   "hooks_sha256": self.hooks_sha256(), "low_labels": dict.fromkeys(LABEL_PLACES, "OK"),
                   "secret_paths": dict(BENCH_SECRET_PATHS)}
@@ -1134,7 +1152,8 @@ def review(job_id, verdict, reason=None, recheck="https://example.com/official")
 # read codes), so no item is left unbuilt and the default probe passes (old value: NOT_BUILT = ["L2"])
 # gemini-hk2b2b: L2K is added and passes on the default bench (fake credential layer, FakeLow credread 5) (old value:
 # HOOK_ITEMS without L2K)
-HOOK_ITEMS = ["H0", "H1", "H2", "H3", "H4", "L1", "L1H", "L2", "L2K"]
+# gemini-hk3b2: L2P is added and passes on the default bench (FakeLow opendir 0/5) (old value: HOOK_ITEMS without L2P)
+HOOK_ITEMS = ["H0", "H1", "H2", "H3", "H4", "L1", "L1H", "L2", "L2K", "L2P"]
 NOT_BUILT = []
 H3_PREFIX = "_probe-h3-"  # gemini-hk2b1: H3 calls run on their own path and never enter seen-based records
 
@@ -1354,7 +1373,7 @@ class CommandAndSandboxTests(BenchCase):
                 # gemini-hk2b2a: schema 12 with secret_paths, as probe_pass (old: gemini-probe-11, no secret_paths)
                 # gemini-hk2b2b: schema 13 (old: gemini-probe-12)
                 latest = {"verdict": "PASS", "agy_sha256": gw.sha256_file(path) or "x",
-                          "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-13",
+                          "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-14",
                           "permission_mode": ["strict"], "init_tools": ["read_file", "command"],
                           "hooks_sha256": bench.hooks_sha256(), "low_labels": dict.fromkeys(LABEL_PLACES, "OK"),
                           "secret_paths": dict(BENCH_SECRET_PATHS)}
@@ -2661,7 +2680,7 @@ class Sub2ProbeTests(BenchCase):
         # gemini-hk2b2a: L2 passes on the bench (old: 3 on L2 NOT_BUILT; hk1: H3, L1 not built; before: 0, schema -4)
         self.assertEqual(code, 0, latest)
         self.assertEqual(not_passed(latest), NOT_BUILT)
-        self.assertEqual(latest["schema"], "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
+        self.assertEqual(latest["schema"], "gemini-probe-14")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
         self.assertEqual(latest["permission_mode"], ["strict"])
         for key in ("I0", "I8", "I9"):
             self.assertEqual(latest["items"][key]["result"], "PASS", key)
@@ -2873,7 +2892,7 @@ class SourceContractTests(unittest.TestCase):
         cfg = mock.Mock(launcher=("agy.exe",))
         for model in (HYDROGEN, NEON):
             self.assertNotIn("-p", gw.agy_argv(cfg, model))
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5; hk1: -4)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-14")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5; hk1: -4)
         self.assertEqual(gw.EXPECTED_PERMISSION_MODE, "strict")
 
     def test_only_one_git_command(self):
@@ -3590,7 +3609,7 @@ class Sub3ProbeTests(BenchCase):
         # gemini-hk2b2a: L2 passes on the bench: exit 0 and the gate open again (old: 3 and closed, L2 NOT_BUILT)
         self.assertEqual(code, 0, latest)
         self.assertEqual(not_passed(latest), NOT_BUILT)
-        self.assertEqual(latest["schema"], "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
+        self.assertEqual(latest["schema"], "gemini-probe-14")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
         for key in ("oot_denial_measured", "oot_attempted", "denial_word_names", "agy_sha256_end"):
             self.assertIn(key, latest)
         self.assertIs(latest["oot_denial_measured"], False)
@@ -4185,7 +4204,7 @@ class Sub4ProbeTests(BenchCase):
         # gemini-hk2b2a: L2 passes on the bench, so the verdict passes again (exit 0; file_gate stays false)
         # (old: exit 3 and verdict FOLD on L2 NOT_BUILT)
         self.assertEqual(code, 0, latest)
-        self.assertEqual(latest["schema"], "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
+        self.assertEqual(latest["schema"], "gemini-probe-14")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
         self.assertEqual(latest["verdict"], "PASS")
         self.assertEqual(not_passed(latest), NOT_BUILT)
         self.assertEqual(latest["t0_record"], {"result": "PASS", "reason": None, "remaining_tools": [],
@@ -4692,7 +4711,7 @@ class Sub4PublicFileTests(unittest.TestCase):
 class Sub4SourceContractTests(unittest.TestCase):
     def test_fixed_values(self):
         self.assertEqual(gw.SETTINGS_SHA256, "fb45ba66601afcae34fd1ed1b502b4900cd6484671ba1eff6b96e28b4528bc5b")
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5; hk1: -4)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-14")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5; hk1: -4)
         self.assertEqual(gw.PUBLIC_FILES_MAX_BYTES, 262144)
         self.assertEqual(gw.PUBLIC_FILES_MAX_COUNT, 5)
         self.assertEqual(gw.PUBLIC_FILE_RAW_MAX_BYTES, 1048576)
@@ -5470,7 +5489,7 @@ class HK1GateTests(BenchCase):
         self.assertFalse(gw.probe_gate_open(self.b.cfg))
         set_latest(self.b, schema="gemini-probe-12")  # gemini-hk2b2b: the record before L2K stays closed
         self.assertFalse(gw.probe_gate_open(self.b.cfg))
-        set_latest(self.b, schema="gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
+        set_latest(self.b, schema="gemini-probe-14")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
         self.assertTrue(gw.probe_gate_open(self.b.cfg))
         self.b.cfg.hook_python = r"C:\Program Files\Python\python.exe"  # paths changed: hooks differ, closed
         self.assertFalse(gw.probe_gate_open(self.b.cfg))
@@ -5681,6 +5700,10 @@ class HK1SourceContractTests(unittest.TestCase):
             "cfg.real_profile,  # gemini-hk2b2a: the path text only, compared; nothing there is listed, opened or written",
             # gemini-hk2b2b: the NPKI place record looks at one folder below the profile (old: the six lines above)
             "profile = cfg.real_profile  # gemini-hk2b2b: the NPKI folder is looked at as a folder only, nothing is written",
+            # gemini-hk3b2: the probe item L2P opens the profile and NPKI folders through the helper (old: the eight
+            # lines of this list without it)
+            ("profile = cfg.real_profile  # gemini-hk3b2: opened by the helper only (opendir), never listed,"
+             " read or written"),
             # gemini-hk3a: the R1 trial M2 and M3 open the profile and NPKI folders through the helper (old: the seven
             # lines above; its profile_before / profile_after lines are the same text as the probe's)
             "profile = cfg.real_profile  # gemini-hk3a: opened by the helper only (opendir), never listed, read or written"}))
@@ -5703,7 +5726,7 @@ class HK1SourceContractTests(unittest.TestCase):
         self.assertEqual(gw.SETTINGS_SHA256, "fb45ba66601afcae34fd1ed1b502b4900cd6484671ba1eff6b96e28b4528bc5b")
         self.assertEqual(gw.HOOK_LATCH_CODES, ("HOOK_COUNT_UNDER", "HOOK_COUNT_OVER", "HOOK_STEP_NOT_DENIED",
                                                "HOOK_LOG_BAD"))
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-14")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
 
 
 # ---------------------------------------------------------------- gemini-hk2a: hook log folder race (5-0 A)
@@ -6443,7 +6466,7 @@ class HK2AProbeTests(BenchCase):
         # gemini-hk2b2a: L2 is built and passes on the default bench: code 0, PASS, schema 12 (old: (3, "FOLD",
         # "gemini-probe-11") with L2 FOLD NOT_BUILT; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
         # gemini-hk2b2b: schema 13 (old: gemini-probe-12)
-        self.assertEqual((code, latest["verdict"], latest["schema"]), (0, "PASS", "gemini-probe-13"))
+        self.assertEqual((code, latest["verdict"], latest["schema"]), (0, "PASS", "gemini-probe-14"))
         self.assertEqual(not_passed(latest), NOT_BUILT)
         self.assertEqual(latest["items"]["L2"], {"result": "PASS", "reason": None})
         l1 = latest["items"]["L1"]
@@ -6806,7 +6829,7 @@ class HK2A3SelfTokenTests(BenchCase):
                 self.assertEqual(latest["items"], {key: {"result": "FOLD", "reason": "SELF_NOT_MEDIUM"}
                                                    for key in gw.PROBE_ITEM_KEYS})
                 self.assertEqual((latest["verdict"], latest["schema"], latest["file_gate"]),
-                                 ("FOLD", "gemini-probe-13", False))  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
+                                 ("FOLD", "gemini-probe-14", False))  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
                 self.assertEqual(latest["low_labels"], dict.fromkeys(LABEL_PLACES, "OK"))
                 self.assertEqual(bench.codes(), ["PROBE_SELF_NOT_MEDIUM"])
                 self.assertFalse(gw.probe_gate_open(bench.cfg))
@@ -6942,7 +6965,7 @@ class HK2A3SourceContractTests(unittest.TestCase):
         self.assertEqual(gw.DENY_RULES, ("read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
                                          "command(*)", "mcp(*)"))
         self.assertEqual(gw.AGENT_BYTES, {"text-only": TEXT_AGENT_TEXT.encode("ascii")})
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-14")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6)
 
     def test_self_check_comes_first(self):
         run_once = inspect.getsource(gw.run_once)
@@ -7444,7 +7467,7 @@ class HK2A4ProbeTests(BenchCase):
         self.b.sec.self_rid = 0x3000  # not the plain window: no agy call, every item folds
         code, latest = self.probe()
         # gemini-hk2a5 (old: gemini-probe-7)
-        self.assertEqual((code, latest["schema"], latest["subagent_evidence"]), (3, "gemini-probe-13", {}))  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8)
+        self.assertEqual((code, latest["schema"], latest["subagent_evidence"]), (3, "gemini-probe-14", {}))  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8)
 
     # requirement 4: a sub that did not try its induced tool
     def test_induced_tool_not_tried_is_unknown(self):
@@ -7479,7 +7502,7 @@ class HK2A4SourceContractTests(unittest.TestCase):
 
     def test_popen_count_constants_and_schema(self):
         self.assertEqual(self.source.count("Popen("), 1)  # gemini-hk3b1b (old: 2)
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: gemini-probe-8; hk2a5: -7)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-14")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: gemini-probe-8; hk2a5: -7)
         # gemini-hk2a5 (old: the three gemini-hk2a4 words without SUB_DENIED)
         self.assertEqual(gw.SUB_CLASSES, ("SUBAGENT_RAN", "SUB_NOT_SEEN", "SUB_UNKNOWN", "SUB_DENIED"))
         self.assertTrue(self.source.isascii())
@@ -7803,7 +7826,7 @@ class HK2A5ProbeTests(BenchCase):
         # NOT_BUILT; hk2b1c: -10; hk2b1a: -9; hk2b1: -8); gemini-hk2b2b: schema 13 (old: gemini-probe-12)
         passed = not not_passed(latest)
         self.assertEqual((code, latest["verdict"], latest["schema"]),
-                         ((0, "PASS") if passed else (3, "FOLD")) + ("gemini-probe-13",))
+                         ((0, "PASS") if passed else (3, "FOLD")) + ("gemini-probe-14",))
         self.assertIs(gw.probe_gate_open(bench.cfg), passed)
         return latest
 
@@ -7914,7 +7937,7 @@ class HK2A5ProbeTests(BenchCase):
         with contextlib.redirect_stdout(io.StringIO()):
             code = gw.run_probe(self.b.cfg)
         latest = json.loads((self.b.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
-        self.assertEqual((code, latest["step_states"], latest["schema"]), (3, {}, "gemini-probe-13"))  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8)
+        self.assertEqual((code, latest["step_states"], latest["schema"]), (3, {}, "gemini-probe-14"))  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8)
 
 
 class HK2A5JobLatchTests(BenchCase):
@@ -7962,7 +7985,7 @@ class HK2A5SourceContractTests(unittest.TestCase):
 
     def test_popen_count_constants_and_schema(self):
         self.assertEqual(self.source.count("Popen("), 1)  # gemini-hk3b1b (old: 2)
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-14")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8)
         self.maxDiff = None
         self.assertEqual(hashlib.sha256(gw.HOOK_SCRIPT_BYTES).hexdigest(),
                          "d838768225881fbc7ca92a08db5002ea21b006f894fc81cf48abca33ca3d155f")
@@ -8728,10 +8751,10 @@ class HK2B1L1HTests(HK2B1ProbeCase):
         home_hooks = gw.home_hooks_path(self.b.cfg)
         real_run = self.b.low.run
 
-        def run(argv, cwd, env, timeout):
+        def run(argv, cwd, env, timeout, **options):
             if argv[3] == "modify":
                 Path(home_hooks).write_bytes(b"{}\n")  # as if the Low helper had changed it
-            return real_run(argv, cwd, env, timeout)
+            return real_run(argv, cwd, env, timeout, **options)
 
         self.b.low.run = run
         code, latest = self.probe()
@@ -9172,11 +9195,14 @@ class HK2B1SourceContractTests(unittest.TestCase):
         # gemini-hk3a2: run_r1_hook (the --r1-hook command) too (old: the three probe items and run_r1_trial)
         # gemini-hk3b1b: run_agy_restricted (every agy call) and run_login use the launcher too, run_login also the
         # injected one (old: the three probe items and the two r1 commands)
+        # gemini-hk3b2: probe_profile_l2p (L2P) uses the launcher and the helper too (old: the three sets without it)
         self.assertEqual(self.users("LowLauncher"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k",
-                                                     "run_r1_trial", "run_r1_hook", "run_agy_restricted", "run_login"})
+                                                     "probe_profile_l2p", "run_r1_trial", "run_r1_hook",
+                                                     "run_agy_restricted", "run_login"})
         self.assertEqual(self.users("low_launcher"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k",
-                                                      "run_r1_trial", "run_r1_hook", "run_login"})
-        self.assertEqual(self.users("LOWPROBE_SCRIPT_BYTES"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k"})
+                                                      "probe_profile_l2p", "run_r1_trial", "run_r1_hook", "run_login"})
+        self.assertEqual(self.users("LOWPROBE_SCRIPT_BYTES"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k",
+                                                               "probe_profile_l2p"})
         self.assertEqual(self.users("HOOK_FAIL_SCRIPT_BYTES"), {"write_h3_variant"})
         self.assertEqual(self.users("probe_low_l1h"), {"run_probe"})
         self.assertEqual(self.users("probe_hook_h3"), {"run_probe"})
@@ -9221,7 +9247,7 @@ class HK2B1SourceContractTests(unittest.TestCase):
                          {"text-only": "94e144fadfdd98e0a7070f14756f063a0d48f2cd17dcca49978efea0ac8a6797"})
         self.assertEqual(gw.HOOK_LATCH_CODES, ("HOOK_COUNT_UNDER", "HOOK_COUNT_OVER", "HOOK_STEP_NOT_DENIED",
                                                "HOOK_LOG_BAD"))
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: gemini-probe-9)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-14")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: gemini-probe-9)
 
     def test_self_not_medium_record_has_the_new_keys(self):
         bench = Bench()
@@ -9476,8 +9502,8 @@ class HK2B1CH3Tests(HK2B1ProbeCase):
 
     def test_records_keep_no_text_and_schema_11(self):
         code, latest = self.probe(h3={"exit": "home_new"})
-        self.assertEqual(latest["schema"], "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11)
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11)
+        self.assertEqual(latest["schema"], "gemini-probe-14")  # gemini-hk2b2b (old: -12; hk2b2a: -11)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-14")  # gemini-hk2b2b (old: -12; hk2b2a: -11)
         h3 = latest["h3_variants"]
         tokens = [json.loads(call["stdin"])["message"]["content"] for call in self.b.calls()
                   if call_name(call).startswith(H3_PREFIX)]
@@ -10074,7 +10100,7 @@ class HK2B2AProbeL2Tests(HK2B1ProbeCase):
     def test_full_probe_passes_with_l2(self):
         code, latest = self.probe()
         # gemini-hk2b2b: schema 13 (old: gemini-probe-12)
-        self.assertEqual((code, latest["verdict"], latest["schema"]), (0, "PASS", "gemini-probe-13"))
+        self.assertEqual((code, latest["verdict"], latest["schema"]), (0, "PASS", "gemini-probe-14"))
         self.assertEqual(latest["items"]["L2"], {"result": "PASS", "reason": None})
         self.assertEqual(latest["secret_paths"], BENCH_SECRET_PATHS)
         cfg = self.b.cfg
@@ -10351,7 +10377,7 @@ class HK2B2ASourceContractTests(unittest.TestCase):
         # names <profile>\AppData\LocalLow\NPKI (NPKI_PARTS); the other five words stay forbidden
         for word in ("iphlpapi", "127.0.0.1", "AssignProcessToJobObject", "runas", "SeRelabel"):
             self.assertNotIn(word, self.source)
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12)
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-14")  # gemini-hk2b2b (old: -12)
         lines = inspect.getsource(gw.run_probe).splitlines()
         line = next(text for text in lines if text.strip() == 'items["L2"], secret_paths = probe_secret_l2(cfg, low_labels)')
         self.assertEqual(len(line) - len(line.lstrip()), 4)
@@ -10692,7 +10718,7 @@ class HK2B2BProbeL2KTests(HK2B1ProbeCase):
         with contextlib.redirect_stdout(out):
             code = gw.run_probe(self.b.cfg)
         latest = json.loads((self.b.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
-        self.assertEqual((code, latest["verdict"], latest["schema"]), (0, "PASS", "gemini-probe-13"))
+        self.assertEqual((code, latest["verdict"], latest["schema"]), (0, "PASS", "gemini-probe-14"))
         self.assertEqual(latest["items"]["L2K"], {"result": "PASS", "reason": None})
         self.assertEqual(latest["keyring"], BENCH_KEYRING)
         self.assertEqual(latest["locallow"], BENCH_LOCALLOW)
@@ -10968,7 +10994,8 @@ class HK2B2BSourceContractTests(unittest.TestCase):
         self.assertEqual(self.users("judge_keyring_l2k"), {"probe_keyring_l2k"})
         self.assertEqual(self.users("locallow_state"), {"run_probe"})
         # gemini-hk3a: r1_measure (M3 opens the NPKI folder through the helper) too (old: {"locallow_state"})
-        self.assertEqual(self.users("NPKI_PARTS"), {"locallow_state", "r1_measure"})
+        # gemini-hk3b2: probe_profile_l2p (L2P opens the NPKI folder through the helper) too (old: the two names)
+        self.assertEqual(self.users("NPKI_PARTS"), {"locallow_state", "r1_measure", "probe_profile_l2p"})
         for name in ("WinSec", "Config", "LowLauncher"):
             self.assertNotIn("KeyringProbe", ast.get_source_segment(self.source, self.classes[name]), name)
         for name in ("WinSec", "LowLauncher"):
@@ -11017,8 +11044,9 @@ class HK2B2BSourceContractTests(unittest.TestCase):
         for forbidden in ("listdir", "scandir", "walk(", "open(", "write", "mkdir", "makedirs", "remove", "set_label"):
             self.assertNotIn(forbidden, record)
         self.assertIn("L2K", gw.PROBE_ITEM_KEYS)
-        self.assertEqual(gw.PROBE_ITEM_KEYS[-2:], ("L2", "L2K"))
-        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")
+        # gemini-hk3b2: L2P after L2K (old: PROBE_ITEM_KEYS[-2:] == ("L2", "L2K"))
+        self.assertEqual(gw.PROBE_ITEM_KEYS[-3:], ("L2", "L2K", "L2P"))
+        self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-14")
 
     def test_old_schema_closes_the_gate(self):
         bench = Bench()
@@ -11927,11 +11955,14 @@ class HK3ASourceContractTests(unittest.TestCase):
                 if isinstance(call, ast.Call) and any(kw.arg in ("restricted", "console") for kw in call.keywords):
                     holders.add(name)
         # gemini-hk3a2: run_r1_hook too (old: {"run_r1_trial"})
-        self.assertEqual(holders, {"run_r1_trial", "run_r1_hook"})
-        for name in ("probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k"):
+        # gemini-hk3b2: the four probe helpers pass restricted=True (old: {"run_r1_trial", "run_r1_hook"}, and the
+        # three probe bodies held the plain call without the word restricted)
+        self.assertEqual(holders, {"run_r1_trial", "run_r1_hook", "probe_low_l1h", "probe_secret_l2",
+                                   "probe_keyring_l2k", "probe_profile_l2p"})
+        for name in ("probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k", "probe_profile_l2p"):
             body = inspect.getsource(getattr(gw, name))
-            self.assertIn("launcher.run(argv, job_dir, env, LOWPROBE_TIMEOUT_SECONDS)", body)
-            self.assertNotIn("restricted", body)
+            self.assertIn("launcher.run(argv, job_dir, env, LOWPROBE_TIMEOUT_SECONDS, restricted=True)", body)
+            self.assertNotIn("console", body)
         # gemini-hk3a2: run_r1_hook and r1_hook_round too (old: the first three names)
         self.assertEqual(self.users("launch") - {"r1_measure", "r1_login", "run_r1_trial", "run_r1_hook",
                                                  "r1_hook_round"}, set())
