@@ -751,3 +751,27 @@ I11 하위 항목(`oot_denial_measured` false):
 갈림(설계 `gemini-keyring-close-design-2026-12-07.md` 6절, hk3b 초안 확정 조건): ② M1·M2·M3 거부 그대로 = 충족 · ③ m9 0회차 0 = 충족 · ① h2_restricted = h2_low = 판독 불가, 대신 1번 간접 확인. → **hk3b로 간다**. 훅 실행의 직접 확인은 따로 재측정(새 개발 + 사장 로그인)하지 않고, hk3b의 점검(-Probe)이 운영 조건(제한 토큰)에서 훅 표지를 판정하게 한다 — 안 돌면 점검 FOLD로 관문이 닫힌다(안전 쪽 멈춤).
 
 검토 완결(30): 원문 확인(두 json 전 칸, 사장 결과 줄 2개, agy 기록 세 파일의 'secret|credential|authenticat|denied|hook'·'fail|denied' 줄) · 미확인 2(Low agy가 파일을 지운 동작의 정확한 조건, 제한 agy 훅 표지 직접 수) · 자료 시점 2026-12-08 15:01 KST. 조언 생략(측정값 기계적 판독, 갈림 기준은 hk3b 초안에 미리 고정).
+
+## 31. hk3b1b 병합(dd29266) 뒤 제한 토큰 점검 판독 (사장 실행 2026-12-08 19:21 KST, 판독 19:3x KST)
+
+hk3b1(16:18 BLOCKED, 기존 단언 4곳이 허용 목록 밖) → hk3b1b(같은 내용 + 허용 목록 4곳, 16:20 큐, 17:35 READY, Judge 1회 PASS, 시험 4,778→4,815, 새 실패 0) → 사장 병합 19:21 dd29266(ff).
+
+원문: `workspace/outputs/gemini/probe/20261208-192144.json`(gemini-probe-13), `workspace/outputs/gemini/logs/20261208.log` 8~11행, 비교 `probe/20261207-080853.json`.
+
+| 칸 | 값 | 읽기 |
+|---|---|---|
+| 로그인(-Login) | 19:21:02 `LOGIN_INTEGRITY state=LOW_rid=0x1000_restricted=True`, 19:21:44 `LOGIN_END exit=0` | 제한 토큰 대화형 로그인 됨 |
+| 전체 판정 | FOLD, 막은 항목 L2K 하나(`SECRET_KEYRING_OPEN`) | 기대값(L2K 보조는 아직 Low, hk3b2 몫). 12/7 08:08 점검과 같은 모양 |
+| H0~H4 | 모두 PASS, H0 호출마다 home·job 훅 `invoke`·`session` 표지 | **제한 토큰 agy에서 훅이 직접 돈다** — 30절 미확인 2의 둘째(훅 표지 직접 수)가 채워짐 |
+| I0~I11 | 모두 PASS(I2 모델 2개 SUCCESS, I6 integrity 8192는 I6 대조 길) | 작업 조건 그대로 |
+| L1·L1H·L2 | PASS, integrity 17회 모두 4096·`LOW` | NOT_RESTRICTED가 NOT_LOW보다 먼저 갈리므로 `LOW` = 제한 확인 통과 |
+| helper | write_job 0, modify_hooks·write_config·write_decoy·task 5, openproc 0 | openproc 열림 그대로(procrisk, 기록만) |
+| agy sha256 | 시작·끝 같음, 1.5.22 | 바뀜 없음 |
+
+판독:
+1. 운영 길(작업·점검·로그인)이 모두 제한 토큰으로 돌고, 그 조건에서 훅·Low 라벨·점검 항목이 모두 통과했다. 안 R1의 남은 확인(훅 직접 실행)이 운영 조건에서 확인됐다.
+2. 남은 FOLD는 L2K(키링 보조가 Low라서 키링을 열 수 있음) 하나다. 이것은 agy 쪽 키링 노출이 아니라 점검 보조의 토큰 문제이고, hk3b2(L1H·L2·L2K 보조를 제한 토큰으로, L2P 추가)에서 닫는다.
+
+다음: hk3b2 지시문 → 큐(다른 개발 큐와 순서 맞춤) → 병합 → -Probe 전체 PASS 확인 → 사장 손으로 옛 키링 토큰 정리 → C9 사전 등록 + 교차 검토 → 켜기 카드.
+
+검토 완결(31): 원문 확인(probe json items 전 칸·integrity·hook_calls·helper·keyring, 로그 4줄) · 미확인 0(이 판독 범위) · 자료 시점 2026-12-08 19:21 KST. 조언 생략(기대값을 보고서 123~137행에 미리 고정, 기계적 판독).
