@@ -144,8 +144,10 @@ Precedence (summary of constitution section 1 items 1-4; the last two places fol
 ## Session hygiene (투자_V2 setup guide, apply automatically)
 - Model and effort: Ask the user to restart only when authority/limit
   or Judge work runs on a non-Opus model; otherwise proceed (redesign 2026-10-10). Never suggest switching model
-  mid-session (it rebuilds the prompt cache). Effort may change mid-session only in Claude Code on Opus 5.5 /
-  Sonnet 5.5 (`/effort`, cache kept); elsewhere restart (docs/claude/prompt-caching-review-2026-10-09.md).
+  mid-session (it rebuilds the prompt cache); an automatic model fallback also counts as a switch (the session
+  continues on the fallback model). Effort may change mid-session in Claude Code on Fable 5.1+, Opus 5.5,
+  Sonnet 5.5 and Haiku 5.5 with a subscription or API key (`/effort`, cache kept; Fable needs v2.1.260+);
+  elsewhere restart (docs/claude/prompt-caching-review-2026-10-09.md, docs/claude/token-tips-review-2026-12-04.md).
 - Before multi-file edits, present a plan first (or ask the user to press Shift+Tab for plan mode).
 - Manual route (authority/limit changes, pipeline-protected paths such as tools/**, .claude/**, CLAUDE.md, AGENTS.md, .gitignore, or a
   stopped pipeline run): Builder in a worktree (claude --worktree <name>), then a Judge in a separate session that never edits files.
