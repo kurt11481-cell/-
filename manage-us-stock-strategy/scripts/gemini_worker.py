@@ -1377,7 +1377,11 @@ class LowLauncher:
     anything else ends the child (TokenHasRestrictions alone also holds for a UAC filtered plain token, so it is never
     enough). The values are kept in last_facts. console=True (gemini-hk3a2: with the restricted or the plain Low token;
     the token steps are the same as without it) drops only DETACHED_PROCESS, so the child shares the caller's console;
-    handles are still not inherited and no standard handle is given."""
+    handles are still not inherited and no standard handle is given.
+    gemini-hk3a5: the restricted token's default DACL is set to the logon SID and SYSTEM
+    (GENERIC_ALL) right after it is made, so objects the child makes (pipes for its own
+    children) are open to its own token; the owner is unchanged; when this fails nothing
+    is started."""
 
     CREATE_SUSPENDED = 0x4
     DETACHED_PROCESS = 0x8
@@ -1397,6 +1401,11 @@ class LowLauncher:
     LOW_SID = "S-1-16-4096"
     WAIT_OBJECT_0 = 0
     TOKEN_INFO_MAX = 4096
+    TOKEN_LOGON_SID = 28  # gemini-hk3a5: the default DACL of the restricted token (logon SID and SYSTEM)
+    TOKEN_DEFAULT_DACL = 6
+    ACL_REVISION = 2
+    GENERIC_ALL = 0x10000000
+    SYSTEM_SID = "S-1-5-18"
     FACT_KEYS = ("has_restrictions", "user_attributes", "user_enabled", "level")
 
     _UNSET = object()
@@ -1615,6 +1624,22 @@ class LowLauncher:
             self._member = advapi.CheckTokenMembership
             self._member.argtypes = [handle, void_p, ctypes.POINTER(bool_t)]
             self._member.restype = bool_t
+            # gemini-hk3a5: the default DACL of the restricted token (TokenLogonSid, ACL, TokenDefaultDacl)
+
+            class TokenGroupsOne(ctypes.Structure):
+                _fields_ = [("GroupCount", dword), ("Groups", SidAndAttributes * 1)]
+
+            class DefaultDaclInfo(ctypes.Structure):
+                _fields_ = [("DefaultDacl", void_p)]
+
+            self._token_groups = TokenGroupsOne
+            self._default_dacl = DefaultDaclInfo
+            self._init_acl = advapi.InitializeAcl
+            self._init_acl.argtypes = [void_p, dword, dword]
+            self._init_acl.restype = bool_t
+            self._add_allowed = advapi.AddAccessAllowedAce
+            self._add_allowed.argtypes = [void_p, dword, dword, void_p]
+            self._add_allowed.restype = bool_t
 
         def _token_user(self, token):
             """(buffer, user SID address, attributes) of TokenUser, or None. The SID lives inside the buffer."""
@@ -1633,7 +1658,9 @@ class LowLauncher:
 
         def restrict_user(self, token):
             """gemini-hk3a: CreateRestrictedToken(token, 0, 1, [user SID, attributes 0], 0, NULL, 0, NULL): a new
-            primary token with the user SID deny-only; other groups, privileges and restricting SIDs untouched."""
+            primary token with the user SID deny-only; other groups, privileges and restricting SIDs untouched.
+            gemini-hk3a5: then its default DACL is set (_logon_default_dacl); when that is not done the new handle is
+            closed and None is given (nothing is started)."""
             ct = self._ct
             user = self._token_user(token)
             if user is None:
@@ -1647,7 +1674,54 @@ class LowLauncher:
             del buffer
             if not done or not new.value:
                 return None
+            try:
+                ready = self._logon_default_dacl(new.value) is True
+            except Exception:
+                ready = False
+            if not ready:
+                self._close(new.value)
+                return None
             return new.value
+
+        def _logon_default_dacl(self, token):
+            """gemini-hk3a5: the default DACL of token set to two allow entries, GENERIC_ALL each: the logon SID
+            (GetTokenInformation TokenLogonSid, exactly one group) and SYSTEM (ConvertStringSidToSidW, LocalFree at
+            the end). InitializeAcl, AddAccessAllowedAce twice, SetTokenInformation TokenDefaultDacl. True only when
+            it was set; False on any failure or error. The owner and every other part of the token stay as they are;
+            no SID value is kept or shown."""
+            ct = self._ct
+            system = ct.c_void_p()
+            try:
+                size = self._wt.DWORD(0)
+                self._token_info(token, LowLauncher.TOKEN_LOGON_SID, None, 0, ct.byref(size))
+                if not ct.sizeof(self._token_groups) <= size.value <= LowLauncher.TOKEN_INFO_MAX:
+                    return False
+                groups = ct.create_string_buffer(size.value)
+                if not self._token_info(token, LowLauncher.TOKEN_LOGON_SID, groups, size, ct.byref(size)):
+                    return False
+                found = ct.cast(groups, ct.POINTER(self._token_groups)).contents
+                if found.GroupCount != 1 or not found.Groups[0].Sid:
+                    return False
+                logon = found.Groups[0].Sid  # an address inside groups, kept alive below
+                if not self._string_sid(LowLauncher.SYSTEM_SID, ct.byref(system)) or not system.value:
+                    return False
+                acl_size = (8 + 2 * 8 + self._sid_length(logon) + self._sid_length(system.value) + 3) & ~3
+                acl = ct.create_string_buffer(acl_size)
+                if not self._init_acl(acl, acl_size, LowLauncher.ACL_REVISION):
+                    return False
+                for sid in (logon, system.value):
+                    if not self._add_allowed(acl, LowLauncher.ACL_REVISION, LowLauncher.GENERIC_ALL, sid):
+                        return False
+                info = self._default_dacl()
+                info.DefaultDacl = ct.addressof(acl)
+                done = self._set_info(token, LowLauncher.TOKEN_DEFAULT_DACL, ct.byref(info), ct.sizeof(info))
+                del groups, acl
+                return bool(done)
+            except Exception:
+                return False
+            finally:
+                if system.value:
+                    self._local_free(system)
 
         def _token_facts(self, process):
             """has_restrictions, user_attributes and user_enabled of the token of process (None each when not read)."""
@@ -6283,6 +6357,11 @@ R1TRIAL_HOME_READ_MAX = 20
 R1TRIAL_BLOB_NAME = "r1-blob.bin"
 R1TRIAL_FILE_VAR = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
 R1TRIAL_NAME_HIDDEN = "NAME_HIDDEN"
+# gemini-hk3a5: the one fixed prompt of the measurement agy runs (agy -p: answers once and exits, no typing); never
+# job or user text, and only r1_login and r1_hook_round use it
+R1_PRINT_PROMPT = "hi"
+R1_PRINT_ARGS = ("-p", R1_PRINT_PROMPT)
+R1_PRINT_TIMEOUT_SECONDS = 180
 R1TRIAL_KEYS = ("m1", "m1_low", "m1_cleanup", "m2", "m2_low", "m3", "m3_reason", "m4", "m4_low", "m5_file", "m5_dir",
                 "m5_rename", "m5_tmp_file", "m5_home_file", "m5_home", "m5_home_read", "m5_settings", "m5_hooks", "m6",
                 "m6_low", "m6_con", "m7_spawn", "m7_spawn_low", "m7_script", "m8_lock", "m8_self", "m8_make", "m8_open",
@@ -6506,10 +6585,18 @@ def r1_measure(cfg, helper, launch, job_dir, tmp_dir, record):
 
 
 def r1_login(cfg, launch, env, ask):
-    """M9 (the user's hand): round 1 login with the restricted token and the shared console, then (exit 0 only) the
-    check start and the user's y/n; round 2 with the file storage variable only when round 1 was answered y. Each
-    round records the home files that appeared or changed (relative path and size only)."""
-    rounds = []
+    """M9: first the print check (round 0, no typing): agy -p with the restricted token and the shared console, once;
+    its exit code is always the first entry (check_exit) and 0 ends M9 there (no interactive run, no question). Only
+    when it is not 0 (the user's hand): round 1 login with the restricted token and the shared console, then (exit 0
+    only) the check start and the user's y/n; round 2 with the file storage variable only when round 1 was answered
+    y. Each round records the home files that appeared or changed (relative path and size only)."""
+    before = r1_home_snapshot(cfg)
+    print("gemini-r1-trial PRINT round=0: no typing needed; agy answers once and exits")
+    printed = launch(list(cfg.launcher) + list(R1_PRINT_ARGS), True, True, R1_PRINT_TIMEOUT_SECONDS, dict(env))
+    rounds = [{"round": 0, "var": None, "login_exit": None, "check_exit": printed, "asked_again": None,
+               "changed": r1_home_changes(cfg, before, r1_home_snapshot(cfg))}]
+    if printed == 0:
+        return rounds
     for number, extra in ((1, None), (2, {R1TRIAL_FILE_VAR: "true"})):
         if extra is not None and (not rounds or rounds[-1]["asked_again"] != "y"):
             break
@@ -6535,8 +6622,9 @@ def r1_login(cfg, launch, env, ask):
 def run_r1_trial(cfg, ask=None):
     """--r1-trial (gemini-hk3a): the user's plain PowerShell, once. Checks first (STOP file 2, not a plain Medium window
     3, nothing written; a label place not OK: record NOT_RUN_LABELS and nothing started), then its own sandbox
-    _r1-trial and the helper written there (sha256 checked), then M1 to M8, the record written once, M9 and the record
-    written again. The hook files are written again at the end, as after the probe items. The decoy name, the Windows
+    _r1-trial and the helper written there (sha256 checked), then M1 to M8, the record written once, M9 (the print
+    check first; the interactive login rounds only when it is not 0) and the record written again. The hook files are
+    written again at the end, as after the probe items. The decoy name, the Windows
     user name and the user SID never reach the record, a log line or the result line."""
     now = cfg.clock()
     if (cfg.repo_root / STOP_REL).exists():
@@ -6698,19 +6786,20 @@ def r1_hook_stop(cfg, now, path, record, status, reason=None):
 
 
 def r1_hook_round(cfg, launch, record, name, restricted):
-    """One H2 round (the user's hand): the sandbox made again under the same name (fresh hook files and run marker, an
-    empty hook log place), the prompt line, agy with the shared console for up to R1HOOK_TIMEOUT_SECONDS, then the
-    marker line counts. Gives the job folder, or None when the sandbox was refused (nothing started, the reason word
-    kept). launch(argv, restricted, console, timeout, cwd, env) gives an exit code or None."""
+    """One H2 round (no typing): the sandbox made again under the same name (fresh hook files and run marker, an
+    empty hook log place), the notice line, agy -p with the one fixed prompt (R1_PRINT_ARGS) and the shared console
+    for up to R1HOOK_TIMEOUT_SECONDS, then the marker line counts. Gives the job folder, or None when the sandbox was
+    refused (nothing started, the reason word kept). launch(argv, restricted, console, timeout, cwd, env) gives an
+    exit code or None."""
     key = "h2_" + name
     try:
         job_dir, _tmp_dir, env = prepare_sandbox(cfg, R1TRIAL_NAME, PROBE_GEMINI_BYTES)
     except SandboxError as exc:
         record[key + "_reason"] = exc.reason
         return None
-    print("gemini-r1-hook AGY round=%s: when the prompt shows, type hi and press Enter, wait for the answer (about 10 "
-          "seconds), then type /quit (answer Yes if asked to trust the folder)" % name)
-    record[key + "_exit"] = launch(list(cfg.launcher), restricted, True, R1HOOK_TIMEOUT_SECONDS, job_dir, env)
+    print("gemini-r1-hook AGY round=%s: no typing needed; agy answers once and exits (about 30 seconds)" % name)
+    argv = list(cfg.launcher) + list(R1_PRINT_ARGS)
+    record[key + "_exit"] = launch(argv, restricted, True, R1HOOK_TIMEOUT_SECONDS, job_dir, env)
     marks, pres = read_hook_logs(job_dir)
     record[key] = r1_hook_counts(marks, pres)
     return job_dir
@@ -6722,8 +6811,9 @@ def run_r1_hook(cfg, ask=None):
     started; then the sandbox _r1-trial and the helper written there, sha256 checked). H1: the helper spawn of the hook
     python with the restricted token and the shared console, restricted detached, plain Low detached and plain Low with
     the shared console; H0: the restricted helper opens the hook program and makes a file in the job folder. The record
-    is written once, then H2: agy with the shared console, plain Low first, then restricted, each after a fresh
-    sandbox, and the record written again. The hook files are written again at the end. Only exit codes, counts and
+    is written once, then H2: agy -p with the one fixed prompt (no typing) and the shared console, plain Low first,
+    then restricted, each after a fresh sandbox, and the record written again. The hook files are written again at
+    the end. Only exit codes, counts and
     token facts are kept: no marker value, user name, user SID or login file content. ask is not used (no question is
     asked; the same call form as run_r1_trial)."""
     now = cfg.clock()

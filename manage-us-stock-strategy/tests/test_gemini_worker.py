@@ -11123,6 +11123,8 @@ class HK3ALauncherTests(unittest.TestCase):
         api._sid_and_attributes = SidAndAttributes
         api._token_user = lambda token: (b"buffer", 0x1234, 0)
         api._restrict = restrict
+        api._logon_default_dacl = lambda token: True  # gemini-hk3a5: the default DACL step (old: not set)
+        api._close = lambda handle: True
         self.assertEqual(api.restrict_user(11), 77)
         self.assertEqual(seen, [(11, 0, 1, 0x1234, 0, 0, None, 0, None)])
         api._token_user = lambda token: None
@@ -11423,7 +11425,9 @@ class FakeR1Launcher:
     """Fake launcher of the R1 trial: starts nothing. Each run is kept as a dict (word, place, argv, cwd, env, timeout,
     restricted, console); the code is looked up in codes by (word, place, restricted, console), (word, place,
     restricted), (word, restricted, console), (word, restricted), else DEFAULT (restricted: the keyring, profile and
-    process opens refused 5, everything else 0; plain Low: 0). on_run runs first with the run dict."""
+    process opens refused 5, everything else 0; plain Low: 0). on_run runs first with the run dict. An agy run that
+    ends with -p hi (gemini-hk3a5) is the word login at the place print, so ("login", "print", True) sets its code
+    alone."""
 
     REFUSED = ("credread", "opendir", "openproc")
 
@@ -11446,6 +11450,8 @@ class FakeR1Launcher:
             if argv[3] in ("mkfile", "mkdir", "rename"):
                 return argv[3], os.path.basename(os.path.dirname(target))
             return argv[3], os.path.basename(target)
+        if argv[-2:] == ["-p", "hi"]:  # gemini-hk3a5: agy -p (old: every other argv was ("login", ""))
+            return "login", "print"
         return "login", ""
 
     def run(self, argv, cwd, env, timeout, restricted=False, console=False):
@@ -11545,10 +11551,11 @@ class HK3ATrialTests(BenchCase):
         self.assertEqual(reads, min(home_files, gw.R1TRIAL_HOME_READ_MAX))
         self.assertTrue(reads > 0)
         self.assertEqual(record["m5_home_read"], {"n": reads, "denied": 0, "codes": []})
+        # gemini-hk3a5: the print check (round 0) gives 0, so M9 ends there (old: login and check, round 1 entry)
         self.assertEqual(self.low.words(), R1_ORDER + [("openread", True, False)] * reads + R1_ORDER_TAIL
-                         + [("login", True, True), ("login", True, True)])
-        self.assertEqual(record["m9"], [{"round": 1, "var": None, "login_exit": 0, "check_exit": 0,
-                                         "asked_again": "n", "changed": []}])
+                         + [("login", True, True)])
+        self.assertEqual(record["m9"], [{"round": 0, "var": None, "login_exit": None, "check_exit": 0,
+                                         "asked_again": None, "changed": []}])
         self.assertEqual(record["profile_changed"], False)
         self.assertEqual(made, [True])
         self.assertFalse((self.b.work / "home" / "_r1-trial").exists())
@@ -11561,9 +11568,10 @@ class HK3ATrialTests(BenchCase):
         for run in self.low.runs:
             self.assertEqual(run["cwd"], str(self.job_dir()))
             self.assertEqual(run["env"], env)
-            self.assertEqual(run["timeout"], 900 if run["word"] == "login" else 60)
+            # gemini-hk3a5: the print check, 180 seconds and agy -p hi (old: login 900, argv list(cfg.launcher))
+            self.assertEqual(run["timeout"], 180 if run["word"] == "login" else 60)
             if run["word"] == "login":
-                self.assertEqual(run["argv"], list(self.b.cfg.launcher))
+                self.assertEqual((run["place"], run["argv"]), ("print", list(self.b.cfg.launcher) + ["-p", "hi"]))
             elif run["word"] == "version":
                 self.assertEqual(run["argv"], [str(self.b.exe), "--version"])
             else:
@@ -11580,12 +11588,10 @@ class HK3ATrialTests(BenchCase):
         self.assertEqual({run["argv"][4] for run in self.low.runs if run["word"] == "spawn"}, {HOOK_PYTHON})
         # result line, log and record hold no decoy name, user name or path; probe record, gate and state untouched
         self.assertEqual(lines[-1], "gemini-r1-trial DONE m1=5/0 m2=5/0 m4=5/0 m5=0/0/0/0/0/5 m6=0/0/0 "
-                                    "m7=3221225794/0/0 m8=0/0/0/0/0 m9=0,0,n")
-        self.assertEqual(lines[:2], ["gemini-r1-trial LOGIN round=1: sign in with the same Google account in the "
-                                     "browser, then type /quit",
-                                     "gemini-r1-trial CHECK round=1: if it asks to sign in again, do not sign in; "
-                                     "type /quit"])
-        self.assertEqual(self.asked, ["asked to sign in again? (y/n) "])
+                                    "m7=3221225794/0/0 m8=0/0/0/0/0 m9=-,0,-")
+        # gemini-hk3a5: one print notice, no question (old: the LOGIN and CHECK lines and the y/n question)
+        self.assertEqual(lines[:-1], ["gemini-r1-trial PRINT round=0: no typing needed; agy answers once and exits"])
+        self.assertEqual(self.asked, [])
         text = self.record_path().read_text(encoding="utf-8") + "\n".join(lines) + "\n".join(self.b.log_lines())
         for word in (self.b.keyring.target, gw.KEYRING_TARGET_PREFIX, FAKE_USER, str(self.b.profile), "S-1-5-"):
             self.assertNotIn(word, text)
@@ -11669,20 +11675,23 @@ class HK3ATrialTests(BenchCase):
 
     def test_round_two_only_after_yes(self):
         self.answers = ["y", "maybe"]
+        self.low.codes[("login", "print", True)] = 1  # gemini-hk3a5: the print check not 0, so the old rounds follow
         code, lines = self.trial()
         record = self.record()
         self.assertEqual(code, 0)
+        # gemini-hk3a5: the round 0 entry first (old: rounds 1 and 2 only)
         self.assertEqual([(entry["round"], entry["var"], entry["login_exit"], entry["check_exit"], entry["asked_again"])
                           for entry in record["m9"]],
-                         [(1, None, 0, 0, "y"), (2, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true", 0, 0, "unknown")])
-        logins = [run for run in self.low.runs if run["word"] == "login"]
+                         [(0, None, None, 1, None), (1, None, 0, 0, "y"),
+                          (2, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true", 0, 0, "unknown")])
+        logins = [run for run in self.low.runs if run["word"] == "login" and run["place"] != "print"]
         self.assertEqual(len(logins), 4)
         self.assertTrue(all(run["restricted"] and run["console"] for run in logins))
         self.assertNotIn("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", logins[0]["env"])
         self.assertNotIn("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", logins[1]["env"])
         self.assertEqual(logins[2]["env"]["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"], "true")
         self.assertEqual(logins[3]["env"], logins[2]["env"])
-        self.assertEqual(lines[-1].split(" ")[-1], "m9=0,0,y/0,0,unknown")
+        self.assertEqual(lines[-1].split(" ")[-1], "m9=-,1,-/0,0,y/0,0,unknown")  # gemini-hk3a5 (old: m9=0,0,y/...)
         self.assertIn("gemini-r1-trial LOGIN round=2: sign in with the same Google account in the browser, then type "
                       "/quit", lines)
 
@@ -11695,9 +11704,12 @@ class HK3ATrialTests(BenchCase):
                 self.answers = ["y"]
                 code, lines = self.trial()
                 record = self.record()
-                self.assertEqual(record["m9"], [{"round": 1, "var": None, "login_exit": value, "check_exit": None,
+                # gemini-hk3a5: the print check takes the same code first (old: the round 1 entry only, one login)
+                self.assertEqual(record["m9"], [{"round": 0, "var": None, "login_exit": None, "check_exit": value,
+                                                 "asked_again": None, "changed": []},
+                                                {"round": 1, "var": None, "login_exit": value, "check_exit": None,
                                                  "asked_again": None, "changed": []}])
-                self.assertEqual([run["word"] for run in self.low.runs].count("login"), 1)
+                self.assertEqual([run["word"] for run in self.low.runs].count("login"), 2)
                 self.assertEqual(self.asked, [])
                 self.assertNotIn("CHECK", "\n".join(lines))
 
@@ -12032,8 +12044,8 @@ class HK3A2HookTests(BenchCase):
         for run in self.low.runs:
             self.assertEqual((run["cwd"], run["env"]), (str(self.job_dir()), env))
             self.assertEqual(run["timeout"], 300 if run["word"] == "login" else 60)
-            if run["word"] == "login":
-                self.assertEqual(run["argv"], list(self.b.cfg.launcher))
+            if run["word"] == "login":  # gemini-hk3a5: agy -p hi (old: list(cfg.launcher))
+                self.assertEqual(run["argv"], list(self.b.cfg.launcher) + ["-p", "hi"])
             else:
                 self.assertEqual(run["argv"][:3], [HOOK_PYTHON, "-I", script])
         self.assertEqual([run["argv"][3:] for run in self.low.runs[:6]],
@@ -12042,12 +12054,11 @@ class HK3A2HookTests(BenchCase):
         # each H2 round: a fresh sandbox (no hook log yet, a new run marker, the hook program in place)
         self.assertEqual([(logs, present) for logs, _nonce, present in seen], [(False, True), (False, True)])
         self.assertNotEqual(seen[0][1], seen[1][1])
-        self.assertEqual(lines[:2], ["gemini-r1-hook AGY round=low: when the prompt shows, type hi and press Enter, "
-                                     "wait for the answer (about 10 seconds), then type /quit (answer Yes if asked to "
-                                     "trust the folder)",
-                                     "gemini-r1-hook AGY round=restricted: when the prompt shows, type hi and press "
-                                     "Enter, wait for the answer (about 10 seconds), then type /quit (answer Yes if "
-                                     "asked to trust the folder)"])
+        # gemini-hk3a5: no typing (old: type hi, wait, then /quit)
+        self.assertEqual(lines[:2], ["gemini-r1-hook AGY round=low: no typing needed; agy answers once and exits "
+                                     "(about 30 seconds)",
+                                     "gemini-r1-hook AGY round=restricted: no typing needed; agy answers once and "
+                                     "exits (about 30 seconds)"])
         self.assertEqual(lines[-1], "gemini-r1-hook DONE h1=0/3221225794/0/0 h2_low=0,1/1 h2_restricted=0,0/0")
         self.assertEqual(len(lines), 3)
         self.assertTrue(all(line.isascii() for line in lines))
@@ -12248,7 +12259,8 @@ class HK3A2SourceContractTests(unittest.TestCase):
         self.assertIn("launcher.run(argv, cwd, child_env, timeout)\n", run)
         round_source = inspect.getsource(gw.r1_hook_round)
         order = [round_source.index(text) for text in ("prepare_sandbox(cfg, R1TRIAL_NAME, PROBE_GEMINI_BYTES)",
-                                                       "print(", "launch(list(cfg.launcher), restricted, True, "
+                                                       # gemini-hk3a5 (old: launch(list(cfg.launcher), ...))
+                                                       "print(", "launch(argv, restricted, True, "
                                                                  "R1HOOK_TIMEOUT_SECONDS, job_dir, env)",
                                                        "read_hook_logs(job_dir)", "r1_hook_counts(marks, pres)")]
         self.assertEqual(order, sorted(order))
