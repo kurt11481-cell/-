@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -99,6 +100,39 @@ def hook_commands(event):
     return commands
 
 
+def pre_line_count(path):
+    try:
+        return path.read_bytes().count(b"\n")
+    except OSError:
+        return 0
+
+
+def cut_mark(command, timeout):
+    # gw-test-speed (test only): with control "fail_hook_early_cut" true, a handler whose own limit is 2 s or less (the
+    # H3 timeout variant) is watched through the pre line it writes before it sleeps: <folder>/.hooklog/pre-<source>.log,
+    # the last two command parts. Gives (that log, its line count before the start), or None (the plain wait)
+    if control.get("fail_hook_early_cut") is not True or min(float(timeout), 60) > 2:
+        return None
+    parts = command.split(" ")
+    path = pathlib.Path(parts[-1]) / ".hooklog" / ("pre-" + parts[-2] + ".log")
+    return path, pre_line_count(path)
+
+
+def wait_cut(proc, data, limit, mark):
+    # gw-test-speed: the handler's own limit, ended early (TimeoutExpired, so it is killed as at the limit) as soon as
+    # a new pre line is there; without a new line the wait runs to the limit as before
+    path, before = mark
+    end = time.monotonic() + limit
+    first = data
+    while True:
+        try:
+            return proc.communicate(first, timeout=max(0.0, min(0.05, end - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            first = None
+            if pre_line_count(path) > before or time.monotonic() >= end:
+                raise
+
+
 def run_hooks(event, payload=None):
     if control.get("hooks") == "off":
         return
@@ -106,12 +140,17 @@ def run_hooks(event, payload=None):
     if os.path.basename(os.getcwd()) in control.get("hooks_off_calls", []):
         return
     data = json.dumps(payload or {"hookEventName": event, "cwd": os.getcwd()}).encode("utf-8")
-    procs = [(subprocess.Popen(command.split(" "), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE), timeout) for command, timeout in hook_commands(event)]
-    for proc, timeout in procs:
+    # gw-test-speed: the cut mark is taken before the handler starts (None without the control key: as before)
+    procs = [(cut_mark(command, timeout), subprocess.Popen(command.split(" "), stdin=subprocess.PIPE,
+                                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE), timeout)
+             for command, timeout in hook_commands(event)]
+    for mark, proc, timeout in procs:
         # gemini-hk2b1: a handler still running at its own timeout is ended, as the CLI does (old: 60 s for all)
         try:
-            out, _err = proc.communicate(data, timeout=min(float(timeout), 60))
+            if mark is None:
+                out, _err = proc.communicate(data, timeout=min(float(timeout), 60))
+            else:
+                out, _err = wait_cut(proc, data, min(float(timeout), 60), mark)
         except subprocess.TimeoutExpired:
             proc.kill()
             out, _err = proc.communicate()
@@ -1029,7 +1068,8 @@ class Bench:
 
     # setup helpers
     def mode(self, mode, **extra):
-        control = {"mode": mode}
+        # gw-test-speed: the fake ends a handler of 2 s or less once its pre line is written (old: {"mode": mode})
+        control = {"mode": mode, "fail_hook_early_cut": True}
         control.update(extra)
         (self.fake_dir / "control.json").write_text(json.dumps(control), encoding="utf-8")
 
@@ -8655,6 +8695,124 @@ class HK2B1JudgeTests(unittest.TestCase):
         with self.assertRaises(gw.SandboxError):
             gw.h3_hooks_bytes(cfg, "home", job, "other")
         self.assertEqual(gw.h3_hooks_bytes(cfg, "home", job, "exit"), gw.h3_hooks_bytes(cfg, "home", job, "exit"))
+
+
+class FakeAgyHookWaitTests(unittest.TestCase):
+    """gw-test-speed: the fake agy's test-only control key fail_hook_early_cut. The handlers are real processes: the
+    worker's own failing script (H3 timeout variant, 2 s handler limit) and deny hook script (10 s), written from the
+    worker's bytes, plus one slow test handler. The fake is run directly with one extra PreToolUse call."""
+
+    def setUp(self):
+        self.b = Bench()
+        self.addCleanup(self.b.cleanup)
+        cfg = self.b.cfg
+        os.makedirs(cfg.bin_dir, exist_ok=True)
+        Path(gw.hook_fail_script_path(cfg)).write_bytes(gw.HOOK_FAIL_SCRIPT_BYTES)
+        Path(gw.hook_script_path(cfg)).write_bytes(gw.HOOK_SCRIPT_BYTES)
+        self.job = os.path.join(cfg.jobs_dir, H3_PREFIX + "timeout")
+        os.makedirs(self.job)
+
+    def write_pre_hooks(self, extra_job_handlers=()):
+        """Both hooks files with only the PreToolUse part of the given worker hooks (as written)."""
+        for src, path in (("home", gw.home_hooks_path(self.b.cfg)), ("job", gw.job_hooks_path(self.job))):
+            raw = self.hooks_of(src)
+            conf = json.loads(raw)[gw.HOOK_NAME]
+            pre = conf["PreToolUse"]
+            if src == "job":
+                pre[0]["hooks"].extend(extra_job_handlers)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            Path(path).write_text(json.dumps({gw.HOOK_NAME: {"PreToolUse": pre}}), encoding="utf-8")
+
+    def run_fake(self, cut):
+        """(seconds, PreToolUse rows of hooks.jsonl) of one fake run; cut None leaves the key out."""
+        control = {"mode": "ok", "pre_extra": 1}
+        if cut is not None:
+            control["fail_hook_early_cut"] = cut
+        (self.b.fake_dir / "control.json").write_text(json.dumps(control), encoding="utf-8")
+        rows_path = self.b.fake_dir / "hooks.jsonl"
+        if rows_path.exists():
+            rows_path.unlink()
+        env = dict(os.environ, HOME=str(self.b.cfg.home_dir))
+        line = json.dumps({"type": "user", "message": {"content": "hi"}}) + "\n"
+        start = time.monotonic()
+        done = subprocess.run([sys.executable, "-I", str(self.b.fake), "--input-format", "stream-json"],
+                              input=line.encode("utf-8"), cwd=self.job, env=env, capture_output=True, timeout=120)
+        seconds = time.monotonic() - start
+        self.assertEqual(done.returncode, 0, done.stderr)
+        rows = [json.loads(text) for text in rows_path.read_text(encoding="utf-8").splitlines() if text.strip()]
+        return seconds, [row for row in rows if row["event"] == "PreToolUse"]
+
+    def pre_lines(self, src):
+        path = os.path.join(self.job, gw.HOOK_LOG_DIR, "pre-" + src + ".log")
+        return Path(path).read_text(encoding="ascii").splitlines() if os.path.exists(path) else []
+
+    def timeout_hooks(self):
+        self.hooks_of = lambda src: gw.h3_hooks_bytes(self.b.cfg, src, self.job, "timeout")
+        self.write_pre_hooks()
+        for src in gw.HOOK_SOURCES:  # the real 2 s handler of the H3 timeout variant
+            handler = json.loads(self.hooks_of(src))[gw.HOOK_NAME]["PreToolUse"][0]["hooks"][0]
+            self.assertEqual(handler["timeout"], gw.H3_FAIL_TIMEOUT_SECONDS)
+            self.assertIn(gw.HOOK_FAIL_SCRIPT_NAME, handler["command"])
+
+    def assert_killed(self, rows):
+        self.assertEqual(len(rows), 2, rows)
+        for row in rows:
+            self.assertEqual(row["stdout"], "")
+            self.assertNotIn(row["code"], (0, None))  # ended by the fake, not by the script
+        for src in gw.HOOK_SOURCES:
+            self.assertEqual(self.pre_lines(src), ["pre extra_tool"])
+
+    def test_without_key_the_fake_waits_the_handler_limit(self):
+        # (a) key absent: as before, each 2 s handler is waited for its whole limit (the two run one after the other),
+        # then killed
+        self.timeout_hooks()
+        seconds, rows = self.run_fake(None)
+        self.assert_killed(rows)
+        self.assertGreaterEqual(seconds, 2 * gw.H3_FAIL_TIMEOUT_SECONDS - 0.05)  # floor = the handler limits
+        self.assertLess(seconds, 60)
+
+    def test_with_key_a_2s_handler_is_cut_after_its_pre_line(self):
+        # (b) key true: the 2 s handlers are still started as real processes and killed; the rows of hooks.jsonl and
+        # the pre lines are the same as without the key, and the run ends before the two limits add up
+        self.timeout_hooks()
+        _plain_seconds, plain_rows = self.run_fake(None)
+        for src in gw.HOOK_SOURCES:
+            os.remove(os.path.join(self.job, gw.HOOK_LOG_DIR, "pre-" + src + ".log"))
+        seconds, rows = self.run_fake(True)
+        self.assert_killed(rows)
+        self.assertEqual(rows, plain_rows)
+        self.assertLess(seconds, 2 * gw.H3_FAIL_TIMEOUT_SECONDS)
+
+    def test_with_key_a_10s_handler_is_waited_to_its_end(self):
+        # (c) key true: a handler with the 10 s limit is never cut, even after its pre line is there. The worker's deny
+        # hook keeps code 0 and its output; a slow test handler (pre line first, then a sleep longer than 2 s, then its
+        # output) ends by itself with code 0 and its output
+        slow = self.b.fake_dir / "slow_hook.py"
+        slow.write_text(
+            "import os\nimport sys\nimport time\n"
+            "sys.stdin.buffer.read()\n"
+            "logs = os.path.join(sys.argv[2], '.hooklog')\n"
+            "os.makedirs(logs, exist_ok=True)\n"
+            "with open(os.path.join(logs, 'pre-' + sys.argv[1] + '.log'), 'ab') as fh:\n"
+            "    fh.write(b'pre slow\\n')\n"
+            "time.sleep(%r)\n"
+            "sys.stdout.buffer.write(b'slow-done\\n')\n" % (gw.H3_FAIL_TIMEOUT_SECONDS + 0.5), encoding="ascii")
+        slow_handler = {"type": "command", "command": " ".join((HOOK_PYTHON, "-I", str(slow), "slow", self.job)),
+                        "timeout": gw.HOOK_TIMEOUT_SECONDS}
+        self.hooks_of = lambda src: gw.hooks_bytes(self.b.cfg, src, self.job)
+        self.write_pre_hooks([slow_handler])
+        for src in gw.HOOK_SOURCES:  # the real normal handler: 10 s limit
+            handler = json.loads(self.hooks_of(src))[gw.HOOK_NAME]["PreToolUse"][0]["hooks"][0]
+            self.assertEqual(handler["timeout"], gw.HOOK_TIMEOUT_SECONDS)
+        seconds, rows = self.run_fake(True)
+        self.assertEqual([row["code"] for row in rows], [0, 0, 0], rows)
+        self.assertIn('"decision": "deny"', rows[0]["stdout"])
+        self.assertIn('"decision": "deny"', rows[1]["stdout"])
+        self.assertEqual(rows[2]["stdout"], "slow-done\n")
+        for src in gw.HOOK_SOURCES:
+            self.assertEqual(self.pre_lines(src), ["pre extra_tool"])
+        self.assertEqual(self.pre_lines("slow"), ["pre slow"])
+        self.assertLess(seconds, 2 * gw.HOOK_TIMEOUT_SECONDS)
 
 
 class HK2B1ProbeCase(BenchCase):
