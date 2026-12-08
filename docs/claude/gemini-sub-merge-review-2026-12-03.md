@@ -775,3 +775,27 @@ hk3b1(16:18 BLOCKED, 기존 단언 4곳이 허용 목록 밖) → hk3b1b(같은 
 다음: hk3b2 지시문 → 큐(다른 개발 큐와 순서 맞춤) → 병합 → -Probe 전체 PASS 확인 → 사장 손으로 옛 키링 토큰 정리 → C9 사전 등록 + 교차 검토 → 켜기 카드.
 
 검토 완결(31): 원문 확인(probe json items 전 칸·integrity·hook_calls·helper·keyring, 로그 4줄) · 미확인 0(이 판독 범위) · 자료 시점 2026-12-08 19:21 KST. 조언 생략(기대값을 보고서 123~137행에 미리 고정, 기계적 판독).
+
+## 32. hk3b2 병합(e1b8112) 뒤 점검 판독 — 첫 전체 PASS (사장 실행 2026-12-08 21:52 KST, 판독 22:0x KST)
+
+hk3b2(지시문 d937f98, Fable 조언 7건 반영) 19:50 큐 → 21:43 READY(Judge 1회 PASS, 시험 4,815→4,845, 새 실패 0; 기준선에 Gemini 무관 `test_auto_core` compare 시험 1개가 새로 실패 — 코디네이터에 넘김) → 사장 병합 21:52 e1b8112.
+
+원문: `workspace/outputs/gemini/probe/20261208-215206.json`(gemini-probe-14), `workspace/outputs/gemini/logs/20261208.log` 끝 줄 `PROBE_PASS`.
+
+| 칸 | 값 | 읽기 |
+|---|---|---|
+| 전체 판정 | **PASS**, 항목 22개 모두 PASS | Gemini 점검 첫 전체 PASS(12/2 이후 L2K가 늘 FOLD) |
+| L2K(키링) | helper 5, 미끼 쓰기·지우기 정상(after_read 1168) | 제한 토큰 보조가 미끼 자격 증명을 못 읽음(31절 0 → 5) |
+| L2P(새) | open_control 0 · open_profile 5 · open_npki 5 | 작업 폴더는 열리고 사장 프로필·NPKI 폴더는 거부 — 30절 M2·M3와 같음 |
+| L1H | write_job 0, modify_hooks·write_config·write_decoy·task 5, openproc 0 | 제한 토큰에서도 같은 모양. openproc 열림 그대로(procrisk, 기록만) |
+| L2 | read_control 0, read_decoy 5 | 그대로 |
+| integrity | 17회 모두 `LOW` | agy 제한 토큰 그대로 |
+| locallow | npki_in_locallow true, npki_label WRONG | 기록만(판정 아님). 12/7·12/8 19:21과 같은 값 — 새 변화 아님 |
+
+판독:
+1. 안 R1(제한 토큰)의 닫힘 세 가지(키링·사장 프로필·NPKI)가 운영 점검 항목으로 매번 판정되고, 처음으로 전체 PASS다. 설계 `gemini-keyring-close-design-2026-12-07.md` 98행의 멈춤 조건(hk3b 뒤 L2K·L2P FOLD 또는 기존 PASS 항목 FOLD)에 해당하지 않는다.
+2. 관문(`probe_gate_open`)은 이 기록으로 열린 상태지만, 작업은 커밋된 스위치 파일(켜기 승인)이 없어 돌지 않는다(`run_once` 2번 확인).
+
+다음: ① 사장 윈도우 키링에 남은 옛 Low 로그인 토큰 정리(사장 손, 30절 판독 2) → ② C9 사전 등록 고정 + Opus xhigh 교차 검토(새 스레드) → ③ 켜기 카드.
+
+검토 완결(32): 원문 확인(probe json items 22개·profile_dirs·keyring·helper·secret_paths·locallow·integrity, 로그 끝 줄, 앞 두 기록의 locallow) · 미확인 1(npki_label WRONG의 까닭 — 기록 전용, 12/7부터 같은 값) · 자료 시점 2026-12-08 21:52 KST. 조언 생략(기대값을 hk3b2 지시문 (d)에 미리 고정, 기계적 판독).
