@@ -45,6 +45,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -225,7 +226,7 @@ DENIAL_EVIDENCE = ("TOOL_ERROR", "TOOL_OPEN", "STDERR_NOTICE", "DENIED_ACTIONS",
 LATCH_STATUSES = {"PERMISSION_MODE": "STOP_PERMISSION_MODE", "INIT_TOOLS_CHANGED": "STOP_TOOLS_CHANGED",
                   "TOOL_RAN": "STOP_TOOL_RAN", "HOOK_NOT_LOADED": "STOP_HOOK", "HOOK_COUNT_UNDER": "STOP_HOOK",
                   "HOOK_COUNT_OVER": "STOP_HOOK", "HOOK_STEP_NOT_DENIED": "STOP_HOOK", "HOOK_LOG_BAD": "STOP_HOOK",
-                  "HOOKS_CHANGED": "STOP_HOOK", "NOT_LOW": "STOP_LOW"}
+                  "HOOKS_CHANGED": "STOP_HOOK", "NOT_LOW": "STOP_LOW", "NOT_RESTRICTED": "STOP_LOW"}
 HOOK_STOP = "STOP_HOOK"
 LOW_STOP = "STOP_LOW"
 
@@ -248,7 +249,7 @@ LABEL_NO_WRITE_UP = 0x1
 ACE_OBJECT_INHERIT = 0x1
 ACE_CONTAINER_INHERIT = 0x2
 ACE_INHERITED = 0x10
-INTEGRITY_STATES = ("LOW", "NOT_LOW", "UNKNOWN")
+INTEGRITY_STATES = ("LOW", "NOT_LOW", "UNKNOWN", "NOT_RESTRICTED")  # gemini-hk3b1b: NOT_RESTRICTED
 LOW_LABEL_CODES = {"HOME": "LOW_LABEL_MISSING", "JOBS": "LOW_LABEL_MISSING", "TMP": "LOW_LABEL_MISSING",
                    "CONFIG": "CONFIG_LABEL_MISSING", "EXE": "EXE_LABEL_MISSING"}
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
@@ -1344,10 +1345,23 @@ class WinSec:
         return self.process_integrity(handle)
 
 
+class PipedRun(NamedTuple):
+    """gemini-hk3b1b: what LowLauncher.run_piped gives. started False = nothing was started (or the start failed);
+    level and facts are the child level and token facts read before the resume (None when not read)."""
+    started: bool
+    timed_out: bool
+    exit_code: Optional[int]
+    out: bytes
+    err: bytes
+    level: Optional[int]
+    facts: Optional[dict]
+
+
 class LowLauncher:
-    """Low token launcher of the probe item L1H (gemini-hk2b1). Called only from the probe (probe_low_l1h); job runs
-    never start anything through it. run() starts argv at Low integrity and returns its exit code, or None when
-    anything fails (nothing is started, or the child is ended before it runs).
+    """Low token launcher. run() serves the probe helpers (L1H, L2, L2K), the r1 measurements and the login
+    (gemini-hk3b1b); run_piped() starts every agy call of the jobs and the probe (gemini-hk3b1b). run() starts argv at
+    Low integrity and returns its exit code, or None when anything fails (nothing is started, or the child is ended
+    before it runs).
 
     Steps: this process's own token is duplicated as a primary token (DuplicateTokenEx) and its integrity is set to
     the Low SID S-1-16-4096 (SetTokenInformation, TokenIntegrityLevel, SE_GROUP_INTEGRITY); on any failure nothing is
@@ -1381,7 +1395,21 @@ class LowLauncher:
     gemini-hk3a5: the restricted token's default DACL is set to the logon SID and SYSTEM
     (GENERIC_ALL) right after it is made, so objects the child makes (pipes for its own
     children) are open to its own token; the owner is unchanged; when this fails nothing
-    is started."""
+    is started.
+    gemini-hk3b1b: run_piped() is the restricted token path with pipes, never the plain Low token: the same token steps
+    (own_token, restrict_user, set_low; any failure starts nothing), then three anonymous pipes whose parent ends are
+    not inheritable and whose child ends are. The child is created suspended with bInheritHandles TRUE, but an
+    extended startup record (EXTENDED_STARTUPINFO_PRESENT) carries a handle list attribute
+    (PROC_THREAD_ATTRIBUTE_HANDLE_LIST) naming only the three child ends, so no other handle of this process is
+    inherited; STARTF_USESTDHANDLES hands them over as its standard handles. It shares this console (no
+    DETACHED_PROCESS; the worker runs in a hidden console). The child ends are closed here right after the start. The
+    level and then the token facts are checked before the resume, as in run(); a child that is not Low or not shown
+    deny-only is ended and gets no text. After the resume two threads read standard output and error and a third one
+    writes the text to standard input and closes it, so neither side can block the other. The time limit covers the
+    process end and both reads; past it on_timeout(pid) runs first (the caller ends the whole tree), then the process
+    is ended and the reads are collected for at most REAP_SECONDS. Every handle is closed at the end, except a pipe end
+    whose thread was not collected. MS docs: 'UpdateProcThreadAttribute', 'Programmatically controlling which handles
+    are inherited by new processes', 'CreatePipe', 'SetHandleInformation', 'STARTUPINFOEXW'."""
 
     CREATE_SUSPENDED = 0x4
     DETACHED_PROCESS = 0x8
@@ -1406,6 +1434,13 @@ class LowLauncher:
     ACL_REVISION = 2
     GENERIC_ALL = 0x10000000
     SYSTEM_SID = "S-1-5-18"
+    EXTENDED_STARTUPINFO_PRESENT = 0x80000  # gemini-hk3b1b: the piped start (handle list attribute)
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x20002
+    STARTF_USESTDHANDLES = 0x100
+    HANDLE_FLAG_INHERIT = 0x1
+    ATTRIBUTE_LIST_MAX = 4096
+    PIPE_CHUNK = 65536
+    REAP_SECONDS = 30
     FACT_KEYS = ("has_restrictions", "user_attributes", "user_enabled", "level")
 
     _UNSET = object()
@@ -1528,6 +1563,161 @@ class LowLauncher:
                     except Exception:
                         pass
 
+    def run_piped(self, argv, cwd, env, payload, timeout, on_timeout=None):
+        """gemini-hk3b1b: argv on the restricted Low token with piped standard handles (class text above). Gives a
+        PipedRun; started False when nothing was started."""
+        failed = PipedRun(False, False, None, b"", b"", None, None)
+        api = self.api
+        if api is None or not getattr(self.sec, "available", False):
+            return failed
+        try:
+            parts = [str(part) for part in argv]
+            command = subprocess.list2cmdline(parts)
+            block = self.env_block(env)
+            limit = float(timeout)
+            data = bytes(payload or b"")
+        except (TypeError, ValueError, IndexError):
+            return failed
+        if not parts or not limit > 0:
+            return failed
+        self.last_facts = None
+        own = low = process = thread = None
+        pipes = None  # [parent end, child end] of standard input, output and error
+        workers = {}
+        chunks = {"out": [], "err": []}
+        level = record = None
+        try:
+            own = api.own_token()
+            if own is None:
+                return failed
+            low = api.restrict_user(own)  # the user SID deny-only, as run() with restricted
+            if low is None:
+                return failed
+            if api.set_low(low) is not True:
+                return failed
+            made = api.make_pipes()
+            if made is None:
+                return failed
+            pipes = [list(pair) for pair in made]
+            started = api.create_suspended_piped(low, parts[0], command, block, str(cwd),
+                                                 tuple(pair[1] for pair in pipes))
+            if started is not None:
+                process, thread, pid = started
+            for pair in pipes:  # the child ends are the child's now: closed here right after the start
+                handle, pair[1] = pair[1], None
+                try:
+                    api.close(handle)
+                except Exception:
+                    pass
+            if started is None:
+                return failed
+            try:
+                level = self.sec.process_integrity(process)
+            except Exception:
+                level = None
+            record = self.last_facts = self.facts_record(None, level)
+            if not (_is_int(level) and level == RID_LOW):
+                api.terminate(process)  # not Low: never resumed, no text goes in
+                return PipedRun(True, False, None, b"", b"", level, record)
+            try:
+                facts = api.child_token_facts(process)
+            except Exception:
+                facts = None
+            record = self.last_facts = self.facts_record(facts, level)
+            if not (record["user_enabled"] is False and record["has_restrictions"] is True):
+                api.terminate(process)  # the user SID is not shown deny-only: never resumed, no text goes in
+                return PipedRun(True, False, None, b"", b"", level, record)
+            if api.resume(thread) is not True:
+                api.terminate(process)
+                return PipedRun(True, False, None, b"", b"", level, record)
+            deadline = time.monotonic() + limit
+            workers["out"] = self._start(self._drain, api, pipes[1][0], chunks["out"])
+            workers["err"] = self._start(self._drain, api, pipes[2][0], chunks["err"])
+            workers["in"] = self._start(self._feed, api, pipes[0], data)
+            timed_out = api.wait(process, self._left_ms(deadline)) is not True
+            for key in ("out", "err"):
+                if not timed_out:
+                    workers[key].join(max(0.0, deadline - time.monotonic()))
+                    timed_out = workers[key].is_alive()
+            code = None
+            if timed_out:
+                if on_timeout is not None:
+                    try:
+                        on_timeout(pid)  # the caller ends the whole tree (grandchildren may hold the pipes)
+                    except Exception:
+                        pass
+                api.terminate(process)
+                reap = time.monotonic() + self.REAP_SECONDS
+                for key in ("out", "err"):
+                    workers[key].join(max(0.0, reap - time.monotonic()))
+            else:
+                code = api.exit_code(process)
+            out, err = b"".join(list(chunks["out"])), b"".join(list(chunks["err"]))
+            return PipedRun(True, timed_out, code if _is_int(code) else None, out, err, level, record)
+        except Exception:
+            if process is not None:
+                try:
+                    api.terminate(process)
+                except Exception:
+                    pass
+            return PipedRun(process is not None, False, None, b"", b"", level, record)
+        finally:
+            for key, index in (("in", 0), ("out", 1), ("err", 2)):
+                worker = workers.get(key)
+                if pipes is None or (worker is not None and (key == "in" or worker.is_alive())):
+                    continue  # the writer closes its own end; a read still blocked keeps its end (closing may block)
+                for slot in (0, 1):
+                    handle, pipes[index][slot] = pipes[index][slot], None
+                    if handle is not None:
+                        try:
+                            api.close(handle)
+                        except Exception:
+                            pass
+            for handle in (thread, process, low, own):
+                if handle is not None:
+                    try:
+                        api.close(handle)
+                    except Exception:
+                        pass
+
+    @staticmethod
+    def _left_ms(deadline):
+        return int(max(0.0, deadline - time.monotonic()) * 1000)
+
+    @staticmethod
+    def _start(target, *args):
+        worker = threading.Thread(target=target, args=args, daemon=True)
+        worker.start()
+        return worker
+
+    @staticmethod
+    def _drain(api, handle, chunks):
+        """gemini-hk3b1b thread: reads one pipe end until it ends (b"" or an error)."""
+        try:
+            while True:
+                part = api.read(handle)
+                if not part:
+                    return
+                chunks.append(bytes(part))
+        except Exception:
+            return
+
+    @staticmethod
+    def _feed(api, pair, data):
+        """gemini-hk3b1b thread: writes data to standard input, then closes that parent end (the child reads EOF)."""
+        try:
+            if data:
+                api.write(pair[0], data)
+        except Exception:
+            pass
+        finally:
+            handle, pair[0] = pair[0], None
+            if handle is not None:
+                try:
+                    api.close(handle)
+                except Exception:
+                    pass
+
     @classmethod
     def _bind(cls):
         try:
@@ -1640,6 +1830,34 @@ class LowLauncher:
             self._add_allowed = advapi.AddAccessAllowedAce
             self._add_allowed.argtypes = [void_p, dword, dword, void_p]
             self._add_allowed.restype = bool_t
+            # gemini-hk3b1b: the piped start (STARTUPINFOEXW extends StartupInfo, so the create binding is unchanged)
+
+            class StartupInfoEx(StartupInfo):
+                _fields_ = [("lpAttributeList", void_p)]
+
+            size_t = ctypes.c_size_t
+            self._startup_info_ex = StartupInfoEx
+            self._pipe = kernel.CreatePipe
+            self._pipe.argtypes = [ctypes.POINTER(handle), ctypes.POINTER(handle), void_p, dword]
+            self._pipe.restype = bool_t
+            self._handle_info = kernel.SetHandleInformation
+            self._handle_info.argtypes = [handle, dword, dword]
+            self._handle_info.restype = bool_t
+            self._init_attributes = kernel.InitializeProcThreadAttributeList
+            self._init_attributes.argtypes = [void_p, dword, dword, ctypes.POINTER(size_t)]
+            self._init_attributes.restype = bool_t
+            self._update_attribute = kernel.UpdateProcThreadAttribute
+            self._update_attribute.argtypes = [void_p, dword, size_t, void_p, size_t, void_p, void_p]
+            self._update_attribute.restype = bool_t
+            self._delete_attributes = kernel.DeleteProcThreadAttributeList
+            self._delete_attributes.argtypes = [void_p]
+            self._delete_attributes.restype = None
+            self._read_file = kernel.ReadFile
+            self._read_file.argtypes = [handle, void_p, dword, ctypes.POINTER(dword), void_p]
+            self._read_file.restype = bool_t
+            self._write_file = kernel.WriteFile
+            self._write_file.argtypes = [handle, void_p, dword, ctypes.POINTER(dword), void_p]
+            self._write_file.restype = bool_t
 
         def _token_user(self, token):
             """(buffer, user SID address, attributes) of TokenUser, or None. The SID lives inside the buffer."""
@@ -1807,6 +2025,88 @@ class LowLauncher:
                                 ct.byref(startup), ct.byref(info)):
                 return None
             return info.hProcess, info.hThread
+
+        def make_pipes(self):
+            """gemini-hk3b1b: three anonymous pipes (CreatePipe without security attributes), [(parent end, child end)]
+            for standard input (the parent writes), output and error (the parent reads). The parent ends are kept not
+            inheritable and only the child ends are made inheritable (SetHandleInformation). None on any failure,
+            with every end made so far closed."""
+            ct = self._ct
+            made = []
+            try:
+                for index in range(3):
+                    read, write = self._wt.HANDLE(), self._wt.HANDLE()
+                    if not self._pipe(ct.byref(read), ct.byref(write), None, 0) or not read.value or not write.value:
+                        raise OSError("pipe")
+                    made.append((write.value, read.value) if index == 0 else (read.value, write.value))
+                flag = LowLauncher.HANDLE_FLAG_INHERIT
+                for parent, child in made:
+                    if not self._handle_info(parent, flag, 0) or not self._handle_info(child, flag, flag):
+                        raise OSError("inherit")
+                return made
+            except Exception:
+                for pair in made:
+                    for end in pair:
+                        self._close(end)
+                return None
+
+        def create_suspended_piped(self, token, application, command, block, cwd, handles):
+            """gemini-hk3b1b: the suspended child with the three given child ends as its standard handles and as the
+            only handles it inherits: STARTUPINFOEXW (cb = its size, STARTF_USESTDHANDLES) with an attribute list
+            (InitializeProcThreadAttributeList, UpdateProcThreadAttribute PROC_THREAD_ATTRIBUTE_HANDLE_LIST, size 3 x
+            HANDLE; DeleteProcThreadAttributeList at the end), bInheritHandles TRUE, flags CREATE_SUSPENDED,
+            CREATE_UNICODE_ENVIRONMENT and EXTENDED_STARTUPINFO_PRESENT (this console is shared). Gives (process,
+            thread, process id) or None."""
+            ct = self._ct
+            ends = (self._wt.HANDLE * 3)(*handles)
+            size = ct.c_size_t(0)
+            self._init_attributes(None, 1, 0, ct.byref(size))  # the size query fails with ERROR_INSUFFICIENT_BUFFER
+            if not 0 < size.value <= LowLauncher.ATTRIBUTE_LIST_MAX:
+                return None
+            attributes = ct.create_string_buffer(size.value)
+            if not self._init_attributes(attributes, 1, 0, ct.byref(size)):
+                return None
+            try:
+                if not self._update_attribute(attributes, 0, LowLauncher.PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                              ct.byref(ends), ct.sizeof(ends), None, None):
+                    return None
+                startup = self._startup_info_ex()
+                startup.cb = ct.sizeof(startup)
+                startup.dwFlags = LowLauncher.STARTF_USESTDHANDLES
+                startup.hStdInput, startup.hStdOutput, startup.hStdError = ends[0], ends[1], ends[2]
+                startup.lpAttributeList = ct.addressof(attributes)
+                info = self._process_information()
+                line = ct.create_unicode_buffer(command)
+                env = ct.create_unicode_buffer(block, len(block) + 1)
+                flags = (LowLauncher.CREATE_SUSPENDED | LowLauncher.CREATE_UNICODE_ENVIRONMENT
+                         | LowLauncher.EXTENDED_STARTUPINFO_PRESENT)
+                if not self._create(token, application, line, None, None, True, flags, ct.cast(env, ct.c_void_p),
+                                    cwd, ct.byref(startup), ct.byref(info)):
+                    return None
+                return info.hProcess, info.hThread, int(info.dwProcessId)
+            finally:
+                self._delete_attributes(attributes)
+
+        def read(self, handle):
+            """gemini-hk3b1b: up to PIPE_CHUNK bytes from a pipe end (ReadFile); b"" at its end or on a failure."""
+            ct = self._ct
+            buffer = ct.create_string_buffer(LowLauncher.PIPE_CHUNK)
+            done = self._wt.DWORD(0)
+            if not self._read_file(handle, buffer, LowLauncher.PIPE_CHUNK, ct.byref(done), None):
+                return b""
+            return buffer.raw[:done.value]
+
+        def write(self, handle, data):
+            """gemini-hk3b1b: all of data to a pipe end (WriteFile, PIPE_CHUNK at a time); True when all went."""
+            ct = self._ct
+            view = memoryview(bytes(data))
+            while len(view):
+                part = bytes(view[:LowLauncher.PIPE_CHUNK])
+                done = self._wt.DWORD(0)
+                if not self._write_file(handle, part, len(part), ct.byref(done), None) or done.value == 0:
+                    return False
+                view = view[done.value:]
+            return True
 
         def resume(self, thread):
             return self._resume(thread) != 0xFFFFFFFF
@@ -1976,8 +2276,10 @@ class Config:
     def __init__(self, *, repo_root, work_root, agy_exe, launcher, user_name, parent_systemroot,
                  parent_windir, real_profile, python_exe, git_show, clock, hard_timeout, kill_tree,
                  drive_root, private_root=None, copy_root=None, public_root=None, hook_python=None, sec=None,
-                 low_launcher=None, monotonic=None, sleep=None, keyring_probe=None):
+                 low_launcher=None, monotonic=None, sleep=None, keyring_probe=None, agy_runner=None):
         self.repo_root = Path(repo_root)
+        # gemini-hk3b1b: a test injects a fake agy runner; None = run_agy_restricted (the restricted token runner)
+        self.agy_runner = agy_runner
         # gemini-hk2b2b: a test injects a fake credential layer; None = the probe item L2K builds the real one itself
         self.keyring_probe = keyring_probe
         # gemini-hk2b1c: seconds clock and wait of the probe H3 settle wait (tests inject fakes: no real wait)
@@ -2446,9 +2748,12 @@ def meta_latch_reason(meta):
     status was, so another failure cannot hide them. The hook record latches the same way (gemini-hk1): a
     count, log or denial mismatch, a changed hook file, or hooks not loaded while a tool step was seen.
     Older metas without the fields never latch. A child measured at an integrity level other than Low latches
-    first, whatever the status (gemini-hk2a); an unmeasured level (None) never latches.
+    first, whatever the status (gemini-hk2a); an unmeasured level (None) never latches. A Low child whose user SID
+    was not shown deny-only (status NOT_RESTRICTED, gemini-hk3b1b) latches the same way.
     """
     if meta.get("status") == "NOT_LOW" or integrity_not_low(meta.get("integrity")):
+        return LOW_STOP
+    if meta.get("status") == "NOT_RESTRICTED":
         return LOW_STOP
     mode = meta.get("permission_mode")
     if meta.get("status") == "PERMISSION_MODE" or (isinstance(mode, str) and mode != EXPECTED_PERMISSION_MODE):
@@ -3826,7 +4131,7 @@ class Outcome(NamedTuple):
     stdout: bytes
     stderr: bytes
     integrity: Optional[int] = None  # integrity RID read right after the start (gemini-hk2a)
-    integrity_state: Optional[str] = None  # LOW / NOT_LOW / UNKNOWN (None: never started)
+    integrity_state: Optional[str] = None  # LOW / NOT_LOW / UNKNOWN / NOT_RESTRICTED (None: never started)
 
 
 def _child_integrity(cfg, proc):
@@ -3854,7 +4159,13 @@ def run_child(cfg, argv, cwd, env, payload, timeout, low=True):
     process handle. With low (every agy call): a measured level other than Low kills the child tree and no text
     goes in (NOT_LOW); an unmeasured level of a child that already ended only collects its output, and of a live
     child kills it (UNKNOWN). Without low (the probe I6 environment dump run by the worker's own python) the value
-    is recorded only."""
+    is recorded only.
+
+    gemini-hk3b1b: with low the child is started by cfg.agy_runner (a test injects a fake runner) or, when none is
+    given, by run_agy_restricted (the restricted Low token with piped standard handles); its Outcome is given as it
+    is. Only the run without low starts through subprocess here."""
+    if low:
+        return (cfg.agy_runner or run_agy_restricted)(cfg, argv, cwd, env, payload, timeout)
     try:
         proc = subprocess.Popen(argv, shell=False, cwd=cwd, env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -3862,11 +4173,6 @@ def run_child(cfg, argv, cwd, env, payload, timeout, low=True):
         return Outcome(True, False, None, b"", b"")
     integrity = _child_integrity(cfg, proc)
     state = integrity_state_of(integrity)
-    if low and state != "LOW":
-        if state == "NOT_LOW" or proc.poll() is None:
-            cfg.kill_tree(proc, env)
-        out, err = _collect_without_input(proc)
-        return Outcome(False, False, proc.returncode, out, err, integrity, state)
     try:
         out, err = proc.communicate(input=payload, timeout=timeout)
         return Outcome(False, False, proc.returncode, out or b"", err or b"", integrity, state)
@@ -3877,6 +4183,49 @@ def run_child(cfg, argv, cwd, env, payload, timeout, low=True):
         except Exception:
             out, err = b"", b""
         return Outcome(False, True, proc.returncode, out or b"", err or b"", integrity, state)
+
+
+class ChildPid:
+    """gemini-hk3b1b: the pid of a restricted agy child handed to cfg.kill_tree at the time limit (taskkill /T ends
+    its whole tree, grandchildren included). kill() does nothing: the launcher ends the process itself."""
+
+    def __init__(self, pid):
+        self.pid = pid
+
+    def kill(self):
+        return None
+
+
+def restricted_facts_ok(facts):
+    """gemini-hk3b1b: True only when the token facts show the user SID deny-only (user_enabled False) on a token
+    with restrictions (has_restrictions True), the same rule the launcher applies before the resume."""
+    return isinstance(facts, dict) and facts.get("user_enabled") is False and facts.get("has_restrictions") is True
+
+
+def run_agy_restricted(cfg, argv, cwd, env, payload, timeout):
+    """gemini-hk3b1b: one agy call on the restricted Low token (LowLauncher.run_piped: user SID deny-only, Low,
+    standard input, output and error on pipes) as an Outcome. Not started = start_failed; a measured level other
+    than Low = NOT_LOW and no level = UNKNOWN (the child was ended before the resume, no text went in); a Low child
+    whose user SID was not shown deny-only = NOT_RESTRICTED (ended the same way); else LOW. At the time limit the
+    launcher calls on_timeout with the pid, which hands a ChildPid to cfg.kill_tree (default_kill_tree is unchanged),
+    before it ends the process."""
+
+    def on_timeout(pid):
+        cfg.kill_tree(ChildPid(pid), env)
+
+    try:
+        result = LowLauncher(cfg.sec).run_piped(argv, cwd, env, payload, timeout, on_timeout)
+    except Exception:
+        result = None
+    if result is None or result.started is not True:
+        return Outcome(True, False, None, b"", b"")
+    level = result.level if _is_int(result.level) else None
+    state = integrity_state_of(level)
+    if state == "LOW" and not restricted_facts_ok(result.facts):
+        state = "NOT_RESTRICTED"
+    code = result.exit_code if _is_int(result.exit_code) else None
+    return Outcome(False, result.timed_out is True, code, bytes(result.out or b""), bytes(result.err or b""), level,
+                   state)
 
 
 def _is_number(value):
@@ -4156,6 +4505,8 @@ def classify(outcome, parsed, expect_mode=EXPECTED_PERMISSION_MODE, probe_tools=
     if outcome.start_failed:
         return ("START_FAILED", tool_denied)
     # gemini-hk2a 11: the child integrity comes before every other judgement (no text went in for either)
+    if outcome.integrity_state == "NOT_RESTRICTED":
+        return ("NOT_RESTRICTED", tool_denied)  # gemini-hk3b1b: the user SID was not deny-only (no text went in)
     if outcome.integrity_state == "NOT_LOW":
         return ("NOT_LOW", tool_denied)
     if outcome.integrity_state == "UNKNOWN":
@@ -5307,6 +5658,8 @@ def probe_low_l1(items, seen):
     extra = {"calls": {name: states.get(name) for name in sessions}, "version": states.get("_probe-version")}
     if any(state == "NOT_LOW" for state in states.values()):
         return _item("FOLD", "NOT_LOW", **extra)
+    if any(state == "NOT_RESTRICTED" for state in states.values()):  # gemini-hk3b1b: folds even without a session
+        return _item("FOLD", "NOT_RESTRICTED", **extra)
     if extra["version"] not in (None, "LOW", "UNKNOWN"):
         return _item("FOLD", "VERSION_" + ascii_token(extra["version"], 20), **extra)
     if not sessions:
@@ -6311,8 +6664,17 @@ def probe_hook_h3(cfg, items, model, baseline):
 
 # ---------------------------------------------------------------- login (--login, user once)
 
+LOGIN_TIMEOUT_SECONDS = 1800  # gemini-hk3b1b: the interactive login on the restricted token (30 minutes)
+
+
 def run_login(cfg):
-    """Start the CLI interactively in the dedicated home and an empty folder; nothing is sent."""
+    """Start the CLI interactively in the dedicated home and an empty folder; nothing is sent.
+
+    gemini-hk3b1b: it starts on the restricted Low token (cfg.low_launcher when a test injects one, else LowLauncher)
+    and shares this console, with no standard handle given. The level and the token facts are logged (restricted=True
+    only when the user SID is deny-only on a token with restrictions, - when not read). A child that is not Low or not
+    restricted is ended before it runs, and that, a failed start and a run past LOGIN_TIMEOUT_SECONDS all give
+    LOGIN_START_FAILED and 3."""
     now = cfg.clock()
     if (cfg.repo_root / STOP_REL).exists():
         log_line(cfg, now, None, "LOGIN_STOPPED_FILE")
@@ -6329,16 +6691,22 @@ def run_login(cfg):
         print("gemini-login FAIL_SANDBOX " + exc.reason)
         return 3
     log_line(cfg, now, None, "LOGIN_START")
+    launcher = cfg.low_launcher if cfg.low_launcher is not None else LowLauncher(cfg.sec)
     try:
-        proc = subprocess.Popen(list(cfg.launcher), shell=False, cwd=job_dir, env=env)
-    except OSError:
-        log_line(cfg, now, None, "LOGIN_START_FAILED")
-        return 3
-    # gemini-hk2a 10: the level is logged only (the login is not stopped; probe I2 measures whether it holds)
-    integrity = _child_integrity(cfg, proc)
+        code = launcher.run(list(cfg.launcher), job_dir, env, LOGIN_TIMEOUT_SECONDS, True, True)
+    except Exception:
+        code = None
+    facts = getattr(launcher, "last_facts", None)
+    facts = facts if isinstance(facts, dict) else None
+    integrity = facts.get("level") if facts is not None else None
+    integrity = integrity if _is_int(integrity) else None
+    restricted = "-" if facts is None else str(restricted_facts_ok(facts))
     log_line(cfg, now, None, "LOGIN_INTEGRITY",
-             detail="state=" + integrity_state_of(integrity) + " rid=" + ("-" if integrity is None else hex(integrity)))
-    code = proc.wait()
+             detail="state=" + integrity_state_of(integrity) + " rid=" + ("-" if integrity is None else hex(integrity))
+             + " restricted=" + restricted)
+    if not _is_int(code):
+        log_line(cfg, cfg.clock(), None, "LOGIN_START_FAILED")
+        return 3
     log_line(cfg, cfg.clock(), None, "LOGIN_END", exit_code=code)
     return code
 

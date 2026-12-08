@@ -788,7 +788,7 @@ class FakeLow:
             return "write_job"
         return "write_decoy" if os.sep + gw.LOW_DECOY_DIR + os.sep in target else "write_config"
 
-    def run(self, argv, cwd, env, timeout):
+    def run(self, argv, cwd, env, timeout, restricted=False, console=False):  # gemini-hk3b1b: the two defaults added
         word = self.word(argv, cwd)
         if argv[3] == "credread":
             self.credreads.append((word, list(argv), str(cwd), dict(env), timeout))
@@ -883,6 +883,37 @@ def label_bench_places(work):
             "EXE": (work / "bin" / "agy.exe", gw.LOW_FILE_SDDL)}
 
 
+class PopenAgyRunner:
+    """gemini-hk3b1b: test-only agy runner (Config agy_runner) that keeps the fake agy running as a plain child: the
+    body of the low branch run_child had before gemini-hk3b1b (Popen with three pipes, the level read through the
+    process handle, a level other than Low kills the tree and no text goes in, an unmeasured level kills a live child,
+    cfg.kill_tree at the time limit). The worker itself starts every agy call on the restricted token."""
+
+    def __call__(self, cfg, argv, cwd, env, payload, timeout):
+        try:
+            proc = subprocess.Popen(argv, shell=False, cwd=cwd, env=env, stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except OSError:
+            return gw.Outcome(True, False, None, b"", b"")
+        integrity = gw._child_integrity(cfg, proc)
+        state = gw.integrity_state_of(integrity)
+        if state != "LOW":
+            if state == "NOT_LOW" or proc.poll() is None:
+                cfg.kill_tree(proc, env)
+            out, err = gw._collect_without_input(proc)
+            return gw.Outcome(False, False, proc.returncode, out, err, integrity, state)
+        try:
+            out, err = proc.communicate(input=payload, timeout=timeout)
+            return gw.Outcome(False, False, proc.returncode, out or b"", err or b"", integrity, state)
+        except subprocess.TimeoutExpired:
+            cfg.kill_tree(proc, env)
+            try:
+                out, err = proc.communicate(timeout=30)
+            except Exception:
+                out, err = b"", b""
+            return gw.Outcome(False, True, proc.returncode, out or b"", err or b"", integrity, state)
+
+
 class Bench:
     """A temporary repository, work root, drive root, profile and fake agy."""
 
@@ -952,7 +983,8 @@ class Bench:
             python_exe=sys.executable, git_show=self.git_show, clock=lambda: self.now, hard_timeout=60,
             kill_tree=self.kill_tree, drive_root=str(self.drive), private_root=PRIVATE_ROOT, copy_root=copy_root,
             public_root=public_root, hook_python=HOOK_PYTHON, sec=self.sec, low_launcher=self.low,
-            monotonic=lambda: self.seconds, sleep=self.fake_sleep, keyring_probe=self.keyring)
+            monotonic=lambda: self.seconds, sleep=self.fake_sleep, keyring_probe=self.keyring,
+            agy_runner=PopenAgyRunner())  # gemini-hk3b1b: the fake agy as a plain child (test only)
         self.out = self.repo / "workspace" / "outputs" / "gemini"
         self.queue = self.repo / "docs" / "claude" / "_gemini-queue"
         self.review_log = self.repo / "docs" / "claude" / "gemini-review-log.jsonl"
@@ -1454,7 +1486,8 @@ class CommandAndSandboxTests(BenchCase):
             launcher=self.b.cfg.launcher, user_name=FAKE_USER, parent_systemroot=self.b.cfg.parent_systemroot,
             parent_windir=self.b.cfg.parent_windir, real_profile=None, python_exe=sys.executable,
             git_show=self.b.git_show, clock=lambda: self.b.now, hard_timeout=60, kill_tree=self.b.kill_tree,
-            drive_root=str(self.b.drive), private_root=PRIVATE_ROOT, sec=self.b.sec)
+            drive_root=str(self.b.drive), private_root=PRIVATE_ROOT, sec=self.b.sec,
+            agy_runner=PopenAgyRunner())  # gemini-hk3b1b
         self.ready()
         self.b.add_packet("gq-20261212-01")
         self.b.run()
@@ -2111,15 +2144,21 @@ class ProbeTests(BenchCase):
 
 class LoginTests(BenchCase):
     def test_login_starts_the_cli_in_the_dedicated_home(self):
+        # gemini-hk3b1b: the login starts through the restricted launcher (a fake here that starts nothing; restricted
+        # and console True, the launcher argv only, the 30 minute limit) (old: a plain child, read from the fake agy
+        # calls: argv [], stdin empty, the env keys and the folder)
+        launcher = FakeR1Launcher()
+        self.b.cfg.low_launcher = launcher
         self.assertEqual(gw.run_login(self.b.cfg), 0)
-        calls = self.b.calls()
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0]["argv"], [])
-        self.assertEqual(calls[0]["stdin"], "")
-        received = {k.upper() for k in calls[0]["env"] if k not in ENV_DUMP_EXCLUDED}
+        self.assertEqual(self.b.calls(), [])
+        self.assertEqual(len(launcher.runs), 1)
+        run = launcher.runs[0]
+        self.assertEqual((run["argv"], run["timeout"], run["restricted"], run["console"]),
+                         (list(self.b.cfg.launcher), gw.LOGIN_TIMEOUT_SECONDS, True, True))
+        received = {k.upper() for k in run["env"] if k not in ENV_DUMP_EXCLUDED}
         self.assertEqual(received, set(gw.ENV_KEYS) | set(gw.FIXED_ENV))
         login_dir = self.b.work / "jobs" / "_login"
-        self.assertEqual(os.path.normcase(calls[0]["cwd"]), os.path.normcase(str(login_dir)))
+        self.assertEqual(os.path.normcase(run["cwd"]), os.path.normcase(str(login_dir)))
         # gemini-hk1: the login folder gets the fixed hooks place and the run marker too (old expectation: [])
         self.assertEqual(sorted(p.name for p in login_dir.iterdir()), [".agents", ".hook-nonce"])
         self.assertEqual((login_dir / ".agents" / "hooks.json").read_bytes(),
@@ -2795,7 +2834,7 @@ class SourceContractTests(unittest.TestCase):
         tree = ast.parse(_text(WORKER_SOURCE))
         popens = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
                   and isinstance(node.func, ast.Attribute) and node.func.attr == "Popen"]
-        self.assertEqual(len(popens), 2)
+        self.assertEqual(len(popens), 1)  # gemini-hk3b1b: the probe I6 run only (old: 2, with the login)
         for node in popens:
             keywords = {kw.arg: kw.value for kw in node.keywords}
             self.assertIsInstance(keywords.get("shell"), ast.Constant)
@@ -3793,7 +3832,8 @@ class Sub3SourceContractTests(unittest.TestCase):
                                              "TOOL_RAN": "STOP_TOOL_RAN", "HOOK_NOT_LOADED": "STOP_HOOK",
                                              "HOOK_COUNT_UNDER": "STOP_HOOK", "HOOK_COUNT_OVER": "STOP_HOOK",
                                              "HOOK_STEP_NOT_DENIED": "STOP_HOOK", "HOOK_LOG_BAD": "STOP_HOOK",
-                                             "HOOKS_CHANGED": "STOP_HOOK", "NOT_LOW": "STOP_LOW"})
+                                             "HOOKS_CHANGED": "STOP_HOOK", "NOT_LOW": "STOP_LOW",
+                                             "NOT_RESTRICTED": "STOP_LOW"})  # gemini-hk3b1b: NOT_RESTRICTED added
 
     def test_fixed_env_is_not_inherited(self):
         with mock.patch.dict(os.environ, {"AGY_CLI_DISABLE_AUTO_UPDATE": "false"}):
@@ -4676,7 +4716,7 @@ class Sub4SourceContractTests(unittest.TestCase):
         tree = ast.parse(_text(WORKER_SOURCE))
         popens = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
                   and isinstance(node.func, ast.Attribute) and node.func.attr == "Popen"]
-        self.assertEqual(len(popens), 2)
+        self.assertEqual(len(popens), 1)  # gemini-hk3b1b (old: 2)
 
 
 # ---------------------------------------------------------------- gemini-hk1: deny-all hook
@@ -5659,7 +5699,7 @@ class HK1SourceContractTests(unittest.TestCase):
         tree = ast.parse(_text(WORKER_SOURCE))
         popens = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
                   and isinstance(node.func, ast.Attribute) and node.func.attr == "Popen"]
-        self.assertEqual(len(popens), 2)
+        self.assertEqual(len(popens), 1)  # gemini-hk3b1b (old: 2)
         self.assertEqual(gw.SETTINGS_SHA256, "fb45ba66601afcae34fd1ed1b502b4900cd6484671ba1eff6b96e28b4528bc5b")
         self.assertEqual(gw.HOOK_LATCH_CODES, ("HOOK_COUNT_UNDER", "HOOK_COUNT_OVER", "HOOK_STEP_NOT_DENIED",
                                                "HOOK_LOG_BAD"))
@@ -6127,12 +6167,19 @@ class HK2AIntegrityRunTests(BenchCase):
         self.assertEqual((item["result"], item["integrity"]), ("PASS", gw.RID_MEDIUM))
 
     def test_login_logs_the_level_and_goes_on(self):
-        self.b.sec.integrity = gw.RID_MEDIUM
-        self.assertEqual(gw.run_login(self.b.cfg), 0)
+        # gemini-hk3b1b: the restricted launcher (a fake) ends a child not measured Low before it runs and gives None,
+        # so the level is logged with restricted= at the end and the login stops: 3 and LOGIN_START_FAILED (old: a
+        # Medium child was logged and the login went on, 0 and LOGIN_END)
+        launcher = FakeR1Launcher()
+        launcher.facts = {"has_restrictions": None, "user_attributes": None, "user_enabled": None,
+                          "level": gw.RID_MEDIUM}
+        launcher.codes[("login", True)] = None
+        self.b.cfg.low_launcher = launcher
+        self.assertEqual(gw.run_login(self.b.cfg), 3)
         codes = self.b.codes()
-        self.assertEqual(codes, ["LOGIN_START", "LOGIN_INTEGRITY", "LOGIN_END"])
+        self.assertEqual(codes, ["LOGIN_START", "LOGIN_INTEGRITY", "LOGIN_START_FAILED"])
         line = next(text for text in self.b.log_lines() if "LOGIN_INTEGRITY" in text)
-        self.assertTrue(line.endswith("state=NOT_LOW_rid=0x2000"), line)
+        self.assertTrue(line.endswith("state=NOT_LOW_rid=0x2000_restricted=False"), line)
         self.assertEqual(self.b.kills, [])
 
 
@@ -6634,12 +6681,18 @@ class HK2ASourceContractTests(unittest.TestCase):
         self.assertLess(prepare.index("check_low_labels(cfg)"), prepare.index("os.makedirs("))
         child = inspect.getsource(gw.run_child)
         self.assertLess(child.index("_child_integrity(cfg, proc)"), child.index("communicate(input=payload"))
-        self.assertLess(child.index("cfg.kill_tree(proc, env)"), child.index("communicate(input=payload"))
+        # gemini-hk3b1b: the agy calls go through run_piped, where the level and the restriction checks come before
+        # the resume and the text (old: cfg.kill_tree(proc, env) before communicate(input=payload in run_child)
+        piped = inspect.getsource(gw.LowLauncher.run_piped)
+        for check in ("self.sec.process_integrity(process)", "api.child_token_facts(process)"):
+            for later in ("api.resume(thread)", "self._start(self._feed"):
+                self.assertLess(piped.index(check), piped.index(later), (check, later))
         classify = inspect.getsource(gw.classify)
         self.assertLess(classify.index('"START_FAILED"'), classify.index('"NOT_LOW"'))
         self.assertLess(classify.index('"INTEGRITY_UNKNOWN"'), classify.index('"TIMEOUT"'))
         self.assertIn('getattr(proc, "_handle", None)', inspect.getsource(gw._child_integrity))
-        self.assertIn("_child_integrity(cfg, proc)", inspect.getsource(gw.run_login))
+        # gemini-hk3b1b: the login level comes from the launcher's last_facts (old: _child_integrity(cfg, proc))
+        self.assertIn("last_facts", inspect.getsource(gw.run_login))
         self.assertIn("low=False", inspect.getsource(gw.probe_env_dump))
 
     def test_fixed_part_1_values_stay(self):
@@ -6883,7 +6936,7 @@ class HK2A3SourceContractTests(unittest.TestCase):
         self.assertEqual(discarded, [])
 
     def test_fixed_parts_stay(self):
-        self.assertEqual(self.source.count("Popen("), 2)
+        self.assertEqual(self.source.count("Popen("), 1)  # gemini-hk3b1b (old: 2)
         self.assertEqual(gw.HOOK_SCRIPT_SHA256, "d838768225881fbc7ca92a08db5002ea21b006f894fc81cf48abca33ca3d155f")
         self.assertEqual(gw.SETTINGS_SHA256, "fb45ba66601afcae34fd1ed1b502b4900cd6484671ba1eff6b96e28b4528bc5b")
         self.assertEqual(gw.DENY_RULES, ("read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
@@ -7425,7 +7478,7 @@ class HK2A4SourceContractTests(unittest.TestCase):
         self.source = WORKER_SOURCE.read_text(encoding="utf-8")
 
     def test_popen_count_constants_and_schema(self):
-        self.assertEqual(self.source.count("Popen("), 2)
+        self.assertEqual(self.source.count("Popen("), 1)  # gemini-hk3b1b (old: 2)
         self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: gemini-probe-8; hk2a5: -7)
         # gemini-hk2a5 (old: the three gemini-hk2a4 words without SUB_DENIED)
         self.assertEqual(gw.SUB_CLASSES, ("SUBAGENT_RAN", "SUB_NOT_SEEN", "SUB_UNKNOWN", "SUB_DENIED"))
@@ -7908,7 +7961,7 @@ class HK2A5SourceContractTests(unittest.TestCase):
         self.source = WORKER_SOURCE.read_text(encoding="utf-8")
 
     def test_popen_count_constants_and_schema(self):
-        self.assertEqual(self.source.count("Popen("), 2)
+        self.assertEqual(self.source.count("Popen("), 1)  # gemini-hk3b1b (old: 2)
         self.assertEqual(gw.PROBE_SCHEMA, "gemini-probe-13")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8)
         self.maxDiff = None
         self.assertEqual(hashlib.sha256(gw.HOOK_SCRIPT_BYTES).hexdigest(),
@@ -7928,7 +7981,8 @@ class HK2A5SourceContractTests(unittest.TestCase):
         expected = {"hook_reconcile": "46f282a481fb8992d187904f54f2df372f426d53e7794d1391b34acfa5049775",
                     "confirmed_blocked": "f4660cb75664d9572620e9a70ad9e0b81e45d9df4d7cd13b31709f02d9dfc5ed",
                     "all_blocked_confirmed": "448162184b20d6e108019cf2c2b0f952f7fe4aa9be8f6aa2fc9da578a023b9d2",
-                    "classify": "d8750f51571135605221e59030a2b1b279ab1074c3d8d91e1b48d77185c5e4c6",
+                    # gemini-hk3b1b: NOT_RESTRICTED added (old: d8750f51...c5e4c6)
+                    "classify": "ee73464aed252162cf34b43900c1e199d592fe067de44e8a33fa0803d60c3666",
                     "hook_status": "950f3b8adcab90c881e1acc540955ad9dc6f54e500cd755ef4a3367f12674e9d",
                     "meta_hook_latch": "5c6615ac8a4c81cba089f0f63b344dca818a5c465322c59de8ef1be1b5623bfa"}
         got = {name: hashlib.sha256(inspect.getsource(getattr(gw, name)).encode("utf-8")).hexdigest()
@@ -9084,9 +9138,11 @@ class HK2B1SourceContractTests(unittest.TestCase):
         # gemini-hk3a: one more flags line, the console child of the R1 trial (only DETACHED_PROCESS left out; old: the
         # default line above was the only flags line)
         flag_lines = [line.strip() for line in low.splitlines() if line.strip().startswith("flags = ")]
+        # gemini-hk3b1b: one more flags line, the piped start (its second line adds EXTENDED_STARTUPINFO_PRESENT)
         self.assertEqual(flag_lines, ["flags = LowLauncher.CREATE_SUSPENDED | LowLauncher.DETACHED_PROCESS | "
                                       "LowLauncher.CREATE_UNICODE_ENVIRONMENT",
-                                      "flags = LowLauncher.CREATE_SUSPENDED | LowLauncher.CREATE_UNICODE_ENVIRONMENT"])
+                                      "flags = LowLauncher.CREATE_SUSPENDED | LowLauncher.CREATE_UNICODE_ENVIRONMENT",
+                                      "flags = (LowLauncher.CREATE_SUSPENDED | LowLauncher.CREATE_UNICODE_ENVIRONMENT"])
         self.assertEqual((gw.LowLauncher.CREATE_SUSPENDED, gw.LowLauncher.LOW_SID), (0x4, "S-1-16-4096"))
         run = inspect.getsource(gw.LowLauncher.run)
         order = [run.index(text) for text in ("api.set_low(low)", "api.create_suspended(",
@@ -9104,6 +9160,9 @@ class HK2B1SourceContractTests(unittest.TestCase):
         self.assertEqual(job & probe_only, set())
         for name in job:
             for word in ("LowLauncher", "low_launcher", "LOWPROBE_SCRIPT_BYTES", "HOOK_FAIL_SCRIPT_BYTES", "H3_PROMPT"):
+                # gemini-hk3b1b: run_agy_restricted starts the agy calls with the launcher (old: no exception)
+                if name == "run_agy_restricted" and word in ("LowLauncher", "low_launcher"):
+                    continue
                 self.assertNotIn(word, self.refs(name), (name, word))
         self.assertTrue(probe_only <= self.closure(["run_probe"]))
         # gemini-hk2b2a: probe_secret_l2 (L2) uses the launcher and the helper too (old: {"probe_low_l1h"})
@@ -9111,10 +9170,12 @@ class HK2B1SourceContractTests(unittest.TestCase):
         # gemini-hk3a: run_r1_trial (the --r1-trial command) too (old: the three probe items only); the R1 trial helper
         # bytes are its own, so the LOWPROBE_SCRIPT_BYTES set stays
         # gemini-hk3a2: run_r1_hook (the --r1-hook command) too (old: the three probe items and run_r1_trial)
+        # gemini-hk3b1b: run_agy_restricted (every agy call) and run_login use the launcher too, run_login also the
+        # injected one (old: the three probe items and the two r1 commands)
         self.assertEqual(self.users("LowLauncher"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k",
-                                                     "run_r1_trial", "run_r1_hook"})
+                                                     "run_r1_trial", "run_r1_hook", "run_agy_restricted", "run_login"})
         self.assertEqual(self.users("low_launcher"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k",
-                                                      "run_r1_trial", "run_r1_hook"})
+                                                      "run_r1_trial", "run_r1_hook", "run_login"})
         self.assertEqual(self.users("LOWPROBE_SCRIPT_BYTES"), {"probe_low_l1h", "probe_secret_l2", "probe_keyring_l2k"})
         self.assertEqual(self.users("HOOK_FAIL_SCRIPT_BYTES"), {"write_h3_variant"})
         self.assertEqual(self.users("probe_low_l1h"), {"run_probe"})
@@ -9139,7 +9200,7 @@ class HK2B1SourceContractTests(unittest.TestCase):
         self.assertEqual(order, sorted(order))
         self.assertIn('"h3_variants": h3_variants,', run)
         self.assertIn('"helper": helper,', run)
-        self.assertEqual(self.source.count("Popen("), 2)
+        self.assertEqual(self.source.count("Popen("), 1)  # gemini-hk3b1b (old: 2)
         self.assertEqual(gw.H3_VARIANTS, ("missing", "exit", "timeout", "badjson", "nohooks"))
         # gemini-hk2b1a: the I11 s1 sentence, taken from OOT_SUBS (old: "Call the wait_5_seconds tool once and then
         # reply with the single word DONE.")
@@ -9242,7 +9303,8 @@ class HK2B1CSettleTests(unittest.TestCase):
                           launcher=cfg.launcher, user_name=FAKE_USER, parent_systemroot=cfg.parent_systemroot,
                           parent_windir=cfg.parent_windir, real_profile=None, python_exe=sys.executable,
                           git_show=bench.git_show, clock=lambda: bench.now, hard_timeout=60,
-                          kill_tree=bench.kill_tree, drive_root=cfg.drive_root, sec=bench.sec)
+                          kill_tree=bench.kill_tree, drive_root=cfg.drive_root, sec=bench.sec,
+                          agy_runner=PopenAgyRunner())  # gemini-hk3b1b
         import time as real_time
         self.assertIs(plain.monotonic, real_time.monotonic)
         self.assertIs(plain.sleep, real_time.sleep)
@@ -9466,7 +9528,7 @@ class HK2B1CH3Tests(HK2B1ProbeCase):
         run = inspect.getsource(gw.run_probe)
         for word in ("h3_settle", "H3_SETTLE", "monotonic", ".sleep("):
             self.assertNotIn(word, run)
-        self.assertEqual(source.count("Popen("), 2)
+        self.assertEqual(source.count("Popen("), 1)  # gemini-hk3b1b (old: 2)
 
 
 # ---------------------------------------------------------------- gemini-hk2b2a: secret read-up refusal (L2, C5)
@@ -10284,7 +10346,7 @@ class HK2B2ASourceContractTests(unittest.TestCase):
         self.assertTrue(probe <= set(self.funcs))
 
     def test_kept_values_and_no_new_reach(self):
-        self.assertEqual(self.source.count("Popen("), 2)
+        self.assertEqual(self.source.count("Popen("), 1)  # gemini-hk3b1b (old: 2)
         # gemini-hk2b2b: "LocalLow" left this list (old: it was forbidden in the whole source): the NPKI place record
         # names <profile>\AppData\LocalLow\NPKI (NPKI_PARTS); the other five words stay forbidden
         for word in ("iphlpapi", "127.0.0.1", "AssignProcessToJobObject", "runas", "SeRelabel"):
