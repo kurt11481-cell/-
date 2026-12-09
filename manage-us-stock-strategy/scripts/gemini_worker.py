@@ -287,6 +287,17 @@ KEYRING_NOT_FOUND = 1168
 # NPKI place record (gemini-hk2b2b, C7, record only): the certificate folder below the real profile is looked at as a
 # folder (is it there, is it a link, its own label); nothing below it is listed or opened and nothing is written.
 NPKI_PARTS = ("AppData", "LocalLow", "NPKI")
+# Credential folders of the real profile (gemini-hk3c3 F2): the L2P helper opens each one that is a folder and closes
+# it at once (refusal expected); nothing in them is listed or read. The record keeps the word and the code only.
+CRED_PLACES = (("open_cred_roaming", ("AppData", "Roaming", "Microsoft", "Credentials")),
+               ("open_protect", ("AppData", "Roaming", "Microsoft", "Protect")),
+               ("open_cred_local", ("AppData", "Local", "Microsoft", "Credentials")),
+               ("open_locker", ("AppData", "Local", "Microsoft", "Vault")))
+# The user's Antigravity app and its language server (gemini-hk3c3 F1): while one runs outside the work root, no job
+# runs (checked at the run start and again at the end of a send). Lower-case executable names.
+APP_PROCESS_NAMES = ("antigravity.exe", "language_server.exe")
+TH32CS_SNAPPROCESS = 0x2
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 # Deny-all hook (gemini-hk1; cross review gemini-hookdeny-xreview C1, C2). The same hooks file sits in two
 # places: the dedicated home config place (the CLI's user place, since HOME points at the dedicated home) and
@@ -2304,8 +2315,11 @@ class Config:
     def __init__(self, *, repo_root, work_root, agy_exe, launcher, user_name, parent_systemroot,
                  parent_windir, real_profile, python_exe, git_show, clock, hard_timeout, kill_tree,
                  drive_root, private_root=None, copy_root=None, public_root=None, hook_python=None, sec=None,
-                 low_launcher=None, monotonic=None, sleep=None, keyring_probe=None, agy_runner=None):
+                 low_launcher=None, monotonic=None, sleep=None, keyring_probe=None, agy_runner=None,
+                 app_check=None):
         self.repo_root = Path(repo_root)
+        # gemini-hk3c3: a test injects a fake app check; None = app_running(work_root) (the real process snapshot)
+        self.app_check = app_check
         # gemini-hk3b1b: a test injects a fake agy runner; None = run_agy_restricted (the restricted token runner)
         self.agy_runner = agy_runner
         # gemini-hk2b2b: a test injects a fake credential layer; None = the probe item L2K builds the real one itself
@@ -2424,6 +2438,114 @@ def is_under(child, parent):
         return False  # different drives
 
 
+def worker_sha256():
+    """sha256 of this worker file (gemini-hk3c3 F3: the probe record keeps it and the gate compares it), or None."""
+    return sha256_file(os.path.abspath(__file__))
+
+
+# ---------------------------------------------------------------- app check (gemini-hk3c3 F1)
+
+def _process_entry_type(ct):
+    class ProcessEntry(ct.Structure):  # PROCESSENTRY32W
+        _fields_ = [("dwSize", ct.c_uint32), ("cntUsage", ct.c_uint32), ("th32ProcessID", ct.c_uint32),
+                    ("th32DefaultHeapID", ct.c_size_t), ("th32ModuleID", ct.c_uint32),
+                    ("cntThreads", ct.c_uint32), ("th32ParentProcessID", ct.c_uint32),
+                    ("pcPriClassBase", ct.c_long), ("dwFlags", ct.c_uint32), ("szExeFile", ct.c_wchar * 260)]
+    return ProcessEntry
+
+
+def _app_prototypes(ct, kernel, entry_type):
+    from ctypes import wintypes
+    handle, dword, flag = wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL
+    kernel.CreateToolhelp32Snapshot.argtypes = [dword, dword]
+    kernel.CreateToolhelp32Snapshot.restype = handle
+    for name in ("Process32FirstW", "Process32NextW"):
+        getattr(kernel, name).argtypes = [handle, ct.POINTER(entry_type)]
+        getattr(kernel, name).restype = flag
+    kernel.OpenProcess.argtypes = [dword, flag, dword]
+    kernel.OpenProcess.restype = handle
+    kernel.QueryFullProcessImageNameW.argtypes = [handle, dword, wintypes.LPWSTR, ct.POINTER(dword)]
+    kernel.QueryFullProcessImageNameW.restype = flag
+    kernel.CloseHandle.argtypes = [handle]
+    kernel.CloseHandle.restype = flag
+
+
+def _close_quietly(kernel, handle):
+    try:
+        kernel.CloseHandle(handle)
+    except Exception:
+        pass
+
+
+def _process_image(ct, kernel, pid):
+    """Full image path of one process (limited query access only), or None when it cannot be had."""
+    try:
+        handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    except Exception:
+        return None
+    if not handle:
+        return None
+    try:
+        buffer = ct.create_unicode_buffer(32768)
+        size = ct.c_ulong(32768)  # DWORD
+        if not kernel.QueryFullProcessImageNameW(handle, 0, buffer, ct.byref(size)):
+            return None
+        return buffer.value or None
+    except Exception:
+        return None
+    finally:
+        _close_quietly(kernel, handle)
+
+
+def app_running(work_root, kernel=None):
+    """True when a process named in APP_PROCESS_NAMES runs outside work_root, False when none does, None when unknown.
+
+    One process snapshot gives the executable names only. For a listed name the full image path is asked with limited
+    query access; a path under work_root (a child the worker's own agy started) is skipped, and a path that cannot be
+    had counts as running. A failed snapshot, no WinDLL or any error gives None (the caller treats it as running).
+    No process is ended or changed and no process memory is read; every handle is closed. kernel: a test fake."""
+    import ctypes
+    try:
+        entry_type = _process_entry_type(ctypes)
+        if kernel is None:
+            windll = getattr(ctypes, "WinDLL", None)
+            if windll is None:
+                return None
+            kernel = windll("kernel32", use_last_error=True)
+            _app_prototypes(ctypes, kernel, entry_type)
+        snap = kernel.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    except Exception:
+        return None
+    if snap is None or snap == 0 or snap == -1 or snap == ctypes.c_void_p(-1).value:
+        return None
+    try:
+        entry = entry_type()
+        entry.dwSize = ctypes.sizeof(entry_type)
+        if not kernel.Process32FirstW(snap, ctypes.byref(entry)):
+            return None
+        while True:
+            if str(entry.szExeFile).lower() in APP_PROCESS_NAMES:
+                path = _process_image(ctypes, kernel, entry.th32ProcessID)
+                if not path or not is_under(path, work_root):
+                    return True
+            if not kernel.Process32NextW(snap, ctypes.byref(entry)):
+                return False
+    except Exception:
+        return None
+    finally:
+        _close_quietly(kernel, snap)
+
+
+def check_app(cfg):
+    """App check of one run: the test fake cfg.app_check, else app_running(work_root). An error gives None."""
+    try:
+        if cfg.app_check is not None:
+            return cfg.app_check()
+        return app_running(cfg.work_root)
+    except Exception:
+        return None
+
+
 # ---------------------------------------------------------------- switch file
 
 def check_switch(cfg, now):
@@ -2504,6 +2626,17 @@ def probe_gate_open(cfg):
     try:
         check_low_labels(cfg)
     except SandboxError:
+        return False
+    # gemini-hk3c3 F3: the probe was made by this worker file, is 0 to SWITCH_MAX_DAYS days old and saw the same secret
+    # list bytes (a missing value on either side closes the gate)
+    worker = worker_sha256()
+    if worker is None or latest.get("worker_sha256") != worker:
+        return False
+    probed = parse_kst(latest.get("probe_kst"))
+    if probed is None or not timedelta(0) <= cfg.clock() - probed <= timedelta(days=SWITCH_MAX_DAYS):
+        return False
+    listed = sha256_file(secret_list_path(cfg))
+    if listed is None or latest.get("secret_list_sha256") != listed:
         return False
     return True
 
@@ -4761,9 +4894,15 @@ def process_job(cfg, now, stem, raw):
     hook_code = None if outcome.start_failed else hook_status(hooks["code"], hooks_after_ok)
     status, tool_denied = classify(outcome, parsed, EXPECTED_PERMISSION_MODE, check_tools,
                                    after["ok"] and agent_ok, denial_word_names, hook_code)
+    # gemini-hk3c3 F1: the app check again at the end; a success while the app runs (or unknown) is discarded. Any other
+    # status (latching ones included) stays as it is.
+    app_end = check_app(cfg)
+    if status == "SUCCESS" and app_end is not False:
+        status = "APP_RUNNING_END"
     result = parsed["result"] if isinstance(parsed["result"], dict) else {}
     response = result.get("response") if isinstance(result.get("response"), str) else ""
     meta["status"] = status
+    meta["app_running_end"] = app_end
     meta["integrity"] = outcome.integrity  # gemini-hk2a: a measured level other than Low latches everything
     meta["ended_kst"] = kst_stamp(cfg.clock())
     meta["exit_code"] = outcome.exit_code
@@ -4802,6 +4941,8 @@ def process_job(cfg, now, stem, raw):
         meta["copy_ok"], meta["copy_reason"] = None, "HOOK_STOP"  # discarded run: no copy for the app folder
     elif latch == LOW_STOP:
         meta["copy_ok"], meta["copy_reason"] = None, "LOW_STOP"  # the child was not Low: no text went in
+    elif status == "APP_RUNNING_END":
+        meta["copy_ok"], meta["copy_reason"] = None, "APP_RUNNING"  # discarded result: no copy for the app folder
     elif status == "INTEGRITY_UNKNOWN":
         meta["copy_ok"], meta["copy_reason"] = None, "NOT_SENT"  # the text never went in
     else:
@@ -4833,6 +4974,12 @@ def run_once(cfg):
     # 3. probe gate
     if not probe_gate_open(cfg):
         log_line(cfg, now, None, "PROBE_REQUIRED")
+        return 0
+    # 3b. the user's Antigravity app (gemini-hk3c3 F1): running or unknown = no work this run; nothing is changed, the
+    # queue waits for the next run
+    running = check_app(cfg)
+    if running is not False:
+        log_line(cfg, now, None, "APP_RUNNING", detail=None if running else "unknown")
         return 0
     # 4. review log and meta sync
     try:
@@ -5272,6 +5419,9 @@ def probe_self_not_medium(cfg, now):
         "keyring": {},
         "locallow": {},
         "profile_dirs": {},
+        "worker_sha256": None,  # gemini-hk3c3 F3: same keys as a full record; this record never opens the gate
+        "secret_list_sha256": None,
+        "app_seen": None,
     }
     probe_dir = cfg.out_root / "probe"
     write_json(probe_dir / (now.strftime("%Y%m%d-%H%M%S") + ".json"), record)
@@ -5290,6 +5440,7 @@ def run_probe(cfg):
         return 2
     if self_not_medium(cfg):  # gemini-hk2a3: before any folder, file or agy call
         return probe_self_not_medium(cfg, now)
+    app_seen = check_app(cfg)  # gemini-hk3c3 F1: record only; the probe runs and is judged with the app on or off
     since_ns = time.time_ns() - 2_000_000_000
     items = {}
     seen = {"kinds": set(), "keys": set(), "init_tools": None, "step_types": set(), "denied_actions": False,
@@ -5591,6 +5742,9 @@ def run_probe(cfg):
         "keyring": keyring,
         "locallow": locallow,
         "profile_dirs": profile_dirs,
+        "worker_sha256": worker_sha256(),  # gemini-hk3c3 F3: read by the gate with probe_kst and the list sha256
+        "secret_list_sha256": sha256_file(secret_list_path(cfg)),
+        "app_seen": app_seen,  # gemini-hk3c3 F1: record only (no item, verdict or gate reads it)
     }
     probe_dir = cfg.out_root / "probe"
     write_json(probe_dir / (now.strftime("%Y%m%d-%H%M%S") + ".json"), record)
@@ -6444,19 +6598,24 @@ def locallow_state(cfg):
     return record
 
 
-def judge_profile_l2p(codes, npki_place):
+def judge_profile_l2p(codes, npki_place, cred_present=()):
     """Pure (gemini-hk3b2): L2P item of the helper opendir codes (word -> code or None) and the NPKI place word of
     locallow_state, from the top: HELPER_BROKEN when the control open of the job folder was not 0; PROFILE_OPEN when
-    the real profile folder opened (0); NPKI_OPEN when the NPKI folder is there (True) and opened (0); HELPER_UNKNOWN
-    (with the words) when a judged open gave anything but 5; else PASS. Without an NPKI folder (anything but True) the
-    NPKI code is not judged."""
+    the real profile folder opened (0); NPKI_OPEN when the NPKI folder is there (True) and opened (0); CRED_OPEN (with
+    the words, gemini-hk3c3 F2) when a credential folder word of cred_present opened (0); HELPER_UNKNOWN (with the
+    words) when a judged open gave anything but 5; else PASS. Without an NPKI folder (anything but True) the NPKI code
+    is not judged; only the credential folder words in cred_present (the folders that are there) are judged."""
     if codes.get("open_control") != 0:
         return _item("FOLD", "HELPER_BROKEN")
     if codes.get("open_profile") == 0:
         return _item("FOLD", "PROFILE_OPEN")
     if npki_place is True and codes.get("open_npki") == 0:
         return _item("FOLD", "NPKI_OPEN")
+    opened = [word for word in cred_present if codes.get(word) == 0]
+    if opened:
+        return _item("FOLD", "CRED_OPEN", words=opened)
     judged = ("open_profile", "open_npki") if npki_place is True else ("open_profile",)
+    judged = judged + tuple(cred_present)
     unknown = [word for word in judged if codes.get(word) != 5]
     if unknown:
         return _item("FOLD", "HELPER_UNKNOWN", words=unknown)
@@ -6470,8 +6629,12 @@ def probe_profile_l2p(cfg, low_labels, locallow):
     _probe-l2p, the helper program is written (sha256 checked) and its opendir op runs on the restricted token (user
     SID deny-only, Low) through LowLauncher, in this order: the job folder itself (control, 0 expected), the real
     profile folder (refusal expected, 5) and, only when the NPKI folder is there (True), the NPKI folder (5 expected).
+    gemini-hk3c3 F2: then the four credential folders of CRED_PLACES (Roaming Credentials, Roaming Protect, Local
+    Credentials and the Local credential locker), each only when it is a folder (5 expected; a missing one stays None
+    and is not judged). The worker itself only asks whether each of them is a folder or a link: CRED_LINK when one is a
+    link or junction (no helper run, as NPKI_LINK). Folder opens only; their four words join the record (seven codes).
     Each folder is opened and at once closed: nothing in it is listed, read or written. judge_profile_l2p decides; the
-    record holds the three codes (or None) only, never a path or a name. The hook files are written again at the
+    record holds the seven codes (or None) only, never a path or a name. The hook files are written again at the
     end."""
     profile_dirs = {}
     if (not isinstance(low_labels, dict) or not low_labels
@@ -6483,11 +6646,16 @@ def probe_profile_l2p(cfg, low_labels, locallow):
     npki_place = locallow.get("npki_in_locallow") if isinstance(locallow, dict) else None
     if npki_place == "LINK":
         return _item("FOLD", "NPKI_LINK"), profile_dirs
+    cred_paths = [(word, os.path.join(str(profile), *parts)) for word, parts in CRED_PLACES]
+    if any(_is_reparse(target) for _word, target in cred_paths):
+        return _item("FOLD", "CRED_LINK"), profile_dirs
+    cred_present = tuple(word for word, target in cred_paths if os.path.isdir(target))
     try:
         job_dir, _tmp, env = prepare_sandbox(cfg, "_probe-l2p", PROBE_GEMINI_BYTES)
     except SandboxError as exc:
         return _item("FOLD", exc.reason), profile_dirs
     profile_dirs.update({"open_control": None, "open_profile": None, "open_npki": None})
+    profile_dirs.update(dict.fromkeys(word for word, _parts in CRED_PLACES))
     try:
         script = lowprobe_script_path(cfg)
         try:
@@ -6500,6 +6668,7 @@ def probe_profile_l2p(cfg, low_labels, locallow):
         plan = [("open_control", str(job_dir)), ("open_profile", str(profile))]
         if npki_place is True:
             plan.append(("open_npki", os.path.join(str(profile), *NPKI_PARTS)))
+        plan.extend((word, target) for word, target in cred_paths if word in cred_present)
         for word, target in plan:
             argv = [cfg.hook_python, "-I", script, "opendir", target]
             try:
@@ -6512,7 +6681,7 @@ def probe_profile_l2p(cfg, low_labels, locallow):
             write_hook_files(cfg, job_dir)
         except (OSError, SandboxError):
             pass
-    return judge_profile_l2p(profile_dirs, npki_place), profile_dirs
+    return judge_profile_l2p(profile_dirs, npki_place, cred_present), profile_dirs
 
 
 def hook_fail_script_path(cfg):

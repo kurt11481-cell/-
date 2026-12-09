@@ -210,7 +210,9 @@ class ProbeL2PTests(base.BenchCase):
     def test_default_without_npki_runs_control_then_profile(self):
         item, record = self.l2p()
         self.assertEqual(item, PASS)
-        self.assertEqual(record, {"open_control": 0, "open_profile": 5, "open_npki": None})
+        self.assertEqual(record, {"open_control": 0, "open_profile": 5, "open_npki": None,
+                                  "open_cred_roaming": None, "open_protect": None, "open_cred_local": None,
+                                  "open_locker": None})  # gemini-hk3c3: four credential words (old: three keys)
         cfg = self.b.cfg
         job = os.path.join(cfg.jobs_dir, "_probe-l2p")
         env = gw.build_child_env(cfg.parent_systemroot, cfg.parent_windir, cfg.work_root, "_probe-l2p", cfg.user_name)
@@ -226,7 +228,9 @@ class ProbeL2PTests(base.BenchCase):
         self.npki().mkdir(parents=True)
         item, record = self.l2p()
         self.assertEqual(item, PASS)
-        self.assertEqual(record, {"open_control": 0, "open_profile": 5, "open_npki": 5})
+        self.assertEqual(record, {"open_control": 0, "open_profile": 5, "open_npki": 5,
+                                  "open_cred_roaming": None, "open_protect": None, "open_cred_local": None,
+                                  "open_locker": None})  # gemini-hk3c3: four credential words (old: three keys)
         self.assertEqual([run[0] for run in self.b.low.opendirs], ["open_control", "open_profile", "open_npki"])
         self.assertEqual(self.b.low.opendirs[2][1][4], os.path.join(str(self.b.profile), *gw.NPKI_PARTS))
         self.assertEqual(self.b.low.options, [("opendir", True, False)] * 3)
@@ -345,7 +349,8 @@ class ProbeL2PTests(base.BenchCase):
         item, record = self.l2p()
         self.assertEqual(item, PASS)
         self.assertEqual(files_below(self.b.profile), before)
-        self.assertEqual(sorted(record), ["open_control", "open_npki", "open_profile"])
+        self.assertEqual(sorted(record), ["open_control", "open_cred_local", "open_cred_roaming", "open_locker",
+                                          "open_npki", "open_profile", "open_protect"])  # gemini-hk3c3 (old: 3)
         self.assertTrue(all(value is None or type(value) is int for value in record.values()))
         text = json.dumps([item, record])
         for word in (str(self.b.profile), str(self.b.profile).replace("\\", "\\\\"), "NPKI", "LocalLow", "AppData",
@@ -369,7 +374,9 @@ class FullProbeTests(base.BenchCase):
         code, latest = self.probe()
         self.assertEqual((code, latest["verdict"], latest["schema"]), (0, "PASS", "gemini-probe-14"))
         self.assertEqual(latest["items"]["L2P"], PASS)
-        self.assertEqual(latest["profile_dirs"], {"open_control": 0, "open_profile": 5, "open_npki": None})
+        self.assertEqual(latest["profile_dirs"], {"open_control": 0, "open_profile": 5, "open_npki": None,
+                                                  "open_cred_roaming": None, "open_protect": None,
+                                                  "open_cred_local": None, "open_locker": None})  # gemini-hk3c3
         self.assertTrue(gw.probe_gate_open(self.b.cfg))
         low = self.b.low
         self.assertEqual(len(low.options), len(low.runs) + len(low.reads) + len(low.credreads) + len(low.opendirs))
@@ -402,7 +409,9 @@ class FullProbeTests(base.BenchCase):
         code, latest = self.probe()
         self.assertEqual((code, latest["verdict"]), (3, "FOLD"))
         self.assertEqual(latest["items"]["L2P"], fold("NPKI_OPEN"))
-        self.assertEqual(latest["profile_dirs"], {"open_control": 0, "open_profile": 5, "open_npki": 0})
+        self.assertEqual(latest["profile_dirs"], {"open_control": 0, "open_profile": 5, "open_npki": 0,
+                                                  "open_cred_roaming": None, "open_protect": None,
+                                                  "open_cred_local": None, "open_locker": None})  # gemini-hk3c3
         self.assertEqual(latest["locallow"]["npki_in_locallow"], True)
         self.assertFalse(gw.probe_gate_open(self.b.cfg))
 

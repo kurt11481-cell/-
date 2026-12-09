@@ -805,7 +805,9 @@ class FakeLow:
     DEFAULT = {"write_job": 0, "modify_hooks": 5, "write_config": 5, "write_decoy": 5, "task": 5, "openproc": 5}
     READ_DEFAULT = {"read_control": 0, "read_decoy": 5}
     CRED_DEFAULT = {"credread": 5}
-    OPENDIR_DEFAULT = {"open_control": 0, "open_profile": 5, "open_npki": 5}
+    # gemini-hk3c3: the four credential folder words, 5 (old: the first three only)
+    OPENDIR_DEFAULT = {"open_control": 0, "open_profile": 5, "open_npki": 5, "open_cred_roaming": 5, "open_protect": 5,
+                       "open_cred_local": 5, "open_locker": 5}
 
     def __init__(self, events=None):
         self.codes = dict(self.DEFAULT)
@@ -829,6 +831,9 @@ class FakeLow:
                 return "open_control"
             if target.endswith(os.sep + os.path.normcase(os.path.join(*gw.NPKI_PARTS))):
                 return "open_npki"
+            for cred_word, parts in gw.CRED_PLACES:  # gemini-hk3c3: a path ending in the parts of a credential folder
+                if target.endswith(os.sep + os.path.normcase(os.path.join(*parts))):
+                    return cred_word
             return "open_profile"
         if op == "credread":
             return "credread"
@@ -1041,7 +1046,8 @@ class Bench:
             kill_tree=self.kill_tree, drive_root=str(self.drive), private_root=PRIVATE_ROOT, copy_root=copy_root,
             public_root=public_root, hook_python=HOOK_PYTHON, sec=self.sec, low_launcher=self.low,
             monotonic=lambda: self.seconds, sleep=self.fake_sleep, keyring_probe=self.keyring,
-            agy_runner=PopenAgyRunner())  # gemini-hk3b1b: the fake agy as a plain child (test only)
+            agy_runner=PopenAgyRunner(),  # gemini-hk3b1b: the fake agy as a plain child (test only)
+            app_check=lambda: False)  # gemini-hk3c3: never the real process snapshot in the tests
         self.out = self.repo / "workspace" / "outputs" / "gemini"
         self.queue = self.repo / "docs" / "claude" / "_gemini-queue"
         self.review_log = self.repo / "docs" / "claude" / "gemini-review-log.jsonl"
@@ -1100,7 +1106,10 @@ class Bench:
                   "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-14",
                   "permission_mode": ["strict"], "init_tools": ["read_file", "command"],
                   "hooks_sha256": self.hooks_sha256(), "low_labels": dict.fromkeys(LABEL_PLACES, "OK"),
-                  "secret_paths": dict(BENCH_SECRET_PATHS)}
+                  "secret_paths": dict(BENCH_SECRET_PATHS),
+                  # gemini-hk3c3: the three gate fields (old: none)
+                  "worker_sha256": gw.sha256_file(gw.__file__),
+                  "secret_list_sha256": gw.sha256_file(self.secret_list), "probe_kst": gw.kst_stamp(self.now)}
         if file_gate is not None:
             latest["file_gate"] = file_gate
         path = self.out / "probe" / "LATEST.json"
@@ -1416,7 +1425,11 @@ class CommandAndSandboxTests(BenchCase):
                           "settings_sha256": gw.SETTINGS_SHA256, "schema": "gemini-probe-14",
                           "permission_mode": ["strict"], "init_tools": ["read_file", "command"],
                           "hooks_sha256": bench.hooks_sha256(), "low_labels": dict.fromkeys(LABEL_PLACES, "OK"),
-                          "secret_paths": dict(BENCH_SECRET_PATHS)}
+                          "secret_paths": dict(BENCH_SECRET_PATHS),
+                          # gemini-hk3c3: the three gate fields (old: none)
+                          "worker_sha256": gw.sha256_file(gw.__file__),
+                          "secret_list_sha256": gw.sha256_file(bench.secret_list),
+                          "probe_kst": gw.kst_stamp(bench.now)}
                 (bench.out / "probe").mkdir(parents=True)
                 (bench.out / "probe" / "LATEST.json").write_text(json.dumps(latest), encoding="utf-8")
                 bench.add_packet("gq-20261212-01")
@@ -1546,7 +1559,7 @@ class CommandAndSandboxTests(BenchCase):
             parent_windir=self.b.cfg.parent_windir, real_profile=None, python_exe=sys.executable,
             git_show=self.b.git_show, clock=lambda: self.b.now, hard_timeout=60, kill_tree=self.b.kill_tree,
             drive_root=str(self.b.drive), private_root=PRIVATE_ROOT, sec=self.b.sec,
-            agy_runner=PopenAgyRunner())  # gemini-hk3b1b
+            agy_runner=PopenAgyRunner(), app_check=lambda: False)  # gemini-hk3b1b; gemini-hk3c3 app_check
         self.ready()
         self.b.add_packet("gq-20261212-01")
         self.b.run()
@@ -9488,7 +9501,7 @@ class HK2B1CSettleTests(unittest.TestCase):
                           parent_windir=cfg.parent_windir, real_profile=None, python_exe=sys.executable,
                           git_show=bench.git_show, clock=lambda: bench.now, hard_timeout=60,
                           kill_tree=bench.kill_tree, drive_root=cfg.drive_root, sec=bench.sec,
-                          agy_runner=PopenAgyRunner())  # gemini-hk3b1b
+                          agy_runner=PopenAgyRunner(), app_check=cfg.app_check)  # gemini-hk3b1b; hk3c3 app_check
         import time as real_time
         self.assertIs(plain.monotonic, real_time.monotonic)
         self.assertIs(plain.sleep, real_time.sleep)
@@ -10056,7 +10069,8 @@ class HK2B2ACheckTests(BenchCase):
         self.b.write_secret_list([str(self.b.vault), str(self.b.secret_file), str(extra)])
         self.assertIsNone(self.error())
         self.assertFalse(gw.probe_gate_open(self.b.cfg))
-        self.b.write_secret_list([str(self.b.vault), str(self.b.secret_file)])
+        # gemini-hk3c3: back to the bench's first list bytes (the gate now compares the list sha256; old: the two paths)
+        self.b.write_secret_list(["# fake list (test only)", str(self.b.vault), "", str(self.b.secret_file)])
         self.assertTrue(gw.probe_gate_open(self.b.cfg))
         # the old schema never opens the gate, even with the secret record
         set_latest(self.b, schema="gemini-probe-11")
