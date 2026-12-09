@@ -587,7 +587,6 @@ function Invoke-Pipeline {
         $changed = Test-Records ('parse-judge-' + $attempt)
         if ($changed -ne '') { return (Stop-RecordChanged $changed) }
         $parsed = Invoke-Devpipe -Tag ('parse-judge-' + $attempt) -Arguments @('parse-judge', '--run-dir', $script:runDir, '--attempt', [string]$attempt)
-        if ($parsed.Code -eq 0) { return (Complete-Run 'PASS' ($attempt - 1) '') }
         if ($parsed.Code -eq 1) {
             if ($attempt -eq 1) {
                 $stopped = Invoke-FixPass -Turns $turns -TimeoutMinutes $timeout
@@ -597,7 +596,25 @@ function Invoke-Pipeline {
             }
             return (Complete-Run 'FAIL' 1 'judge_fail_after_fix')
         }
-        return (Complete-Run $parsed.Status ($attempt - 1) (Get-LineReason $parsed.Line))
+        if ($parsed.Code -ne 0) { return (Complete-Run $parsed.Status ($attempt - 1) (Get-LineReason $parsed.Line)) }
+
+        # devq-judgefirst: the full suite runs only after a Judge PASS (a Judge FAIL skips it).
+        $changed = Test-Records ('check-full-' + $attempt)
+        if ($changed -ne '') { return (Stop-RecordChanged $changed) }
+        $mainFull = Invoke-Devpipe -Tag ('main-compare-full-' + $attempt) -Arguments @('main-compare', '--run-dir', $script:runDir, '--name', ('check-full-' + $attempt))
+        if ($mainFull.Code -ne 0) { return (Complete-Run $mainFull.Status ($attempt - 1) (Get-LineReason $mainFull.Line)) }
+        $full = Invoke-Devpipe -Tag ('check-full-' + $attempt) -Arguments @('check-full', '--run-dir', $script:runDir, '--attempt', [string]$attempt)
+        if ($full.Code -eq 0) { return (Complete-Run 'PASS' ($attempt - 1) '') }
+        if ($full.Code -eq 1) {
+            if ($attempt -eq 1) {
+                $stopped = Invoke-FixPass -Turns $turns -TimeoutMinutes $timeout
+                if ($null -ne $stopped) { return $stopped }
+                $attempt = 2
+                continue
+            }
+            return (Complete-Run 'FAIL' 1 'checks_failed_after_fix')
+        }
+        return (Complete-Run $full.Status ($attempt - 1) (Get-LineReason $full.Line))
     }
 }
 

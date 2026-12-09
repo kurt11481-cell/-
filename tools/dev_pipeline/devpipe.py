@@ -987,14 +987,9 @@ def changed_files_text(changes):
     return "\n".join(lines) + "\n"
 
 
-def run_test_checks(run, baseline, out_dir, changes):
-    """Checks 6 and 7 inside the worktree, compared with the baseline of the same base and python."""
-    wt = run["worktree"]
-    targets = [run_unittest(wt, pattern, Path(out_dir) / ("target-%d" % (i + 1)), TARGET_TIMEOUT_S)
-               for i, pattern in enumerate(run["block"]["target_tests"])]
-    full = run_unittest(wt, FULL_SUITE_PATTERN, Path(out_dir) / "full", FULL_TIMEOUT_S)
-    schema = run_schema_audit(wt, Path(out_dir) / "schema")
-    defs = test_def_changes(wt, run["base"], changes)
+def test_summary(baseline, out_dir, targets, full, schema, defs):
+    """Shared by run_test_checks and check-full: evaluate, keep baseline notices apart, write the regressed list.
+    full None = the full suite has not run yet (pre stage): summary full is {"status": "PENDING"}."""
     stop, reasons, new_failures = evaluate_tests(baseline, targets, full, schema, defs)
     notices = [item for item in reasons if item.startswith(BASELINE_NOTICE_PREFIXES)]
     if stop and stop[0] == "STOP_BASELINE_REGRESSED":
@@ -1003,13 +998,26 @@ def run_test_checks(run, baseline, out_dir, changes):
     summary = {
         "targets": [{k: t.get(k) for k in ("pattern", "ran", "status", "skipped", "failures", "timed_out")}
                     for t in targets],
-        "full": {k: full.get(k) for k in ("ran", "status", "skipped", "counts", "failures", "timed_out")},
+        "full": ({k: full.get(k) for k in ("ran", "status", "skipped", "counts", "failures", "timed_out")}
+                 if full is not None else {"status": "PENDING"}),
         "schema": schema.get("result"),
         "new_failures": new_failures,
         "reasons": [item for item in reasons if item not in notices],
         "notices": notices,
     }
     return stop, summary
+
+
+def run_test_checks(run, baseline, out_dir, changes, with_full=True):
+    """Checks 6 and 7 inside the worktree, compared with the baseline of the same base and python.
+    with_full=False (dev-run pre stage, before the Judge) leaves the full suite to check-full."""
+    wt = run["worktree"]
+    targets = [run_unittest(wt, pattern, Path(out_dir) / ("target-%d" % (i + 1)), TARGET_TIMEOUT_S)
+               for i, pattern in enumerate(run["block"]["target_tests"])]
+    full = run_unittest(wt, FULL_SUITE_PATTERN, Path(out_dir) / "full", FULL_TIMEOUT_S) if with_full else None
+    schema = run_schema_audit(wt, Path(out_dir) / "schema")
+    defs = test_def_changes(wt, run["base"], changes)
+    return test_summary(baseline, out_dir, targets, full, schema, defs)
 
 
 # ---------------------------------------------------------------------------------------- baseline
@@ -1931,9 +1939,11 @@ def cmd_snapshot_includes(args):
 
 
 def run_checks(run, run_dir, attempt, baseline, with_tests=True):
+    """Pre stage (devq-judgefirst): tree checks, target tests, schema audit and test definitions; the full suite
+    runs later in check-full, only after a Judge PASS."""
     run_dir = Path(run_dir)
     out_dir = run_dir / ("attempt-%d" % attempt)
-    result = {"attempt": attempt, "utc": utc_now(), "status": None, "reasons": [], "details": [],
+    result = {"attempt": attempt, "utc": utc_now(), "stage": "pre", "status": None, "reasons": [], "details": [],
               "class": run["class_initial"], "class_reasons": [],
               "builder": builder_envelope_summary(run_dir / ("builder-%d.json" % attempt))}
     try:
@@ -1943,7 +1953,7 @@ def run_checks(run, run_dir, attempt, baseline, with_tests=True):
                        "diff_hash": tree["diff_hash"], "patch_sha256": tree["patch_sha256"]})
         result["reasons"].extend(tree["retryable"])
         if with_tests:
-            stop, tests = run_test_checks(run, baseline, out_dir, tree["changes"])
+            stop, tests = run_test_checks(run, baseline, out_dir, tree["changes"], with_full=False)
             result["tests"] = tests
             result["baseline"] = {k: baseline.get(k) for k in ("ran", "skipped", "schema", "source")}
             result["baseline"]["failure_count"] = len(baseline["failures"])
@@ -1968,6 +1978,56 @@ def cmd_check(args):
     first = result["reasons"][0] if result["reasons"] else ""
     nf = len(result.get("tests", {}).get("new_failures", []))
     line = "CHECK %s attempt=%d class=%s new_failures=%d reason=%s" % (status, args.attempt, result["class"], nf, first)
+    return emit(line, 0 if status == "OK" else (1 if status == "RETRYABLE" else 2))
+
+
+def run_full_stage(run, run_dir, attempt, checks):
+    """check-full body: only the full suite runs; targets, schema and test definitions come from the pre stage
+    (an OK pre stage had no reasons from them). Updates and writes checks-N.json; returns it."""
+    out_dir = Path(run_dir) / ("attempt-%d" % attempt)
+    pre_tests = checks.get("tests") or {}
+    reasons = list(checks.get("reasons") or [])
+    try:
+        baseline = load_baseline_for_check(run, run_dir)
+        full = run_unittest(run["worktree"], FULL_SUITE_PATTERN, out_dir / "full", FULL_TIMEOUT_S)
+        stop, tests = test_summary(baseline, out_dir, pre_tests.get("targets") or [], full,
+                                   {"result": pre_tests.get("schema")}, [])
+        checks["tests"] = tests
+        checks["stage"] = "full"
+        tree = inspect_tree(run)
+        if tree["diff_hash"] != checks.get("diff_hash"):
+            raise Stop("STOP_WORKTREE", "tree_changed_after_judge")
+        if stop:
+            raise Stop(stop[0], stop[1])
+        reasons.extend(tests["reasons"])
+        checks["status"] = "RETRYABLE" if reasons else "OK"
+    except Stop as exc:
+        checks["status"] = exc.status
+        reasons.append(exc.reason)
+        checks["details"] = exc.details
+    checks["reasons"] = reasons
+    checks["full_utc"] = utc_now()
+    write_json(Path(run_dir) / ("checks-%d.json" % attempt), checks)
+    return checks
+
+
+def cmd_check_full(args):
+    """After a Judge PASS on a pre-stage OK check: the full suite, judged as the one-stage check did."""
+    run_dir = Path(args.run_dir)
+    run = load_run(run_dir)
+    checks = read_json(run_dir / ("checks-%d.json" % args.attempt))
+    if checks.get("status") != "OK" or checks.get("stage") != "pre":
+        raise Stop("STOP_INTERNAL", "checks_not_pre_ok")
+    parsed_path = run_dir / ("judge-%d.parsed.json" % args.attempt)
+    parsed = read_json(parsed_path) if parsed_path.is_file() else {}
+    if not (parsed.get("ok") is True and parsed.get("verdict") == "PASS"):
+        raise Stop("STOP_INTERNAL", "judge_not_pass")
+    result = run_full_stage(run, run_dir, args.attempt, checks)
+    status = result["status"]
+    first = result["reasons"][0] if result["reasons"] else ""
+    nf = len((result.get("tests") or {}).get("new_failures") or [])
+    line = "CHECK_FULL %s attempt=%d class=%s new_failures=%d reason=%s" % (
+        status, args.attempt, result.get("class"), nf, first)
     return emit(line, 0 if status == "OK" else (1 if status == "RETRYABLE" else 2))
 
 
@@ -2119,6 +2179,8 @@ def cmd_fix_prep(args):
     lines += ["- %s" % item for item in new_failures] or ["- (none)"]
     lines += ["", "## Other check reasons", ""]
     lines += ["- %s" % item for item in other] or ["- (none)"]
+    if checks.get("stage") == "pre":
+        lines.append("- 전체 시험은 이 회차에서 아직 돌지 않았다(Judge가 먼저 돈다).")
     lines += ["", "## Judge min_fixes (verbatim)", ""]
     lines += ["- %s" % (item if isinstance(item, str) else json.dumps(item, ensure_ascii=False)) for item in min_fixes] \
         or ["- (none)"]
@@ -2221,8 +2283,16 @@ def cmd_write_result(args):
             cls, class_reasons = "authority", class_reasons + ["JUDGE_CLASS_OK_FALSE"]
         judge_file = parsed.get("envelope_file")
         judge_sha = parsed.get("envelope_sha256")
+    extra_reasons = []
     if status == "PASS":
-        status = "NEEDS_APPROVAL" if cls == "authority" else "READY_TO_MERGE"
+        # devq-judgefirst lock: a mergeable result needs the full suite run after the Judge (check-full). An ff merge
+        # has no retest, so this is the last gate.
+        full_ran = ((checks.get("tests") or {}).get("full") or {}).get("ran")
+        if (checks.get("status") != "OK" or checks.get("stage") != "full" or isinstance(full_ran, bool)
+                or not isinstance(full_ran, int)):
+            status, extra_reasons = "STOP_INTERNAL", ["full_not_run"]
+        else:
+            status = "NEEDS_APPROVAL" if cls == "authority" else "READY_TO_MERGE"
     baseline = {}
     if (run_dir / "baseline.json").is_file():
         baseline = read_json(run_dir / "baseline.json")
@@ -2240,7 +2310,7 @@ def cmd_write_result(args):
         "schema": "%s->%s" % (baseline.get("schema"), tests_raw.get("schema")),
     }
     notices = tests_raw.get("notices") or []
-    reasons = [r for r in (args.reason or []) if r] + [r for r in checks.get("reasons", []) if r] + notices
+    reasons = extra_reasons + [r for r in (args.reason or []) if r] + [r for r in checks.get("reasons", []) if r] + notices
     result = {
         "id": run["id"], "status": status, "class": cls, "class_reasons": sorted(set(class_reasons)),
         "base": run["base"], "main_branch": run["main_branch"], "worktree": run["worktree"], "branch": run["branch"],
@@ -2519,11 +2589,13 @@ def build_parser():
     p = sub.add_parser("main-snapshot"); p.add_argument("--run-dir", required=True)
     p.set_defaults(func=cmd_main_snapshot, kw="MAIN")
     p = sub.add_parser("main-compare"); p.add_argument("--run-dir", required=True)
-    p.add_argument("--name", choices=("check-1", "check-2"), required=True); p.set_defaults(func=cmd_main_compare, kw="MAIN")
+    p.add_argument("--name", choices=("check-1", "check-2", "check-full-1", "check-full-2"), required=True)
+    p.set_defaults(func=cmd_main_compare, kw="MAIN")
     p = sub.add_parser("snapshot-includes"); p.add_argument("--run-dir", required=True)
     p.set_defaults(func=cmd_snapshot_includes, kw="SNAPSHOT")
     for name, func, kw in (("check", cmd_check, "CHECK"), ("judge-prep", cmd_judge_prep, "JUDGE_PREP"),
-                           ("parse-judge", cmd_parse_judge, "JUDGE"), ("fix-prep", cmd_fix_prep, "FIX_PREP")):
+                           ("parse-judge", cmd_parse_judge, "JUDGE"), ("check-full", cmd_check_full, "CHECK_FULL"),
+                           ("fix-prep", cmd_fix_prep, "FIX_PREP")):
         p = sub.add_parser(name); p.add_argument("--run-dir", required=True)
         p.add_argument("--attempt", type=int, choices=(1, 2), required=True); p.set_defaults(func=func, kw=kw)
     p = sub.add_parser("write-result"); p.add_argument("--run-dir", required=True); p.add_argument("--status", required=True)
