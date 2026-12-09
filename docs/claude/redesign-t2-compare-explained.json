@@ -651,6 +651,34 @@
    "verdict": "LLM_ERROR",
    "rule_quote": "규칙 파일 v3.12.22(integrated-check-prompt-v3.12.22-2026-12-01.txt, 줄 번호·본문 v3.12.21과 같음; 11/19~11/21 실행은 같은 문구의 v3.12.17~v3.12.20) 102행 ④ R-REC1: \"RG3(연속 2세션 벤치마크 종가 > C0 그리고 이벤트 뒤 일봉 저가 < L0인 세션 없음) · RG4(판정일 벤치마크 |1일 수익률| ≤ 2σ60, 최근 5세션 σ ≤ 1.5σ60)\" / \"DS1(벤치마크 종가 < L0 또는 < EMA50)이면 RG3를 처음부터 센다\".",
    "note": "사장실 회사PC 스레드 2026-12-04 'NTSK·PANW 급등 경보 검토'(사장 지시 2026-12-04 09:15 KST '이어서 적어', 기록 문서 redesign-t2-compare-b7-2026-12-04.md). 판정 세션 12-03. 코어 shock.ds1 = 2026-12-03: SOXX 종가 $147.28 < EMA50(통합 점검 같은 실행이 'SOXX $147.30 < EMA50 $154.90'으로 적음) → DS1이라 RG3를 처음부터 세어 미충족. PWR RG2는 GRID 기준이라 통과(GRID +0.19%)지만 RG3 벤치마크는 모든 후보가 SOXX(102행, t2rc-corefix 1). LLM은 GRID로 RG2만 보고 RG1~RG4 모두 충족이라 적음 → DS1 누락. 코어 no가 맞고 주문표는 코어 기준이라 주문·관문·근거 영향 없음(표시·기록 전용)."
+  },
+  {
+   "date": "2026-12-05",
+   "item_key": "BE:false_breakout",
+   "verdict": "LLM_ERROR",
+   "rule_quote": "규칙 파일 v3.12.24(integrated-check-prompt-v3.12.24-2026-12-04.txt, 줄 번호·본문 머리말 말고 v3.12.22와 같음) 108행: \"C4- 가짜 돌파: 직전 세션 종가가 그 전 20세션 종가 고점(돌파선) 위로 마감했고 이번 종가가 돌파선 아래\" / 이벤트 규칙(C2·C4·C6·C7)은 그날 포함 5세션 동안 센다(auto_core_rules.py EVENT_WINDOW_SESSIONS 5, 'rule file 3) event rules').",
+   "note": "사장실 회사PC 스레드 2026-12-09 '아침 코어 판정 차이·백업 경고 점검'(사장 결정 카드 '적어 (권장)' 2026-12-09 10:08 KST, 기록 문서 redesign-t2-compare-b7-2026-12-09.md). 판정 세션 12-04. BE 종가 12-03 $227.25 > 그 전 20세션 종가 고점 $227.205(12-01) → 12-04 $215.58 < $227.205 = C4- 성립(코어 hit, new true). LLM은 BE quiet에 C4±를 넣어 놓침(같은 실행이 PWR의 같은 유형 12-03→12-04 C4-는 hit로 적음). 매도 근거 약 1개 차이, 주문표는 코어 기준이고 줄일 크기 없어 주문·관문 영향 없음(표시·기록 전용)."
+  },
+  {
+   "date": "2026-12-05",
+   "item_key": "PWR:pullback_rebound",
+   "verdict": "LLM_ERROR",
+   "rule_quote": "규칙 파일 v3.12.24(integrated-check-prompt-v3.12.24-2026-12-04.txt, 줄 번호·본문 머리말 말고 v3.12.22와 같음) 110행: \"C6+ 눌림 반등: EMA20 위에 있던 종가가 EMA20 위 1.5% 이내까지 눌린 세션 다음 세션에 전일 종가 대비 상승 마감하고 EMA20 위 유지\".",
+   "note": "사장실 회사PC 스레드 2026-12-09 '아침 코어 판정 차이·백업 경고 점검'(사장 결정 카드 '적어 (권장)' 2026-12-09 10:08 KST, 기록 문서 redesign-t2-compare-b7-2026-12-09.md). 판정 세션 12-04. LLM은 'C6+ 12/01 성립, 5세션 창 안'으로 hit. 코어 값: 11-27 종가 $580.43 < EMA20 $591.55(EMA20 위에 있던 종가 아님), 11-30 $596.24는 11-27보다 상승(눌림 아님) → 12-01 $652.35 상승은 EMA20 아래에서 올라선 추세 회복(C3+)이지 C6+ 아님. 같은 LLM도 12-02·12-03·12-04 실행에서는 PWR C6+를 false로 적어 코어와 같았음(B1). 관심 종목 매수 근거 약 1개 차이, 코어 주문표 영향 없음(표시·기록 전용)."
+  },
+  {
+   "date": "2026-12-09",
+   "item_key": "BE:false_breakout",
+   "verdict": "LLM_ERROR",
+   "rule_quote": "규칙 파일 v3.12.24(integrated-check-prompt-v3.12.24-2026-12-04.txt, 줄 번호·본문 머리말 말고 v3.12.22와 같음) 108행: \"C4- 가짜 돌파: 직전 세션 종가가 그 전 20세션 종가 고점(돌파선) 위로 마감했고 이번 종가가 돌파선 아래\" / 이벤트 규칙(C2·C4·C6·C7)은 그날 포함 5세션 동안 센다(auto_core_rules.py EVENT_WINDOW_SESSIONS 5, 'rule file 3) event rules').",
+   "note": "사장실 회사PC 스레드 2026-12-09 '아침 코어 판정 차이·백업 경고 점검'(사장 결정 카드 '적어 (권장)' 2026-12-09 10:08 KST, 기록 문서 redesign-t2-compare-b7-2026-12-09.md). 판정 세션 12-08. 12-04 성립한 C4-(위 12-05 항목)는 12-04·12-07·12-08이 5세션 창 안이라 코어 hit(previous_state hit). LLM은 BE quiet에 C4±를 넣음(창 유지 누락). 코어 evidence BE sell = C3-(BE7)+C4- 약 2개로 basis_met, 다만 S7 줄이기 권고·카드 EXIT/TRIM이 없어 매도 회로 미개시(auto_core_tickets.py _sell_gap_sources) — 주문표 0건은 이 차이와 무관."
+  },
+  {
+   "date": "2026-12-09",
+   "item_key": "R5:SOXL",
+   "verdict": "LLM_ERROR",
+   "rule_quote": "규칙 파일 v3.12.24(integrated-check-prompt-v3.12.24-2026-12-04.txt, 줄 번호·본문 머리말 말고 v3.12.22와 같음) 101행 ③ R5: \"기록: peakReviews의 state = 멈춤 상태(hit = 멈춤, near = 멈춤 없음이고 종가 ≤ 0.75×P, none = 그 밖, unk = P를 못 구함 — 자동 운영 코어 exposure.peaks의 state와 같은 뜻)\" / ㉮ \"peak_reviews … status가 OK면 그 항목의 pause_add_recommendations를 그대로 따른다\".",
+   "note": "사장실 회사PC 스레드 2026-12-09 '아침 코어 판정 차이·백업 경고 점검'(사장 결정 카드 '적어 (권장)' 2026-12-09 10:08 KST, 기록 문서 redesign-t2-compare-b7-2026-12-09.md). 판정 세션 12-08. SOXL 종가 $32.68 / P $164.22 = 0.199(0.70 선 아래). S7 12-08 세션 신선·SOXL 검토 완료·추가 매수 멈춤 없음(코어 r5_state: REVIEW_OPEN 아님 → near). LLM도 같은 실행 nStatus에 'SOXL은 S7 검토 완료·멈춤 없음(선 아래)'이라 적었으나 peakReviews state를 hit(멈춤)로 기록 — triggers R5 칸(가격 상태 hit)과 peakReviews 칸(멈춤 상태 near)을 혼동. 차이 거리 0.5010은 비율 차이라 B2 아님. 주문·관문 영향 없음(표시·기록 전용)."
   }
  ]
 }
