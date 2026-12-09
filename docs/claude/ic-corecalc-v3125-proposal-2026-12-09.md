@@ -2,7 +2,7 @@
 id: ic-corecalc-v3125
 title: "통합 점검 예약 새 판 v3.12.25 — 코어 계산값 + 기록 전 검증 5 (예약 작업 변경 제안)"
 date: "2026-12-09"
-status: "제안 · 예약 변경 0 · ③ 검수 조건부 통과(F1·F2 반영, docs/claude/ic-corecalc-v3125-review-2026-12-09.md) · 사장 직접 입력 대기"
+status: "사장 직접 입력 승인 2026-12-09 10:59:59 KST · 비서실 교체 대기 · ③ 검수 조건부 통과(F1·F2 반영)"
 authority: "표시·기록 전용 · 주문·정책·상태·한도·관문 변경 없음"
 source: "사장 결정 ic-corecalc-1205 안 B(2026-12-05 10:31:28 KST 카드) · ic-r5c4-1209 안 1(2026-12-09 10:22:29 KST 카드)"
 ---
@@ -106,3 +106,17 @@ set → 4단계 연구 기록
 
 ## 검수 반영 (2026-12-09 10:5x KST)
 - 검수 docs/claude/ic-corecalc-v3125-review-2026-12-09.md 조건부 통과. F1(이어가기: icv.txt에 확정 줄이 없으면 basis 대조는 다시) · F2(마지막 재덮기를 run-doc-write.json 만들기 전으로, 바뀌면 검증 4·5 다시와 needs 한 줄) → 로더만 고침. R1·R2·R3 → 이 문서 1·7절. 규칙 파일·도우미는 그대로. 로더 새 sha256 a9789a01…, build·finalize·fix1 MATCH.
+
+## 승인 기록 (2026-12-09)
+- 10:59:59 KST 사장이 사장실 회사PC 스레드 '통합 점검 예약 새 판 초안'에 직접 입력: `예약 작업 변경 승인: 보유·관심 종목 통합 점검`(메시지 cmsg_0137MRzn9nuDvvQmVxm6WeX9WUacuFZw3FDqmH7UzPzb1x, 계정 user_01KuMGKfZu1SBYxtMmg4vAiH). 바로 앞 제안 = 이 문서(로더 a9789a01…, 규칙 cfc22b67…). 같은 날·1회·작업 하나.
+- 정한 것: 7절 순서대로 교체. 정하지 않은 것: 그 밖의 예약·코드·정책 변경.
+- 색인: active-decisions.md ic-corecalc-v3125 행.
+
+## 적용 시도 기록 (2026-12-09 비서실)
+- 11:0x KST `swing_shadow_ledger.py --new-lines` 실행 — 새 줄 없음(exit 0, 장부 4줄 그대로).
+- 비서실 대화에 get_trigger 도구가 없어 사장 선택 '교체 진행'(AskUserQuestion)으로 진행. 11:07:53 KST(updated_at 02:07:53Z) 지시문을 v3.12.25로 교체 — 응답 "prompt re-signed by 금동한".
+- 저장본 눈 대조에서 fix1 구간 한 곳이 다름: `(코어와 같음, 매수만 막음)` → `(코어와 같음, 매수 막음)`(비서 옮겨 적기 오류). 저장 sha256 ≠ a9789a01, fix1 구간 해시도 MISMATCH가 될 상태.
+- 7절 5번대로 바로 되돌림: 11:13:35 KST(updated_at 02:13:35Z) pending-ic-corecalc-1205/integrated-check-daily-v3.12.24.txt 내용으로 교체 — 보낼 본문을 먼저 클라우드 파일로 써서 sha256 86715921… 일치 확인 뒤 같은 본문 전송, 응답 re-signed, 응답 본문 fix1 끝 문구 '매수만 막음' 눈 확인. 저장본 바이트 해시는 확인 필요(get_trigger 없음).
+- 보관본 scheduled-prompts/integrated-check-daily.txt는 바꾸지 않음(86715921… 그대로). 12/10 06:40 실행은 v3.12.24.
+- 11:27 KST 사장 재지시(파일 바이트 그대로·보내기 전 a9789a01 확인) → 사장 선택 '해시 맞춘 초안으로 진행'. 11:34 KST(updated_at 02:34:10Z) v3.12.25 교체 — 클라우드 초안 sha256 a9789a01…·원본 글자 일치 확인 뒤 같은 본문 전송, 응답 re-signed, 응답 본문 fix1 끝 '매수만 막음' 눈 확인. 보관본 scheduled-prompts/integrated-check-daily.txt = a9789a01…. 남은 것: 7절 5번 저장본 바이트 대조(get_trigger, 사장실 회사PC 스레드) — 확인 필요.
+- 저장본 대조(11:3x KST, 사장실 회사PC 스레드 get_trigger): updated_at 2026-12-09T02:34:10Z, prompt 39,419자·57,502 B, sha256 a9789a01afeebf3d8709173c4a82845dd1758edfb586a092f13b49de1ce3336f — 파일과 바이트 일치. 이름·일정(화~토 06:40)·모델 Sonnet 5.5·폴더 2개·auto 그대로. 11:13 되돌림 저장본도 86715921…로 바이트 일치였다. 재시도 승인 = 사장 직접 입력 11:26:55 KST(10:59:59 승인은 11:07 시도에 씀).
