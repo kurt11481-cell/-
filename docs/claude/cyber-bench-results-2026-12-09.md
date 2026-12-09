@@ -51,3 +51,7 @@ authority: order_authority=false · quantity_authority=none · execution_quantit
 - 같은 자료로 다른 보안 ETF·이동평균·기준을 다시 재지 않는다(사전 등록 9절).
 - 전력 방식(VR)은 판정 대상이 아니었다. 보고 값은 현행보다 조금 덜 나쁘지만(Q −0.68 대 −1.16, 꼬리 −27.9 대 −28.4) 판정 없이 고른 값이라 근거로 쓰지 않는다. 더 막기만 하는 변경이라 따로 원하면 사장 결정으로 연다.
 - 다시 볼 조건: 운영 기록의 새 사건(r-rec1-r3-replay-results 103행과 같은 기준) — 이번 하락에서 보안주가 SOXX와 따로 움직인 일이 그 후보다.
+
+## 5. 후속 (2026-12-09)
+- 12:23 KST 사장 질문 '나스닥·S&P500 지수도 검토?' → 검토 불필요로 답함(상관이 CIBR보다 낮음 — PANW QQQ 0.48·SPY 0.45 대 CIBR 0.84, rgate-e1-fix-1126과 사전 등록 9절에 걸림, 결과 짐작은 가설).
+- 12:27 KST 사장 질문 '종목 50일선을 관문으로?' → 종목 50일선은 이미 RG2 종목 다리. 그것만 남기면 SOXX 조건을 빼는 관문 완화(buylow a · ta-stats-1118 · exit-test-1117과 부딪힘). 13:04:02 KST 사장 결정 카드 '열지 않음'(cmsg_0137MRzn9nuDvvQmVxm6WeX9P5GJ8YkGhqNptJer9RCBzr) — 시험 열지 않음, NO_CHANGE.
