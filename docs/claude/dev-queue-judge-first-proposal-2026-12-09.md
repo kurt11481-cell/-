@@ -107,3 +107,14 @@ status: 수정안(사장 결정 대기) — 이 문서는 아무것도 바꾸지
 ## 9. 재검토 기록
 
 조언(Fable) 8건 — 결론 바뀜 2(write-result 잠금 추가·큐 확인을 병합 직전으로) · 정정 6(run_test_checks 병합 재시험 공용·승인 조건 문구·Judge 추가 비용·절감 표본 폭·Judge 자료 줄·행 번호와 첫 실행 위험) · 미반영 0. 확인 필요로 남긴 것: check-full이 checks-N.json을 다시 쓸 때 Test-Records 대상인지, verify_for_merge가 checks tests를 읽는지, test_dev_pipeline_api_route.py 726행~ 정적 시험 (작업자 약 12.7만 토큰, 4분)
+
+## 10. 사장 결정 기록 (2026-12-09)
+
+- 카드: cmsg_0137MRzn9nuDvvQmVxm6WeX9TVSF6A6WZAvRcYCPwSu7vz(스레드 '개발 큐 시간 줄이기 검토'가 올린 카드), 질문 "Judge 먼저 돌리는 수정(devq-judgefirst-1209, B1)을 오늘 시작할까요?"
+- 수정안 id: devq-judgefirst-1209 (이 문서)
+- 고른 항목: "승인, 오늘 수정 시작" (option_index 0)
+- 누른 계정: user_01KuMGKfZu1SBYxtMmg4vAiH (프로젝트 소유자 = 사장)
+- 시각: 2026-12-09 13:06:46 KST
+- 범위: 이 수정안 1건, 2026-12-09 KST 하루, 1회. Builder·Judge 실행까지. 병합은 Judge `VERDICT: PASS` 뒤 병합 직전 큐 빔 재확인과 사장 PowerShell 한 줄.
+- 시작 조건 확인(2026-12-09 13:06 KST): gemini-hk3c3 병합 ef4c8cf(LATEST.json DEV-MERGE MERGED 04:04:46Z), docs/claude/_dev-queue/ 비어 있음, 이 문서 커밋 7fef947.
+- 지시문 점검(2026-12-09 13:2x KST): Builder·Judge 지시문 devq-judgefirst-builder-prompt.md·devq-judgefirst-judge-prompt.md. 조언(Fable) 8건 — 결론 바뀜 2(main-compare --name choices에 check-full 추가 없으면 STOP_NO_OUTPUT, devpipe.py 2522행 / ff 병합은 재시험이 없어 write-result 잠금 강화, 2426~2427행) · 정정 6(깨질 기존 단언 549~567·1369~1389행, check-full 판정 입력, 판정 동일성 문구, ps1 정적 시험, result.json 키 집합, Judge 항목) · 미반영 0 (작업자 약 17.8만 토큰, 5분). 9절 '확인 필요' 3건은 풀림(checks-N.json은 Test-Records 대상 아님 devpipe.py 101행, verify_for_merge는 checks를 읽지 않음).
