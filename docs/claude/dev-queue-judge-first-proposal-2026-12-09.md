@@ -118,3 +118,11 @@ status: 수정안(사장 결정 대기) — 이 문서는 아무것도 바꾸지
 - 범위: 이 수정안 1건, 2026-12-09 KST 하루, 1회. Builder·Judge 실행까지. 병합은 Judge `VERDICT: PASS` 뒤 병합 직전 큐 빔 재확인과 사장 PowerShell 한 줄.
 - 시작 조건 확인(2026-12-09 13:06 KST): gemini-hk3c3 병합 ef4c8cf(LATEST.json DEV-MERGE MERGED 04:04:46Z), docs/claude/_dev-queue/ 비어 있음, 이 문서 커밋 7fef947.
 - 지시문 점검(2026-12-09 13:2x KST): Builder·Judge 지시문 devq-judgefirst-builder-prompt.md·devq-judgefirst-judge-prompt.md. 조언(Fable) 8건 — 결론 바뀜 2(main-compare --name choices에 check-full 추가 없으면 STOP_NO_OUTPUT, devpipe.py 2522행 / ff 병합은 재시험이 없어 write-result 잠금 강화, 2426~2427행) · 정정 6(깨질 기존 단언 549~567·1369~1389행, check-full 판정 입력, 판정 동일성 문구, ps1 정적 시험, result.json 키 집합, Judge 항목) · 미반영 0 (작업자 약 17.8만 토큰, 5분). 9절 '확인 필요' 3건은 풀림(checks-N.json은 Test-Records 대상 아님 devpipe.py 101행, verify_for_merge는 checks를 읽지 않음).
+
+## 11. 실행·병합 기록 (2026-12-09)
+
+- Builder: 회사PC 원격 제어 세션, worktree `.claude/worktrees/devq-judgefirst`(브랜치 worktree-devq-judgefirst, 기준 ef4c8cf). 바뀐 파일 5개 + 보고 docs/claude/devq-judgefirst-report.md. test_dev_pipeline.py 174건 OK, test_dev_pipeline_api_route.py 47건 중 1건 실패(test_repository_switch_is_off — 63f3819 스위치 켠 뒤 기존 실패, 기준에서도 실패).
+- Judge: 별도 원격 제어 세션(읽기 전용), docs/claude/devq-judgefirst-judge-report.md(sha256 b7058a8a…24a1, 8,312 B), 10개 항목 PASS, 기존 실패 1건이 기준부터 있던 것임을 확인, 마지막 줄 `VERDICT: PASS`.
+- 병합 방법: 사장 PowerShell `.\docs\claude\devq-judgefirst-merge-2026-12-09.ps1`(2026-12-09 KST에만, 큐 빔·잠금·예약 작업 실행 중 아님·파일 6개와 Judge 보고 해시·시험(기존 실패 1건만 허용) 확인 뒤 병합).
+- 병합 결과(2026-12-09 15:42 KST 사장 "병합 완료"): 병합 커밋 b7809a5(15:35:00 KST, 부모 ca7bea1·edbb1bf). 본 저장소 작업 트리 파일 해시가 검토 값과 같음(devpipe.py 65bc80fb…, dev-run.ps1 3970e030…, judge-prompt.md 631ae788…, README aad8cf5a…, test_dev_pipeline.py dd29e6d7…, 보고 7f7785b3…). Judge 보고는 커밋된 blob이 b7058a8a…(작업 트리는 CRLF 변환본). tools/ 파일이 git status에 M으로 보이는 것은 줄바꿈뿐(`git diff --ignore-cr-at-eol` 빈 결과).
+- 남은 확인: 병합 뒤 첫 개발 큐 run의 log.txt에서 check → judge → check-full 순서와 결과 줄.
