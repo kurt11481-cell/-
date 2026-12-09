@@ -1,0 +1,10 @@
+{"schema": "gemini-job-1",
+ "id": "gq-20261209-02",
+ "created_kst": "2026-12-09 21:00 KST",
+ "kind": "public_summary",
+ "task": "첨부한 공개 글 파일(TraderLion Conference 2026 Day 3에서 트레이더 Clement Ang이 한 강연을 챕터별로 정리한 게시글)을 한국어로 요약하라. 형식: ① 한 줄 결론 ② 강연의 매매 원칙과 방법 핵심 7줄 이내(진입 조건, 손절, 포지션 크기, 시장 국면 판단, 실패에서 배운 점) ③ 각 줄 아래에 그 근거가 되는 원문 문장을 한 줄씩 그대로 인용. 원문에 없는 내용, 투자 권유, 특정 종목 전망은 쓰지 마라.",
+ "input_text": "",
+ "public_text": "",
+ "public_files": [{"place": "cache", "name": "2026 traderlion Clement ang - 주식 - 에펨코리아.md"}],
+ "source_note": "에펨코리아 주식 게시판 공개 글 '2026 traderlion Clement ang'(2026-07-26) — 외부자료 PDF 캐시",
+ "max_output_chars": 3000}
