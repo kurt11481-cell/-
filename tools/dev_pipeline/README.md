@@ -7,7 +7,7 @@
 
 1. Cowork: `docs/claude/<id>-builder-prompt.md`(아래 dev-run 블록 포함) + `docs/claude/_pending/<id>.txt`(지시문 커밋 목록) + 큐 파일 `docs/claude/_dev-queue/<id>.txt`.
 2. Windows 작업 `InvestmentV2-DevQueue`(5분마다) → `tools/dev-queue.ps1`: 잠금 확인 → 가장 오래된 큐 1개를 `workspace/outputs/dev-runs/_taken/`으로 옮김 → 지시문이 커밋돼 있지 않으면 `commit-docs.ps1` 1번 → `tools/dev-run.ps1 <id>`.
-3. dev-run: preflight(경로 길이 포함) → 기준선 임시 worktree 준비(같은 base SHA·python·방식이면 캐시) → 헤드리스 Builder(`claude -p --worktree <id>`)와 기준선 전체 스위트를 **동시에** → Builder 끝 → 기준선 끝을 기다림 → 메인 체크아웃 비교 → 스크립트 판정(범위·보호 경로·위생·테스트·스키마) → 헤드리스 Judge(Read·Grep·Glob만) → 실패면 같은 worktree에서 수정 1회 → 결과.
+3. dev-run: preflight(경로 길이 포함) → 기준선 임시 worktree 준비(같은 base SHA·python·방식이면 캐시) → 헤드리스 Builder(`claude -p --worktree <id>`)와 기준선 전체 스위트를 **동시에** → Builder 끝 → 기준선 끝을 기다림 → 메인 체크아웃 비교 → 스크립트 판정(범위·보호 경로·위생·대상 시험·스키마, 전체 시험 제외) → 헤드리스 Judge(Read·Grep·Glob만) → Judge PASS면 메인 체크아웃 비교 → 전체 시험(`check-full`) → 실패면 같은 worktree에서 수정 1회 → 결과.
 4. Cowork: `.\tools\dev-merge.ps1 <id>`. authority면 이 대화에 사장 결정 문구가 있을 때만, 사장이 직접 연 대화형 PowerShell 창에서 `-ApproveAuthority`로 직접 실행하고, 안내가 나오면 Enter를 한 번 누른다(hnd-check·hnd-check2: 입력·출력이 리다이렉트됐거나(NUL 포함) ConsoleHost가 아니거나 두 표준 핸들이 콘솔이 아니면(GetConsoleMode) `STOP_NOT_INTERACTIVE`. 수정 1: 그 검사를 모두 통과한 뒤 Enter 한 번 — 입력 내용은 비교하지 않고, 입력 끝·오류면 같은 `STOP_NOT_INTERACTIVE`. id 재입력은 없다. Cowork는 `-ApproveAuthority`를 붙이지 않는다).
 5. Windows 작업 `InvestmentV2-DocsCommit`(매일 23:30): `tools/run-docs-commit.ps1` → `commit-docs.ps1` (결과 요약 `docs/claude/dev-runs/<id>.md`도 이때 커밋된다).
 
@@ -88,7 +88,8 @@ Builder가 이것을 만들거나 고치면 테스트·Judge·재시도 없이 `
 - 테스트: `PYTHONUTF8=1 PYTHONIOENCODING=utf-8 PYTHONDONTWRITEBYTECODE=1`, 실행마다 새 `PYTHONPYCACHEPREFIX`. 새 실패 = 실패 id − 기준선. Ran 감소·skipped 증가·`expected failures` 증가·`def test_` 감소·테스트 파일 삭제·스키마 감사 FAIL = 실패(재시도 대상). Ran 줄이 없으면 `STOP_TESTS_DID_NOT_RUN`.
 - 기준선: 임시 worktree `.claude/worktrees/_base-<sha8>`을 브랜치 `devpipe-base-<sha8>` 위에 만든다(Builder worktree와 같은 브랜치 조건). 캐시 키 `<base>-py<버전>-b2.json`(detached 시절 캐시는 쓰지 않음). Builder와 동시에 돌고(로그 `BASELINE start/end`), 상한은 그대로(전체 60분 + 스키마 10분, 바깥 75분). 어느 종료 경로든 잠금 해제 전에 그 worktree와 **이 실행이 만든** `devpipe-base-` 브랜치(base를 가리킬 때만)를 지운다. check는 base·python·방식이 같은 `baseline.json`만 쓴다(없으면 `STOP_BASELINE_MISSING`). 직전 기준선 = 캐시 중 python·방식이 같고 지금 base의 진짜 조상인 다른 base의 `computed_utc` 최신 1개. 같은 판이 없으면 같은 조건으로 python이 다른 문자열인 캐시 중 최신 1개를 쓰고 그 판을 `prev_python`에 남긴다(문턱·accept 규칙은 같음). 단 멈춘 기준선(자기 `added_failures`가 문턱값 이상이고 그 base의 accept 파일이 없는 캐시)은 건너뛴다. 그래서 기준이 다음 커밋으로 옮겨져도 마지막 깨끗한 기준선과 비교해 다시 멈추고, 실패를 고치거나 사장이 accept 파일을 두어야 풀린다(비교 키 없는 옛 캐시와 1~9건 증가 기준선은 후보로 남는다). 비교 키(`prev_base`·`added_failures`·`removed_failures`)는 새로 잴 때 캐시에 쓰고, 키 없는 옛 캐시는 읽을 때 계산한다(파일은 그대로). 문턱값 `BASELINE_ROSE_STOP` = 10.
 - 기록·메인 보호(O3): run.json·baseline.json·기준선 캐시·표지 파일의 sha256을 dev-run 프로세스가 단계마다 기억하고 다음 단계 전에 대조(`STOP_RUN_RECORD_CHANGED`). Builder 1회차 직전에 메인의 추적 파일 상태 줄(docs/claude/ 밖)과 `workspace/policies/`·`stock-strategy-system/` 전 파일 sha256을 찍고 check 직전마다 비교(`STOP_MAIN_TOUCHED`). 실행이 06:10~06:40 KST에 걸치면 `stock-strategy-system/` 비교만 건너뛴다(`SKIPPED_AUTO_CORE_WINDOW`, fail-closed가 아닌 예외).
-- 재시도: 전체 1회(테스트 실패·Judge FAIL만), 같은 worktree에서, ①부터 전부 다시.
+- 재시도: 전체 1회(테스트 실패·Judge FAIL·Judge 뒤 전체 시험 실패만), 같은 worktree에서, ①부터 전부 다시. Judge FAIL이면 전체 시험(약 26분)을 건너뛴다.
+- 검사 순서(devq-judgefirst): `check`(앞 단계, checks-N.json `stage` `pre`, `tests.full` `PENDING`) → Judge → `check-full`(Judge PASS·앞 단계 OK일 때만 전체 시험만 돌려 같은 규칙으로 판정, `stage` `full`, 끝에 작업 폴더가 Judge 때와 다르면 `STOP_WORKTREE tree_changed_after_judge`). write-result는 PASS여도 마지막 checks가 OK·`stage` `full`·`tests.full.ran` 정수가 아니면 `STOP_INTERNAL`(`full_not_run`)로 쓴다. 병합 재시험(rebase)은 지금처럼 대상+전체 시험을 함께 돌린다.
 
 ## Judge 경로 (devq-api 1단계 — Judge만, 근거 docs/claude/devq-api-proposal-2026-11-25.md)
 

@@ -551,14 +551,21 @@ class ParseJudgeTests(unittest.TestCase):
         fx.good_change()
         run_dir = fx.repo / devpipe.RUNS_REL / TASK
         devpipe.write_json(run_dir / "run.json", fx.run)
-        devpipe.write_json(run_dir / "baseline.json", {"ran": 2, "skipped": 0, "failures": [], "schema": "MISSING"})
-        checks = devpipe.run_checks(fx.run, run_dir, 1, None, with_tests=False)
+        baseline = {"base": fx.base, "python": devpipe.python_version(), "method": devpipe.BASELINE_METHOD,
+                    "ran": 2, "skipped": 0, "counts": {}, "failures": [], "schema": "MISSING"}
+        devpipe.write_json(run_dir / "baseline.json", baseline)
+        # devq-judgefirst: pre stage (no full suite) -> Judge -> check-full, so write-result PASS may reach the class.
+        with mock.patch.object(devpipe, "run_unittest", side_effect=lambda wt, pattern, out, t: unit_result(pattern)), \
+                mock.patch.object(devpipe, "run_schema_audit", return_value={"result": "MISSING"}):
+            checks = devpipe.run_checks(fx.run, run_dir, 1, baseline)
         self.assertEqual(checks["status"], "OK")
         (run_dir / "judge-1.json").write_bytes(judge_envelope("PASS", class_ok=False))
         args = type("A", (), {"run_dir": str(run_dir), "attempt": 1})()
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(devpipe.cmd_parse_judge(args), 0)
         self.assertEqual(out.getvalue().strip(), "JUDGE PASS attempt=1 class_ok=false")
+        with mock.patch.object(devpipe, "run_unittest", side_effect=lambda wt, pattern, out, t: unit_result(pattern)):
+            self.assertEqual(call(devpipe.cmd_check_full, run_dir=str(run_dir), attempt=1)[0], 0)
         args = type("A", (), {"run_dir": str(run_dir), "status": "PASS", "retries": 0, "reason": None})()
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(devpipe.cmd_write_result(args), 0)
@@ -782,6 +789,13 @@ def run_main(argv):
     with contextlib.redirect_stdout(io.StringIO()) as out:
         code = devpipe.main(argv)
     return code, out.getvalue().strip()
+
+
+def unit_result(pattern, ran=2, failures=(), status=None, skipped=0, counts=None, timed_out=False):
+    """What run_unittest returns, for mocks (devq-judgefirst)."""
+    return {"pattern": pattern, "ran": ran, "status": status if status is not None else ("FAILED" if failures else "OK"),
+            "skipped": skipped, "counts": dict(counts or {}), "failures": list(failures), "timed_out": timed_out,
+            "exit_code": 0}
 
 
 def plain_repo(case, files):
@@ -1364,7 +1378,9 @@ class BaselineWatchCheckTests(unittest.TestCase):
     def baseline(self, added):
         return {"base": self.fx.base, "ran": 2, "skipped": 0, "counts": {}, "failures": [], "schema": "MISSING",
                 "prev_base": "b" * 40, "added_failures": failure_names(added), "removed_failures": [],
-                "baseline_accepted": False}
+                "baseline_accepted": False,
+                # devq-judgefirst: check-full reads baseline.json through load_baseline_for_check.
+                "python": devpipe.python_version(), "method": devpipe.BASELINE_METHOD}
 
     def checks(self, baseline):
         full = {"ran": 2, "skipped": 0, "counts": {}, "failures": [], "status": "OK", "timed_out": False,
@@ -1380,6 +1396,10 @@ class BaselineWatchCheckTests(unittest.TestCase):
         self.assertEqual((checks["status"], checks["reasons"]), ("OK", []))
         (self.run_dir / "judge-1.json").write_bytes(judge_envelope("PASS"))
         self.assertEqual(call(devpipe.cmd_parse_judge, run_dir=str(self.run_dir), attempt=1)[0], 0)
+        # devq-judgefirst: the full suite runs after the Judge; the notice stays a notice through it.
+        with mock.patch.object(devpipe, "run_unittest", side_effect=lambda wt, pattern, out, t: unit_result(pattern)):
+            code, line = call(devpipe.cmd_check_full, run_dir=str(self.run_dir), attempt=1)
+        self.assertEqual(code, 0, line)
         code, line = call(devpipe.cmd_write_result, run_dir=str(self.run_dir), status="PASS", retries=0, reason=None)
         self.assertEqual(code, 0)
         self.assertTrue(line.startswith("DEV-RUN t-demo READY_TO_MERGE "), line)
@@ -1426,6 +1446,266 @@ class BaselineWatchCheckTests(unittest.TestCase):
         self.assertEqual((checks["status"], checks["reasons"]), ("OK", []))
         self.assertEqual(checks["tests"]["notices"], ["BASELINE_FAILURES_ROSE_ACCEPTED:%s:+10" % self.fx.base[:8]])
         self.assertFalse((self.run_dir / devpipe.BASELINE_REGRESSED_TXT).exists())
+
+
+# ------------------------------------------------------------- devq-judgefirst: pre stage -> Judge -> check-full
+
+class JudgeFirstTests(unittest.TestCase):
+    TARGET = "test_app*.py"
+
+    def setUp(self):
+        self.fx = RepoFixture(self)
+        self.fx.good_change()
+        self.run_dir = self.fx.repo / devpipe.RUNS_REL / TASK
+        devpipe.write_json(self.run_dir / "run.json", self.fx.run)
+
+    def baseline(self, **extra):
+        data = {"base": self.fx.base, "python": devpipe.python_version(), "method": devpipe.BASELINE_METHOD,
+                "ran": 2, "skipped": 0, "counts": {}, "failures": [], "schema": "MISSING"}
+        data.update(extra)
+        devpipe.write_json(self.run_dir / "baseline.json", data)
+        return data
+
+    def pre(self, target=None, schema="MISSING", attempt=1):
+        calls = []
+
+        def fake(wt, pattern, out_base, timeout_s):
+            calls.append(pattern)
+            return dict(target, pattern=pattern) if target is not None else unit_result(pattern)
+        with mock.patch.object(devpipe, "run_unittest", side_effect=fake), \
+                mock.patch.object(devpipe, "run_schema_audit", return_value={"result": schema}):
+            code, line = run_main(["check", "--run-dir", str(self.run_dir), "--attempt", str(attempt)])
+        return code, line, calls
+
+    def judge(self, verdict="PASS", attempt=1):
+        (self.run_dir / ("judge-%d.json" % attempt)).write_bytes(judge_envelope(verdict))
+        return call(devpipe.cmd_parse_judge, run_dir=str(self.run_dir), attempt=attempt)
+
+    def full(self, full=None, attempt=1, during=None):
+        calls = []
+
+        def fake(wt, pattern, out_base, timeout_s):
+            calls.append(pattern)
+            if during is not None:
+                during()
+            return dict(full, pattern=pattern) if full is not None else unit_result(pattern)
+        with mock.patch.object(devpipe, "run_unittest", side_effect=fake), \
+                mock.patch.object(devpipe, "run_schema_audit", side_effect=AssertionError("schema is not rerun")):
+            code, line = run_main(["check-full", "--run-dir", str(self.run_dir), "--attempt", str(attempt)])
+        return code, line, calls
+
+    def checks(self, attempt=1):
+        return devpipe.read_json(self.run_dir / ("checks-%d.json" % attempt))
+
+    def one_stage(self, baseline, target, full, schema):
+        """The verdict the one-stage check (targets + full together) gives for the same inputs."""
+        with mock.patch.object(devpipe, "run_unittest", side_effect=[dict(target, pattern=self.TARGET),
+                                                                     dict(full, pattern=devpipe.FULL_SUITE_PATTERN)]), \
+                mock.patch.object(devpipe, "run_schema_audit", return_value={"result": schema}):
+            stop, tests = devpipe.run_test_checks(self.fx.run, baseline, self.run_dir / "one-stage",
+                                                  devpipe.collect_changes(self.fx.wt, self.fx.base))
+        status = stop[0] if stop else ("RETRYABLE" if tests["reasons"] else "OK")
+        return status, ([stop[1]] if stop else tests["reasons"]), tests["new_failures"], tests["notices"]
+
+    def test_pre_stage_runs_no_full_suite(self):
+        self.baseline()
+        code, line, calls = self.pre()
+        self.assertEqual(code, 0, line)
+        self.assertTrue(line.startswith("CHECK OK attempt=1 "), line)
+        self.assertEqual(calls, [self.TARGET])
+        checks = self.checks()
+        self.assertEqual(checks["stage"], "pre")
+        self.assertEqual(checks["tests"]["full"], {"status": "PENDING"})
+
+    def test_check_full_runs_only_the_full_suite(self):
+        self.baseline()
+        self.pre()
+        self.assertEqual(self.judge()[0], 0)
+        code, line, calls = self.full()
+        self.assertEqual((code, line), (0, "CHECK_FULL OK attempt=1 class=general new_failures=0 reason="))
+        self.assertEqual(calls, [devpipe.FULL_SUITE_PATTERN])
+        checks = self.checks()
+        self.assertEqual((checks["stage"], checks["status"], checks["reasons"]), ("full", "OK", []))
+        self.assertIsInstance(checks["tests"]["full"]["ran"], int)
+        self.assertNotIsInstance(checks["tests"]["full"]["ran"], bool)
+        self.assertEqual(checks["tests"]["targets"][0]["pattern"], self.TARGET)
+        self.assertEqual(checks["tests"]["schema"], "MISSING")
+
+    def test_two_stages_give_the_one_stage_verdict(self):
+        rose = {"prev_base": "b" * 40, "added_failures": failure_names(1), "removed_failures": [],
+                "baseline_accepted": False}
+        cases = (
+            ("clean", {}, unit_result("x"), "MISSING", 0),
+            ("new_failure", {}, unit_result("x", failures=["t_new (m.C.t_new)"]), "MISSING", 1),
+            ("ran_decreased", {}, unit_result("x", ran=1), "MISSING", 1),
+            ("skipped_increased", {}, unit_result("x", skipped=1), "MISSING", 1),
+            ("expected_failures", {}, unit_result("x", counts={"expected failures": 1}), "MISSING", 1),
+            ("timeout_full", {}, unit_result("x", ran=None, status=None, timed_out=True), "MISSING", 1),
+            ("did_not_run_full", {}, dict(unit_result("x"), ran=None, status=None), "MISSING", 2),
+            ("schema_pass", {"schema": "PASS"}, unit_result("x"), "PASS", 0),
+            ("baseline_notice", rose, unit_result("x"), "MISSING", 0),
+        )
+        for name, extra, full, schema, exit_code in cases:
+            with self.subTest(case=name):
+                baseline = self.baseline(**extra)
+                code, line, _ = self.pre(schema=schema)
+                self.assertEqual(code, 0, line)
+                self.assertEqual(self.judge()[0], 0)
+                code, line, _ = self.full(full)
+                self.assertEqual(code, exit_code, line)
+                checks = self.checks()
+                expected = self.one_stage(baseline, unit_result(self.TARGET), full, schema)
+                self.assertEqual((checks["status"], checks["reasons"], checks["tests"]["new_failures"],
+                                  checks["tests"]["notices"]), expected)
+        # The notice case (last one) ends READY_TO_MERGE with the notice on the line, as before.
+        self.assertEqual(self.checks()["tests"]["notices"], ["BASELINE_FAILURES_ROSE:bbbbbbbb:+1"])
+        code, line = call(devpipe.cmd_write_result, run_dir=str(self.run_dir), status="PASS", retries=0, reason=None)
+        self.assertEqual(code, 0, line)
+        self.assertTrue(line.startswith("DEV-RUN t-demo READY_TO_MERGE "), line)
+        self.assertTrue(line.endswith(" baseline=BASELINE_FAILURES_ROSE:bbbbbbbb:+1"), line)
+
+    def test_baseline_regressed_stops_in_the_pre_stage(self):
+        self.baseline(prev_base="b" * 40, added_failures=failure_names(10), removed_failures=[],
+                      baseline_accepted=False)
+        code, line, calls = self.pre()
+        self.assertEqual((code, line), (2, "CHECK STOP_BASELINE_REGRESSED attempt=1 class=general new_failures=0 "
+                                           "reason=bbbbbbbb:+10"))
+        self.assertEqual(calls, [self.TARGET])
+        listed = (self.run_dir / devpipe.BASELINE_REGRESSED_TXT).read_bytes().decode("utf-8")
+        self.assertEqual(listed.split("\r\n"), failure_names(10) + [""])
+
+    def test_tree_change_during_check_full_stops(self):
+        self.baseline()
+        self.pre()
+        self.judge()
+        code, line, _ = self.full(during=lambda: self.fx.write("manage-us-stock-strategy/scripts/app.py",
+                                                               b"def f():\r\n    return 3\r\n"))
+        self.assertEqual((code, line), (2, "CHECK_FULL STOP_WORKTREE attempt=1 class=general new_failures=0 "
+                                           "reason=tree_changed_after_judge"))
+        self.assertEqual((self.checks()["status"], self.checks()["reasons"]),
+                         ("STOP_WORKTREE", ["tree_changed_after_judge"]))
+
+    def test_check_full_needs_pre_ok_and_judge_pass(self):
+        self.baseline()
+        # pre stage not OK
+        code, line, _ = self.pre(target=unit_result("x", failures=["t_new (m.C.t_new)"]))
+        self.assertEqual(code, 1, line)
+        self.judge()
+        code, line, calls = self.full()
+        self.assertEqual((code, line, calls), (2, "CHECK_FULL STOP_INTERNAL reason=checks_not_pre_ok", []))
+        # Judge FAIL / no parsed Judge
+        self.pre()
+        self.assertEqual(self.judge("FAIL")[0], 1)
+        code, line, calls = self.full()
+        self.assertEqual((code, line, calls), (2, "CHECK_FULL STOP_INTERNAL reason=judge_not_pass", []))
+        (self.run_dir / "judge-1.parsed.json").unlink()
+        self.assertEqual(self.full()[1], "CHECK_FULL STOP_INTERNAL reason=judge_not_pass")
+        # stage already full
+        self.judge()
+        self.assertEqual(self.full()[0], 0)
+        code, line, calls = self.full()
+        self.assertEqual((code, line, calls), (2, "CHECK_FULL STOP_INTERNAL reason=checks_not_pre_ok", []))
+
+    def write_result(self, status):
+        return call(devpipe.cmd_write_result, run_dir=str(self.run_dir), status=status, retries=0, reason=None)
+
+    def test_write_result_lock(self):
+        self.baseline()
+        self.pre()
+        self.judge()
+        # PASS before the full suite ran: never mergeable.
+        code, line = self.write_result("PASS")
+        self.assertEqual(code, 1)
+        self.assertTrue(line.startswith("DEV-RUN t-demo STOP_INTERNAL "), line)
+        result = devpipe.read_json(self.run_dir / "result.json")
+        self.assertEqual((result["status"], result["reasons"][0], result["diff_hash"]),
+                         ("STOP_INTERNAL", "full_not_run", None))
+        # FAIL / TIMEOUT in the pre stage still write result.json.
+        for status in ("FAIL", "TIMEOUT"):
+            with self.subTest(status=status):
+                self.assertEqual(self.write_result(status)[0], 1)
+                self.assertEqual(devpipe.read_json(self.run_dir / "result.json")["status"], status)
+        # No stage key / full not an int.
+        checks = self.checks()
+        devpipe.write_json(self.run_dir / "checks-1.json", {k: v for k, v in checks.items() if k != "stage"})
+        self.assertTrue(self.write_result("PASS")[1].startswith("DEV-RUN t-demo STOP_INTERNAL "))
+        devpipe.write_json(self.run_dir / "checks-1.json",
+                           dict(checks, stage="full", tests=dict(checks["tests"], full={"ran": None, "status": None})))
+        self.assertTrue(self.write_result("PASS")[1].startswith("DEV-RUN t-demo STOP_INTERNAL "))
+        devpipe.write_json(self.run_dir / "checks-1.json", checks)
+        # Full stage not OK (new failure after the Judge).
+        code, line, _ = self.full(unit_result("x", failures=["t_new (m.C.t_new)"]))
+        self.assertEqual(code, 1, line)
+        self.assertTrue(self.write_result("PASS")[1].startswith("DEV-RUN t-demo STOP_INTERNAL "))
+        # Full stage OK: as before.
+        self.pre()
+        self.judge()
+        self.assertEqual(self.full()[0], 0)
+        code, line = self.write_result("PASS")
+        self.assertEqual(code, 0, line)
+        self.assertTrue(line.startswith("DEV-RUN t-demo READY_TO_MERGE "), line)
+        self.assertEqual(devpipe.read_json(self.run_dir / "result.json")["diff_hash"], self.checks()["diff_hash"])
+
+    def test_cli_names(self):
+        self.assertEqual(call(devpipe.cmd_main_snapshot, run_dir=str(self.run_dir))[0], 0)
+        for name in ("check-full-1", "check-full-2"):
+            with self.subTest(name=name):
+                code, line = run_main(["main-compare", "--run-dir", str(self.run_dir), "--name", name])
+                self.assertEqual(code, 0, line)
+                self.assertTrue((self.run_dir / ("main-%s.json" % name)).is_file())
+        # Parsing passes (no checks-1.json yet: the command itself fails as one line).
+        code, line = run_main(["check-full", "--run-dir", str(self.run_dir), "--attempt", "1"])
+        self.assertEqual(code, 2)
+        self.assertTrue(line.startswith("CHECK_FULL "), line)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            run_main(["check-full", "--run-dir", str(self.run_dir), "--attempt", "3"])
+
+    def test_fix_prep_notes_the_full_suite_only_in_the_pre_stage(self):
+        note = "전체 시험은 이 회차에서 아직 돌지 않았다"
+        self.baseline()
+        self.assertEqual(self.pre(target=unit_result("x", failures=["t_new (m.C.t_new)"]))[0], 1)
+        self.assertEqual(call(devpipe.cmd_fix_prep, run_dir=str(self.run_dir), attempt=1)[0], 0)
+        self.assertIn(note, (self.run_dir / "fix-1.md").read_text(encoding="utf-8"))
+        self.pre()
+        self.judge()
+        self.assertEqual(self.full(unit_result("x", failures=["t_full (m.C.t_full)"]))[0], 1)
+        self.assertEqual(call(devpipe.cmd_fix_prep, run_dir=str(self.run_dir), attempt=1)[0], 0)
+        text = (self.run_dir / "fix-1.md").read_text(encoding="utf-8")
+        self.assertNotIn(note, text)
+        self.assertIn("- t_full (m.C.t_full)", text)
+
+    def test_merge_retest_still_runs_the_full_suite(self):
+        self.fx.make_ready()
+        (self.fx.repo / "docs/claude/notes.md").write_bytes(b"newer notes\n")
+        run_git(self.fx.repo, "commit", "-q", "-am", "docs moved on")
+        code, line = devpipe.do_merge(self.fx.repo, TASK, False)
+        self.assertEqual(code, 0, line)
+        full = devpipe.read_json(self.run_dir / "merge-tests.json")["full"]
+        self.assertIsInstance(full["ran"], int)
+        self.assertGreater(full["ran"], 0)
+
+    def test_dev_run_order(self):
+        text = (ROOT / "tools" / "dev-run.ps1").read_bytes().decode("ascii")
+        body = StaticScriptTests.ps_function(text, "Invoke-Pipeline")
+        order = ["@('check', ", "'judge-prep'", "@('parse-judge', ", "@('check-full', "]
+        positions = [body.index(item) for item in order]
+        self.assertEqual(positions, sorted(positions), order)
+        self.assertIn("$changed = Test-Records ('check-full-' + $attempt)\r\n"
+                      "        if ($changed -ne '') { return (Stop-RecordChanged $changed) }\r\n", body)
+        self.assertEqual(text.count("Complete-Run 'PASS'"), 1)
+        self.assertGreater(body.index("Complete-Run 'PASS'"), body.index("@('check-full', "))
+        between = body[body.index("@('parse-judge', "):body.index("('check-full-' + $attempt)")]
+        self.assertIn("judge_fail_after_fix", between)
+        self.assertIn("Complete-Run $parsed.Status", between)
+        self.assertEqual(body.count("'main-compare'"), 2)
+        self.assertEqual(body.count("Invoke-FixPass"), 3)
+        self.assertEqual(body.count("checks_failed_after_fix"), 2)
+
+    def test_judge_prompt_says_full_runs_after(self):
+        judge = (PIPELINE / "judge-prompt.md").read_text(encoding="utf-8")
+        self.assertIn("`checks.json`의 `stage`가 `pre`이고 `tests.full`이 `PENDING`이면 전체 시험은 네 판정 뒤에 "
+                      "스크립트가 돌리고, 새 실패가 있으면 병합을 막는다. 전체 시험 결과가 없다는 이유로 FAIL하지 않는다.",
+                      judge)
 
 
 # ------------------------------------------------------------------------------ N1 added-line markers
