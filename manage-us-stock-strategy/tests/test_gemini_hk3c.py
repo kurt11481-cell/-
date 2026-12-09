@@ -161,9 +161,9 @@ class AppRunningTests(unittest.TestCase):
         self.app = os.path.join(temp.name, "Programs", "Antigravity", "Antigravity.exe")
         self.server = os.path.join(temp.name, "Programs", "Antigravity", "resources", "bin", "language_server.exe")
 
-    def check(self, procs, **options):
+    def check(self, procs, last_error=None, **options):
         kernel = FakeProcKernel(procs, **options)
-        value = gw.app_running(self.work, kernel=kernel)
+        value = gw.app_running(self.work, kernel=kernel, last_error=last_error or (lambda: 18))
         self.assertEqual(sorted(kernel.closed), sorted(kernel.opened))  # every handle closed, once
         return value, kernel
 
@@ -247,6 +247,47 @@ class AppRunningTests(unittest.TestCase):
             with self.subTest(word=word):
                 self.assertNotIn(word, source)
         self.assertIn("is_under(path, work_root)", inspect.getsource(gw.app_running))
+
+    # gemini-sub4d: the end of the process list is error 18 only; any other last error is unknown (None)
+    def test_list_end_error_18_is_false(self):
+        reads = []
+        value, kernel = self.check([("System", 4, None), ("explorer.exe", 40, "C:\\Windows\\explorer.exe")],
+                                   last_error=lambda: reads.append(1) or 18)
+        self.assertIs(value, False)
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(kernel.closed, [FakeProcKernel.SNAP])
+
+    def test_other_list_end_errors_are_none(self):
+        for code in (0, 5, 6):
+            with self.subTest(code=code):
+                value, kernel = self.check([("System", 4, None), ("explorer.exe", 40, "C:\\Windows\\explorer.exe")],
+                                           last_error=lambda code=code: code)
+                self.assertIsNone(value)
+                self.assertEqual(kernel.closed, [FakeProcKernel.SNAP])
+
+    def test_last_error_failure_is_none(self):
+        def broken():
+            raise OSError("x")
+
+        value, kernel = self.check([("System", 4, None)], last_error=broken)
+        self.assertIsNone(value)
+        self.assertEqual(kernel.closed, [FakeProcKernel.SNAP])
+
+    def test_without_last_error_the_ctypes_value_is_read(self):
+        for code, expected in ((18, False), (0, None)):
+            with self.subTest(code=code):
+                kernel = FakeProcKernel([("System", 4, None)])
+                with mock.patch.object(ctypes, "get_last_error", return_value=code, create=True) as read:
+                    value = gw.app_running(self.work, kernel=kernel)
+                self.assertIs(value, expected)
+                read.assert_called_once_with()
+                self.assertEqual(sorted(kernel.closed), sorted(kernel.opened))
+
+    def test_list_end_word_and_check_app_source(self):
+        self.assertEqual(gw.ERROR_NO_MORE_FILES, 18)
+        self.assertNotIn("last_error", inspect.getsource(gw.check_app))
+        self.assertIn("return False if last_error() == ERROR_NO_MORE_FILES else None",
+                      inspect.getsource(gw.app_running))
 
 
 # ---------------------------------------------------------------- F1 run_once and process_job

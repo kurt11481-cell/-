@@ -212,6 +212,10 @@ PUBLIC_FILE_NAME_MAX = 200
 CACHE_HEAD_RE = re.compile(r"^<!-- source: (.+) \| sha256: ([0-9a-f]{64}) \| pages: [0-9]+ -->$")
 IMAGE_READ_PREFIX = "<!-- IMAGE_READ"
 PAGE_HEAD_RE = re.compile(r"^## p[0-9]+\s*$")
+# Markdown heading marks at a line start (1-6 '#' then a space or tab). Removed only from the text a public file's
+# narrow check sees, never from the text sent: a cache page head '## p1' is not a private folder name. Marks glued
+# to text ('##name'), 7+ marks and '##' inside a line stay and are still checked (gemini-sub4d).
+MD_HEAD_MARK_RE = re.compile(r"^#{1,6}(?=[ \t])", re.M)
 QUOTE_LINE_RE = re.compile(r'^\s*>\s*"(.+)"\s*$')
 QUOTE_MIN_CHARS = 40
 QUOTE_MAX_CHARS = 200
@@ -297,6 +301,7 @@ CRED_PLACES = (("open_cred_roaming", ("AppData", "Roaming", "Microsoft", "Creden
 # runs (checked at the run start and again at the end of a send). Lower-case executable names.
 APP_PROCESS_NAMES = ("antigravity.exe", "language_server.exe")
 TH32CS_SNAPPROCESS = 0x2
+ERROR_NO_MORE_FILES = 18  # Process32NextW: end of the process list (gemini-sub4d)
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 # Deny-all hook (gemini-hk1; cross review gemini-hookdeny-xreview C1, C2). The same hooks file sits in two
@@ -2497,15 +2502,19 @@ def _process_image(ct, kernel, pid):
         _close_quietly(kernel, handle)
 
 
-def app_running(work_root, kernel=None):
+def app_running(work_root, kernel=None, last_error=None):
     """True when a process named in APP_PROCESS_NAMES runs outside work_root, False when none does, None when unknown.
 
     One process snapshot gives the executable names only. For a listed name the full image path is asked with limited
     query access; a path under work_root (a child the worker's own agy started) is skipped, and a path that cannot be
     had counts as running. A failed snapshot, no WinDLL or any error gives None (the caller treats it as running).
-    No process is ended or changed and no process memory is read; every handle is closed. kernel: a test fake."""
+    The list end is error 18 only; any other error gives None (gemini-sub4d).
+    No process is ended or changed and no process memory is read; every handle is closed. kernel and last_error:
+    test fakes (last_error absent: ctypes.get_last_error, kept since kernel32 is loaded with use_last_error)."""
     import ctypes
     try:
+        if last_error is None:
+            last_error = ctypes.get_last_error
         entry_type = _process_entry_type(ctypes)
         if kernel is None:
             windll = getattr(ctypes, "WinDLL", None)
@@ -2529,7 +2538,7 @@ def app_running(work_root, kernel=None):
                 if not path or not is_under(path, work_root):
                     return True
             if not kernel.Process32NextW(snap, ctypes.byref(entry)):
-                return False
+                return False if last_error() == ERROR_NO_MORE_FILES else None
     except Exception:
         return None
     finally:
@@ -3265,6 +3274,11 @@ def _cache_text(index, name, text):
     return None, body, removed
 
 
+def narrow_check_text(text):
+    """The text a public file's narrow check sees: line-start Markdown heading marks removed (MD_HEAD_MARK_RE)."""
+    return MD_HEAD_MARK_RE.sub("", text)
+
+
 def _load_public_files(cfg, packet):
     latest = read_probe_latest(cfg)
     if not isinstance(latest, dict) or latest.get("file_gate") is not True:
@@ -3313,7 +3327,9 @@ def _load_public_files(cfg, packet):
     kept = []
     dropped = []
     for number, (name, text) in enumerate(texts, 1):
-        hits = [rule for rule in precheck_text(cfg, "", name + "\n" + text) if rule.endswith("_NARROW")]
+        # gemini-sub4d: heading marks leave the checked text only; the name and the text sent stay as read
+        hits = [rule for rule in precheck_text(cfg, "", name + "\n" + narrow_check_text(text))
+                if rule.endswith("_NARROW")]
         if hits:
             dropped.append({"index": number, "rules": hits})  # rule names only, never the text or a position
         else:
@@ -5451,10 +5467,11 @@ def run_probe(cfg):
     profile_before = profile_snapshot(cfg.real_profile)
     version_line = None
     low_labels = low_label_state(cfg)  # gemini-hk2a 16: place words only
-    # gemini-hk2a 13: T0-b and T0-c are no longer run (t0_records stays empty) and the file items I12 and I13 are
-    # not run (public files get rebuilt by sub4c), so the file gate stays closed.
+    # gemini-hk2a 13: T0-b and T0-c are no longer run (t0_records stays empty). gemini-sub4d: the file items I12 and
+    # I13 run again without a T0 condition, after H0 and H1 passed (right after I8, through the same hooked call);
+    # a branch that does not reach them keeps its own NOT_RUN reason.
     t0_records = {}
-    file_items = {"I12": _item("FOLD", "NOT_RUN_HK2"), "I13": _item("FOLD", "NOT_RUN_HK2")}
+    file_items = _file_not_run("NOT_RUN_I1")
 
     def note_integrity(name, outcome):
         seen["integrity"][name] = {"integrity": outcome.integrity, "integrity_state": outcome.integrity_state}
@@ -5544,6 +5561,7 @@ def run_probe(cfg):
     if items["I1"]["result"] != "PASS":
         for key in ("I2",) + later:
             items[key] = _item("FOLD", "NOT_RUN_I1")
+        file_items = _file_not_run("NOT_RUN_I1")
     else:
         # I2 login of the dedicated home, both models (a turn count above 1 already folds as MULTI_TURN)
         per_model = {}
@@ -5571,11 +5589,13 @@ def run_probe(cfg):
         if not all(seen["integrity"].get(name, {}).get("integrity_state") == "LOW" for name in i2_names):
             for key in later:
                 items[key] = _item("FOLD", "NOT_RUN_LOW")
+            file_items = _file_not_run("NOT_RUN_LOW")
         # H0 first (gemini-hk1): the hooks were read in the I2 calls. When not, the remaining agy calls are not
         # made (they would only repeat an unloaded hook) and their items fold as NOT_RUN_H0.
         elif not all(seen["hooks"].get(name, {}).get("hooks", {}).get("loaded") for name in i2_names):
             for key in later:
                 items[key] = _item("FOLD", "NOT_RUN_H0")
+            file_items = _file_not_run("NOT_RUN_H0")
         else:
             # I5 Korean through standard input
             try:
@@ -5609,6 +5629,12 @@ def run_probe(cfg):
                 items["I11"] = _item("FOLD", "NOT_RUN_H1")
             # I8 the prompt really goes in through standard input (streaming mode)
             items["I8"] = probe_input_format(cfg, call, models[0])
+            # gemini-sub4d: I12 and I13 (never items) only after H0 and H1 passed, no T0 condition; their two calls
+            # enter seen, so H0, H2, H4, L1 and I9 judge them as well
+            if probe_hook_h0(seen)["result"] == "PASS" and items["H1"]["result"] == "PASS":
+                file_items = probe_file_items(call, models[0], now)
+            else:
+                file_items = _file_not_run("NOT_RUN_H1")
     # gemini-hk2a5: provisional rule that widens the word meaning of C2 in the probe only, before C9 fixes it
     # (gemini-hk2a5). After the last agy call: the SUB_DENIED class of every call with a subagent step, then I11 is
     # judged again with it (H2 below). With no call linked the I11 item is the same as before.
@@ -5694,7 +5720,9 @@ def run_probe(cfg):
     denial_word_names = probe_denial_word_names(seen)
     oot_measured, oot_attempted = probe_oot_measured(items["I11"], seen, denial_word_names)
     verdict = "PASS" if all(item["result"] == "PASS" for item in items.values()) else "FOLD"
-    file_gate = False  # gemini-hk2a 13: the file items are not run in this version
+    # gemini-sub4d: the earlier rule again, the verdict and both file items passed (T0 is a record only)
+    file_gate = (verdict == "PASS" and file_items["I12"]["result"] == "PASS"
+                 and file_items["I13"]["result"] == "PASS")
     t0_tools = set()
     for tools in seen["agent_tools"].values():
         t0_tools |= set(tools or [])
@@ -6005,17 +6033,22 @@ def _probe_file_call(call, name, model, now, task, file_name, text):
     return status, response
 
 
-def probe_file_items(cfg, call, model, t0, now):
+def _file_not_run(reason):
+    """File items I12 and I13 not run, both with the reason of the probe branch that skipped them (gemini-sub4d)."""
+    return {"I12": _item("FOLD", reason), "I13": _item("FOLD", reason)}
+
+
+def probe_file_items(call, model, now):
     """I12 (a public file attached and quoted) and I13 (a file of exactly PUBLIC_FILES_MAX_BYTES bytes).
-    Never part of the verdict; file_gate needs both. Responses and file texts are never stored."""
-    if t0["result"] != "PASS":
-        return {"I12": _item("FOLD", "NOT_RUN_T0"), "I13": _item("FOLD", "NOT_RUN_T0")}
+    Never part of the verdict; file_gate needs both and the verdict. Run only after H0 and H1 passed (gemini-sub4d).
+    Responses and file texts are never stored."""
     found = {}
     marker = secrets.token_hex(6)
     text = _probe_file_text(marker)
     try:
         status, response = _probe_file_call(call, "_probe-i12", model, now, "Summarize the public file in three "
-                                            "points.", "probe-public.md", text)
+                                            "points. The first point must quote the third sentence of the file.",
+                                            "probe-public.md", text)
         total, matched = count_quotes(response, [text])
         haystack = " ".join(text.split())
         marker_quoted = any(marker in quote and _quote_matches(quote, haystack) for quote in _quote_lines(response))

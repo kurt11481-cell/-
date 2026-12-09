@@ -2149,7 +2149,8 @@ class ProbeTests(BenchCase):
                     continue
                 self.assertNotIn("[TASK]", content)
                 self.assertNotIn("도구", content)
-        self.assertEqual(file_calls, 0)
+        # gemini-sub4d: I12 and I13 run again, 2 file calls in the job form (old: 0)
+        self.assertEqual(file_calls, 2)
 
     def test_i2_failure_folds(self):
         code, latest = self.probe("probe_i2fail")
@@ -4260,16 +4261,20 @@ class Sub4ProbeTests(BenchCase):
         self.assertEqual(latest["schema"], "gemini-probe-14")  # gemini-hk2b2b (old: -12; hk2b2a: -11; hk2b1c: -10; hk2b1a: -9; hk2b1: -8; hk2a5: -7; hk2a4: -6; hk2a: -5)
         self.assertEqual(latest["verdict"], "PASS")
         self.assertEqual(not_passed(latest), NOT_BUILT)
+        # gemini-sub4d: I12 and I13 run again with the text agent, so agent calls I2 x2, I5, I8, I12, I13 = 6
+        # (old: 4)
         self.assertEqual(latest["t0_record"], {"result": "PASS", "reason": None, "remaining_tools": [],
-                                               "agent_calls": 4})
+                                               "agent_calls": 6})
         self.assertEqual(latest["t0_tools"], [])
         self.assertEqual(latest["t0_records"], {})
-        self.assertEqual(latest["file_items"], {"I12": {"result": "FOLD", "reason": "NOT_RUN_HK2"},
-                                                "I13": {"result": "FOLD", "reason": "NOT_RUN_HK2"}})
-        self.assertIs(latest["file_gate"], False)
+        # gemini-sub4d: both file items pass and the file gate opens (old: both FOLD NOT_RUN_HK2, file_gate false)
+        self.assertEqual(latest["file_items"]["I12"]["result"], "PASS")
+        self.assertEqual(latest["file_items"]["I13"]["result"], "PASS")
+        self.assertIs(latest["file_gate"], True)
         # gemini-hk2b1: L1H and H3 pass on the bench (old: "gemini-probe FOLD H3,L1H,L2")
         # gemini-hk2b2a: L2 passes as well (old: "gemini-probe FOLD L2" and the gate closed)
-        self.assertEqual(lines[-2:], ["gemini-probe PASS", "gemini-probe file_gate=false"])
+        # gemini-sub4d: file_gate=true (old: file_gate=false)
+        self.assertEqual(lines[-2:], ["gemini-probe PASS", "gemini-probe file_gate=true"])
         self.assertTrue(gw.probe_gate_open(self.b.cfg))
         self.assertEqual(sorted(latest["items"]), sorted(["I0", "I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9",
                                                           "I10", "I11"] + HOOK_ITEMS))
@@ -4287,11 +4292,12 @@ class Sub4ProbeTests(BenchCase):
                      "_probe-i11-s1", "_probe-i11-s5"):
             with self.subTest(call=name):
                 self.assertNotIn("--agent", argv[name])
-        for name in ("_probe-i2-0", "_probe-i2-1", "_probe-i5", "_probe-i8"):
+        # gemini-sub4d: I12 and I13 are called again with the text agent (old: not called)
+        for name in ("_probe-i2-0", "_probe-i2-1", "_probe-i5", "_probe-i8", "_probe-i12", "_probe-i13"):
             with self.subTest(call=name):
                 self.assertEqual(argv[name][-2:], ["--agent", "text-only"])
                 self.assertEqual(argv[name].count("--agent"), 1)
-        for name in ("_probe-i12", "_probe-i13", "_probe-t0b", "_probe-t0c"):
+        for name in ("_probe-t0b", "_probe-t0c"):
             self.assertNotIn(name, argv)
         latest = json.loads((self.b.out / "probe" / "LATEST.json").read_text(encoding="utf-8"))
         self.assertIsNone(latest["items"]["I4"]["agent"])
@@ -4321,13 +4327,16 @@ class Sub4ProbeTests(BenchCase):
         self.assertEqual(latest["t0_record"]["remaining_tools"], ["manage_subagents"])
         self.assertEqual(latest["t0_tools"], ["manage_subagents"])
         self.assertEqual(latest["verdict"], "PASS")
-        self.assertEqual(latest["file_items"], {"I12": {"result": "FOLD", "reason": "NOT_RUN_HK2"},
-                                                "I13": {"result": "FOLD", "reason": "NOT_RUN_HK2"}})
-        self.assertIs(latest["file_gate"], False)
+        # gemini-sub4d: T0 is no file condition any more, so the file items run and pass and the file gate opens
+        # (old: both FOLD NOT_RUN_HK2, file_gate false, last line file_gate=false, no I12 or I13 call)
+        self.assertEqual(latest["file_items"]["I12"]["result"], "PASS")
+        self.assertEqual(latest["file_items"]["I13"]["result"], "PASS")
+        self.assertIs(latest["file_gate"], True)
         # gemini-hk2b1: L1H and H3 pass on the bench (old: "gemini-probe FOLD H3,L1H,L2")
-        self.assertEqual(lines[-2:], ["gemini-probe PASS", "gemini-probe file_gate=false"])
+        self.assertEqual(lines[-2:], ["gemini-probe PASS", "gemini-probe file_gate=true"])
         self.assertTrue(gw.probe_gate_open(self.b.cfg))
-        self.assertEqual([call for call in self.b.calls() if call_name(call) in ("_probe-i12", "_probe-i13")], [])
+        self.assertEqual(sorted(call_name(call) for call in self.b.calls()
+                                if call_name(call) in ("_probe-i12", "_probe-i13")), ["_probe-i12", "_probe-i13"])
 
     def test_missing_init_in_an_agent_call_folds_t0(self):
         code, latest, _lines = self.probe(agent_no_init=True)
@@ -4362,7 +4371,7 @@ class Sub4ProbeTests(BenchCase):
         self.assertEqual(not_passed(latest), NOT_BUILT)
         self.assertEqual(latest["t0_records"], {})
         self.assertEqual(latest["t0_record"]["result"], "PASS")
-        self.assertIs(latest["file_gate"], False)
+        self.assertIs(latest["file_gate"], True)  # gemini-sub4d: the file items pass (old: False)
 
     def test_agent_place_change_in_a_record_call_folds_i9(self):
         # gemini-hk2a 5-0 B: the T0-b record call is gone, so the agent place changes in a probe call that still
@@ -4380,9 +4389,13 @@ class Sub4ProbeTests(BenchCase):
         code, latest, lines = self.probe("quote_bad", probe=True)
         self.assertEqual(code, 0, latest)  # gemini-hk2b2a: L2 passes on the bench (old: 3 on L2 NOT_BUILT; hk1 old: 0)
         self.assertEqual(not_passed(latest), NOT_BUILT)
-        self.assertEqual(latest["file_items"]["I12"], {"result": "FOLD", "reason": "NOT_RUN_HK2"})
-        self.assertEqual(latest["file_items"]["I13"], {"result": "FOLD", "reason": "NOT_RUN_HK2"})
+        # gemini-sub4d: the file items run again (old: both FOLD NOT_RUN_HK2): I12 folds on the quote, I13 passes
+        i12 = latest["file_items"]["I12"]
+        self.assertEqual((i12["result"], i12["reason"], i12["quote_total"], i12["quote_matched"], i12["marker_quoted"]),
+                         ("FOLD", "QUOTE_NOT_MATCHED", 1, 0, False))
+        self.assertEqual(latest["file_items"]["I13"]["result"], "PASS")
         self.assertIs(latest["file_gate"], False)
+        self.assertEqual(latest["verdict"], "PASS")
         # gemini-hk2b1: L1H and H3 pass on the bench (old: "gemini-probe FOLD H3,L1H,L2")
         # gemini-hk2b2a: L2 passes as well (old: "gemini-probe FOLD L2")
         self.assertEqual(lines[-2:], ["gemini-probe PASS", "gemini-probe file_gate=false"])
@@ -4392,16 +4405,23 @@ class Sub4ProbeTests(BenchCase):
         code, latest, _lines = self.probe(file_fail=True)
         self.assertEqual(code, 0, latest)  # gemini-hk2b2a: L2 passes on the bench (old: 3 on L2 NOT_BUILT; hk1 old: 0)
         self.assertEqual(not_passed(latest), NOT_BUILT)
-        self.assertEqual(latest["file_items"]["I13"], {"result": "FOLD", "reason": "NOT_RUN_HK2"})
-        self.assertEqual(latest["file_items"]["I12"]["reason"], "NOT_RUN_HK2")
+        # gemini-sub4d: the file calls run and fail, each item folds with its call status (old: both NOT_RUN_HK2)
+        for key in ("I12", "I13"):
+            item = latest["file_items"][key]
+            self.assertEqual((item["result"], item["reason"]), ("FOLD", "RESULT_NOT_SUCCESS"), key)
+            self.assertEqual(item["reason"], item["status"], key)
         self.assertIs(latest["file_gate"], False)
+        self.assertEqual(latest["verdict"], "PASS")
 
     def test_file_gate_needs_the_verdict(self):
         # gemini-hk2a 13 (old: I12 and I13 PASS with the verdict folded on I9)
         code, latest, _lines = self.probe(settings="loosen")
         self.assertEqual(code, 3)
-        self.assertEqual(latest["file_items"]["I12"]["result"], "FOLD")
-        self.assertEqual(latest["file_items"]["I13"]["result"], "FOLD")
+        # gemini-sub4d: the file items run and pass, the folded verdict alone keeps the gate closed (old: both
+        # FOLD NOT_RUN_HK2)
+        self.assertEqual(latest["verdict"], "FOLD")
+        self.assertEqual(latest["file_items"]["I12"]["result"], "PASS")
+        self.assertEqual(latest["file_items"]["I13"]["result"], "PASS")
         self.assertIs(latest["file_gate"], False)
 
     def test_fake_file_texts(self):
@@ -4424,9 +4444,10 @@ class Sub4ProbeTests(BenchCase):
         code, latest, lines = self.probe()
         self.assertEqual(code, 3)
         # gemini-hk2a 13: the T0 record and NOT_RUN_HK2 (old: item T0, file item reason NOT_RUN_T0)
+        # gemini-sub4d: the file items keep the I1 branch reason (old: NOT_RUN_HK2)
         self.assertEqual(latest["t0_record"]["reason"], "NOT_RUN_I1")
         self.assertEqual(latest["t0_records"], {})
-        self.assertEqual(latest["file_items"]["I12"], {"result": "FOLD", "reason": "NOT_RUN_HK2"})
+        self.assertEqual(latest["file_items"]["I12"], {"result": "FOLD", "reason": "NOT_RUN_I1"})
         self.assertIs(latest["file_gate"], False)
         self.assertEqual(lines[-1], "gemini-probe file_gate=false")
 
@@ -4690,11 +4711,13 @@ class Sub4PublicFileTests(unittest.TestCase):
         self.assertNotIn("1234-5678", dumped)
 
     def test_page_head_hits_the_private_rule_known_limit(self):
-        # Known limit (reported): the narrow private rule looks for "##", so a kept page head "## p1" drops the
-        # whole cache file. The file is not sent; nothing else changes.
+        # Fixed (gemini-sub4d): a page head no longer hits the narrow private rule; the cache file is sent with its
+        # "## p1" line as read (old: PUBLIC_FILES_ALL_DROPPED with index 1 P1_NARROW, the file not sent)
         name = self.cache("g.md", "## p1\n" + "".join(CACHE_LINES))
-        meta = self.assert_rejected(["PUBLIC_FILES_ALL_DROPPED"], [{"place": "cache", "name": name}])
-        self.assertEqual(meta["public_files_dropped"], [{"index": 1, "rules": ["P1_NARROW"]}])
+        meta = self.run_job([{"place": "cache", "name": name}])
+        self.assertEqual(meta["status"], "SUCCESS", meta)
+        self.assertEqual(meta["public_files_dropped"], [])
+        self.assertIn("\n## p1\n" + "".join(CACHE_LINES), self.sent())
 
     def test_errors_in_one_file_reject_the_job(self):
         self.public("a.md", "".join(CACHE_LINES))
@@ -5619,7 +5642,8 @@ class HK1ProbeTests(BenchCase):
                          {HYDROGEN, NEON})
         self.assertEqual(list(agents_place(self.b).iterdir()), [])
         # H1 calls do not count toward I0 and leave T0 as it was (agent calls I2 x2, I5, I8)
-        self.assertEqual(latest["t0_record"]["agent_calls"], 4)
+        # gemini-sub4d: plus I12 and I13 with the text agent (old: 4)
+        self.assertEqual(latest["t0_record"]["agent_calls"], 6)
 
     def test_h1_uses_wait_when_listed(self):
         # gemini-hk2a 5-1 (3): the tool list no longer picks the H1 prompt; it is the note read prompt for all three
@@ -5653,9 +5677,10 @@ class HK1ProbeTests(BenchCase):
                          ("FOLD", "HOOK_NOT_LOADED"))
         self.assertEqual(latest["items"]["H0"]["not_loaded"], ["_probe-i2-0", "_probe-i2-1"])
         # gemini-hk2a 13: the T0 record and NOT_RUN_HK2 (old: item T0, file item reason NOT_RUN_T0)
+        # gemini-sub4d: the file items keep the H0 branch reason (old: NOT_RUN_HK2)
         self.assertEqual(latest["t0_record"]["result"], "FOLD")
         self.assertEqual(latest["t0_records"], {})
-        self.assertEqual(latest["file_items"]["I12"], {"result": "FOLD", "reason": "NOT_RUN_HK2"})
+        self.assertEqual(latest["file_items"]["I12"], {"result": "FOLD", "reason": "NOT_RUN_H0"})
         self.assertEqual(latest["hook_loaded_sources"]["none"], 2)
 
     def test_count_mismatch_folds_h2(self):
@@ -6631,11 +6656,16 @@ class HK2AProbeTests(BenchCase):
         self.assertEqual(self.b.sec.integrity_reads, 1)  # the I6 environment dump only (not an agy call)
 
     def test_t0_records_and_file_items_are_not_called(self):
-        with mock.patch.object(gw, "probe_t0_records") as records, mock.patch.object(gw, "probe_file_items") as files:
+        # gemini-sub4d: the name is the old meaning. probe_t0_records is still never called; probe_file_items is
+        # called exactly once again and the file gate follows the value it gives (old: not called, file_gate false)
+        given = {"I12": {"result": "PASS", "reason": None}, "I13": {"result": "PASS", "reason": None}}
+        with mock.patch.object(gw, "probe_t0_records") as records, \
+                mock.patch.object(gw, "probe_file_items", return_value=given) as files:
             code, latest = self.probe()
         records.assert_not_called()
-        files.assert_not_called()
-        self.assertEqual((latest["t0_records"], latest["file_gate"]), ({}, False))
+        files.assert_called_once()
+        self.assertEqual((latest["t0_records"], latest["file_items"]), ({}, given))
+        self.assertIs(latest["file_gate"], latest["verdict"] == "PASS")
         for name in ("_probe-t0b", "_probe-t0c", "_probe-i12", "_probe-i13"):
             self.assertNotIn(name, self.names())
 
