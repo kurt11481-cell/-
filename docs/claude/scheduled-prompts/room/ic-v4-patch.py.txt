@@ -1,0 +1,40 @@
+import hashlib,re,sys
+# ic-v4: ic-room/ic-shadow v3 위에 기준판을 v3.12.25-L+R2(a9789a01…) → v3.12.26-L+R2(76f66996…)로 바꿈.
+# 기준판 두 판의 차이(머리 1줄·규칙 파일 경로 6곳·규칙 해시 1곳)만 본문에 그대로 옮기고, 본문 이름·판 표시를 v4로.
+I,O='out3/','out4/'
+def R(s,a,b,n=1):
+    c=s.count(a); assert c==n,(a[:60],c,n); return s.replace(a,b)
+L25=open('l25.txt',encoding='utf-8').read(); L26=open('l26.txt',encoding='utf-8').read()
+assert hashlib.sha256(L25.encode()).hexdigest().startswith('a9789a01')
+assert hashlib.sha256(L26.encode()).hexdigest().startswith('76f66996')
+h25,h26=L25.split('\n',1)[0],L26.split('\n',1)[0]
+assert h26.endswith(' / '+h25); NEWHEAD=h26[:-len(h25)]   # 'v3.12.26-L+R2 (…) / '
+P25,P26='integrated-check-prompt-v3.12.25-2026-12-09.txt','integrated-check-prompt-v3.12.26-2026-12-09.txt'
+S25='cfc22b6739dadd16e77ce66f3e18febd19165b45c953f0fee01fe83d0576b030'
+S26='eb6a49f6502144f605b02319a85cef8df86195b6a28992652356c6df82bb8278'
+assert L25.count(P25)==6 and L26.count(P26)==6 and L25.count(S25)==1 and L26.count(S26)==1
+# 기준판 자체로 바꾸기 규칙 검증: 이 세 가지만으로 L25 → L26이 되는가
+t=L25.replace(h25,NEWHEAD+h25,1).replace(P25,P26).replace(S25,S26); assert t==L26,'기준판 차이가 세 가지 밖에 있음'
+H={}
+for k in ('room','shadow'):
+    s=open(I+f'ic-{k}-body-v3.txt',encoding='utf-8').read()
+    s=R(s,'\n'+h25+'\n','\n'+NEWHEAD+h25+'\n')
+    s=R(s,P25,P26,6); s=R(s,S25,S26,1)
+    s=R(s,f'ic-{k}-body-v3.txt',f'ic-{k}-body-v4.txt',2)
+    s=R(s,'사장실 도구 대응(ic-room-v3 —','사장실 도구 대응(ic-room-v4 —')
+    if k=='shadow': s=R(s,'그림자 규칙(ic-shadow-v3 —','그림자 규칙(ic-shadow-v4 —')
+    hdr=(f"ic-{k}-v4 (2026-12-10 기준 지시문을 v3.12.26-L+R2 76f66996…로 바꿈, ic-{k}-v3 위에: 기준판 v3.12.25→v3.12.26의 차이 "
+         f"— 머리 1줄·규칙 파일 경로 6곳(v3.12.25 → v3.12.26-2026-12-09.txt)·규칙 해시 1곳(cfc22b67… → eb6a49f6…) — 만 그대로 옮김. "
+         f"규칙 파일 v3.12.26은 401~405행 스윙 관찰(대상 swing-watch.json 7a7531d1… 13종목·CIK 표·(v3.12.26) 판정 문장)만 다르고 줄 번호 같음. "
+         f"build·finalize·fix1 구간·ICV·계산·판정·F11~F14·사장실 예약 범위는 그대로)\n")
+    s=hdr+s
+    open(O+f'ic-{k}-body-v4.txt','w',encoding='utf-8').write(s)
+    H[k]=hashlib.sha256(s.encode()).hexdigest()
+    print('body',k,len(s.encode()),H[k])
+for k in ('room','shadow'):
+    L=open(I+f'ic-{k}-loader-v3.txt',encoding='utf-8').read()
+    old=re.search(r'sha256\(CR 지움\)이 ([0-9a-f]{64})',L).group(1)
+    L=R(L,old,H[k],2); L=R(L,f'ic-{k}-body-v3.txt',f'ic-{k}-body-v4.txt')
+    L=R(L,' v3 로더',' v4 로더')
+    open(O+f'ic-{k}-loader-v4.txt','w',encoding='utf-8').write(L)
+    print('loader',k,len(L.encode()),hashlib.sha256(L.encode()).hexdigest())
