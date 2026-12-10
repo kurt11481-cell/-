@@ -161,9 +161,24 @@ source: 사장 결정 "결정 cs-1022b: 3 a, 5 a"(2026-10-22 14:02), docs/claude
 ### D03 pinned-test-outside-scope (기대값·골든·해시 고정 파일이 allowed_paths 밖)
 - 언제: 바꿀 값의 기대값·골든 해시·sha256을 가진 기존 테스트·점검 파일이 allowed_paths에 없음 → Builder BLOCKED.
 - 이렇게: 지시문 쓰기 전에 바꿀 값·함수 이름으로 `git grep` 해 그런 파일을 찾고, 정확한 경로로 allowed_paths에 넣거나(보호·권한 경로면 못 넣음) 범위를 줄인다.
-- 실행 id: dst-label, enter-window, enter-window2, recon-cap, t2rc-corefix, t2rc-eq-none
+- 실행 id: dst-label, enter-window, enter-window2, recon-cap, t2rc-corefix, t2rc-eq-none, gemini-hk3b1, gemini-hk3c2
+- 덧붙임(2026-12-10, README 19행 뒤에도 2번 재발 — Judge 전 BLOCKED라 Builder 비용 $14.8만 쓰고 끝남): 바꿀 값뿐 아니라 ① 바뀌는 구조의 개수(AST로 센 Popen·호출 수) ② 소스 sha256 고정 ③ 새로 넣는 키·글자를 '없어야 한다'고 단언하는 시험(예: 새 기록 키 open_vault ↔ 10294행 'vault' 글자 부재 단언)까지 `git grep`한다 — 새 이름의 부분 글자로도 찾는다.
 - 원문: workspace/outputs/dev-runs/<id>/result.json reasons
-- 승격: 3회 넘음 → README.md '## 지시문' 줄 후보(harness2-rules-1202). 확인: 2026-12-02
+- 승격: 3회 넘음 → tools/dev_pipeline/README.md 19행에 반영됨(8f11549, 2026-12-02). 확인: 2026-12-10
+
+### D07 link-table-cell-citation (지시문·보고 연결표 칸에 파일:줄·trig id·'끊김(…)'이 없음)
+- 언제: 지시문 '## 연결표'의 ②③⑤ 칸(또는 보고에 옮긴 표)에 근거 줄 없이 설명만 씀 → Judge G9 FAIL, 재시도 1번(Builder+Judge)을 씀.
+- 이렇게: 칸마다 원문 파일:줄 또는 trig id를 적고, 못 적으면 '끊김(메울 변경 · 승인 경로)' 형식으로 쓴다(analysis-linkage-map-2026-10-05.md 1절 8번·32행). 보고 표로 옮길 때도 같은 형식. 올리기 전 fable-advisor 1번 형식 점검에서 이 칸을 본다.
+- 실행 id: llm-news(11/18), core-timeout, gemini-hk3c3
+- 원문: workspace/outputs/dev-runs/<id>/judge-1.parsed.json G9 · min_fixes
+- 승격: 3회 → README.md '## 지시문' 줄 후보(tools/ 보호 — 사장 직접 입력 → 수동 경로). 확인: 2026-12-10
+
+### D08 unrelated-reformat (지시와 관계없는 줄의 공백·줄바꿈을 바꿈)
+- 언제: Builder가 손댈 필요 없는 줄(예: gemini_worker.py 1407행 `FACT_KEYS = (` → `FACT_KEYS =(`)을 바꿈 → Judge G2(범위)·G8 FAIL. 다음 지시문이 그 줄을 짚지 않아 연속 2번 같은 줄로 FAIL.
+- 이렇게: 지시문 '## 지켜야 할 것'에 "지시와 관계없는 줄은 공백 하나도 바꾸지 않는다. 보고에 git diff --stat과 바뀐 hunk 줄 범위를 출력 그대로"를 넣는다. 앞 회차 Judge가 짚은 줄은 다음 지시문에 '바이트 그대로 둘 줄'로 줄 번호와 원문을 적는다.
+- 실행 id: gemini-hk3a3, gemini-hk3a4
+- 원문: workspace/outputs/dev-runs/<id>/judge-1.parsed.json G2 · min_fixes
+- 승격: 3회 → builder-rules.md 줄 후보. 확인: 2026-12-10
 
 ### D04 big-target-test (대상 시험에 큰 시험 파일을 적음 — 시간만 두 배)
 - 언제: dev-run 블록 target_tests에 test_gemini_worker*.py처럼 오래 걸리는 큰 파일을 적음 → 같은 시험이 대상 시험과 전체 시험에서 두 번 돌아 회차마다 약 19분(병합 재시험 약 21분)을 더 쓰고, 대상 시험 제한 30분(devpipe.py 73행)에 가까워진다(12/7 1,163~1,287초).
@@ -171,3 +186,18 @@ source: 사장 결정 "결정 cs-1022b: 3 a, 5 a"(2026-10-22 14:02), docs/claude
 - 실행 id: gemini-hk3a, gemini-hk3a2, gemini-hk3a3 (12/7 사례, 시간 낭비만 — 실패 아님)
 - 원문: workspace/outputs/dev-runs/<id>/attempt-1/target-1.err 'Ran' 줄, docs/claude/dev-queue-speed-proposal-2026-12-08.md 4절 C0
 - 승격: 3회 → README.md '## 지시문' 줄 후보. 확인: 2026-12-08
+
+### D05 big-file-append (큰 파일에 새 기능을 계속 덧붙임 — 넣을 자리를 지시문에 안 적음)
+- 언제: 지시문이 '어느 파일·모듈에 넣는지'를 적지 않으면 Builder가 이미 큰 파일에 함수를 덧붙인다 → 다음 작업마다 그 파일 전체를 읽고 고려해야 해 시간·토큰이 는다(외부 글 B와 같은 현상). 예: scripts/gemini_worker.py 12/3 첫 커밋 뒤 21커밋 만에 7,926줄.
+- 이렇게(사장 지침 2026-12-10 '코드는 기능·역할별 모듈화, 설계는 확장성 먼저 대화로'의 적용법 — 수치는 제안값): 지시문 '## 지켜야 할 것'에 넣을 자리(파일·모듈 이름)를 적고 새 파일 경로를 allowed_paths에 넣는다. 2,000줄(제안값)을 넘는 파일에는 새 기능을 덧붙이지 않고 새 모듈로 낸다. 새 모듈은 manage-us-stock-strategy/scripts/ 바로 아래에 두고 하위 폴더를 만들지 않는다(ASCII 시험·권한 glob이 '바로 아래'만 봄, builder-rules.md 9행·authority-paths.txt 4행). 옮기기만 하는 작업과 동작을 바꾸는 작업은 한 지시문에 섞지 않고, 원래 파일이 옮긴 이름을 다시 내보내 기존 시험·import를 그대로 둔다.
+- 예외: ① 권한 경로 파일(authority-paths.txt, 예 36행 portfolio_decision_dashboard.py)을 나누는 것은 authority 작업 — 새 파일 경로를 권한 목록에 먼저 올린다(tools/ 수동 경로·사장 승인). ② gemini_worker.py는 시범 관문이 그 파일 하나의 sha256만 보므로(2446~2448·2641~2642행) 관문 해시를 먼저 넓히기 전에는 나누지 않는다. ③ 시험 파일은 나누지 않는다(D04). ④ 새 프로그램·큰 기능은 지시문 전에 설계 문서에 기능 목록·모듈 경계·나중에 붙을 기능을 적는다(지침 7절 ① 설계).
+- 실행 id: gemini-hk2a, gemini-hk2b2a, gemini-hk2b2b (같은 파일에 덧붙인 예 — 비용 실측은 확인 필요)
+- 원문: docs/claude/build-scale-review-2026-12-10.md 3·5절
+- 승격: 3회 → README.md '## 지시문' 줄 후보. 확인: 2026-12-10
+
+### D06 source-text-pinned-test (시험이 소스 글자·줄 순서·들여쓰기를 단언 — 구현 고정)
+- 언제: 새 시험이 inspect.getsource로 특정 줄의 들여쓰기·바로 다음 줄 여부·글자 그대로를 단언 → 기능이 같아도 줄만 옮기면 깨져 다음 작업마다 시험을 고쳐 쓴다(외부 글 A와 같은 현상). 예: test_gemini_worker.py 5723~5740행, '(old:' 주석 184줄·getsource 69줄.
+- 이렇게: 새 시험은 입력→출력·쓴 파일·오류 코드·판정 값을 단언한다. 소스 글자 단언은 '금지 동작이 없음'을 확인할 때만 쓴다(예: 3635~3642행 listdir·unlink 금지). 기존 소스 고정 시험을 바꿀 때는 같은 파일·같은 개수로 동작 시험으로 교체한다(지우지 않는다 — TEST_DEFS_DECREASED·RAN_DECREASED).
+- 실행 id: gemini-hk2a, gemini-hk2b2a, gemini-hk2b2b (시험 주석의 old 기록)
+- 원문: manage-us-stock-strategy/tests/test_gemini_worker.py 5723~5740행, docs/claude/build-scale-review-2026-12-10.md 3절
+- 승격: 3회 → builder-rules.md 줄 후보(Judge G6에는 넣지 않음 — 애매한 기준은 한 번뿐인 재시도를 태움, judge-prompt 37행·README 91행). 확인: 2026-12-10
