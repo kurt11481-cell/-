@@ -1,0 +1,14 @@
+shadow ok: RESULT OK 
+shadow off: RED shadow: 예약이 꺼져 있음 RESULT RED 
+shadow late: RED shadow: 승인 기록 없는 예약 변경(12/10 14:00 KST) RESULT RED 
+shadow nohash: RED shadow: 로더에 기록된 본문 해시(0b17f02f…)가 없음 RESULT RED 
+shadow cron: RED shadow: 일정 다름(지금 CRON_TZ=Asia/Seoul 0 7 * * 2-6 / 기록 CRON_TZ=Asia/Seoul 10 8 * * 2-6) RESULT RED 
+shadow missing: RED shadow: 예약 목록에 없음(지워졌거나 목록을 다 못 읽음, trig_X) RESULT RED 
+shadow badbody: RED shadow: 본문 해시 다름(지금 73cb3858… / 기록 0b17f02f…) RESULT RED 
+room ok: RESULT OK 
+room off: RED room: 예약이 꺼져 있음 RESULT RED 
+room late: RED room: 승인 기록 없는 예약 변경(12/10 14:00 KST) RESULT RED 
+room nohash: RED room: 로더에 기록된 본문 해시(cb0f7e5e…)가 없음 RESULT RED 
+room cron: RED room: 일정 다름(지금 CRON_TZ=Asia/Seoul 0 7 * * 2-6 / 기록 CRON_TZ=Asia/Seoul 40 6 * * 2-6) RESULT RED 
+room missing: RED room: 예약 목록에 없음(지워졌거나 목록을 다 못 읽음, trig_X) RESULT RED 
+room badbody: RED room: 본문 해시 다름(지금 73cb3858… / 기록 cb0f7e5e…) RESULT RED 
