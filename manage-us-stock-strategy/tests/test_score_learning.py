@@ -24,6 +24,7 @@ sys.path.insert(0, str(SKILL_ROOT / "scripts"))
 
 import portfolio_review_journal as journal_module  # noqa: E402
 import score_decision_journal as scorer  # noqa: E402
+import journal_score_learning as learning_module  # noqa: E402
 
 
 def weekdays(start: str, count: int) -> list[str]:
@@ -1021,7 +1022,7 @@ class RobustnessTests(CliCase):
 
 class DayFailureTests(unittest.TestCase):
     def test_one_failing_day_is_an_error_of_that_day_only(self) -> None:
-        original = scorer._day_units
+        original = learning_module._day_units
 
         def flaky(day: str, *args: object) -> list:
             if day == S[11]:
@@ -1030,7 +1031,7 @@ class DayFailureTests(unittest.TestCase):
 
         odd = doc(10, {"AAA": sym()})
         odd["tickets"] = 7  # not a list: read as no ticket, never an exception
-        with mock.patch.object(scorer, "_day_units", side_effect=flaky):
+        with mock.patch.object(learning_module, "_day_units", side_effect=flaky):
             learning = learn([doc(10, {"AAA": sym()}), doc(20, {"AAA": sym()})])
         self.assertIn({"reason": "DAY_UNITS_FAILED:KeyError", "file": f"{S[11]}/decision.json"}, learning["errors"])
         self.assertEqual([unit["day"] for unit in units_of(learning, "AAA")], [S[21]])
