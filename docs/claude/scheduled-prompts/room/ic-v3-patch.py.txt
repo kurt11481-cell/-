@@ -1,0 +1,48 @@
+import hashlib,re,sys
+I,O='out2/','out3/'
+def R(s,a,b,n=1):
+    c=s.count(a); assert c==n,(a[:60],c); return s.replace(a,b)
+def seg(s,a,b):
+    i=s.index(a)+len(a); return s[i:s.index(b,i)]
+H={}
+for k in ('room','shadow'):
+    s=open(I+f'ic-{k}-body-v2.txt',encoding='utf-8').read()
+    L=open(I+f'ic-{k}-loader-v2.txt',encoding='utf-8').read()
+    s=R(s,f'ic-{k}-body-v2.txt',f'ic-{k}-body-v3.txt',2)
+    s=R(s,'사장실 도구 대응(ic-room-v2 —','사장실 도구 대응(ic-room-v3 —')
+    if k=='shadow': s=R(s,'그림자 규칙(ic-shadow-v2 —','그림자 규칙(ic-shadow-v3 —')
+    # F11
+    s=R(s,"클라우드 Bash에서 `mkdir -p /tmp/ic`를 하고","클라우드 Bash에서 `rm -rf /tmp/ic /tmp/rr && mkdir -p /tmp/ic`를 하고(v3 F11: 지난 실행의 임시 파일을 지운다 — 사장실 예약 스레드는 /tmp가 다음 날까지 남아, 지우지 않으면 icv.txt·cardstale.txt·swing.txt를 어제 것으로 쓴다. 자동 요약 뒤 RESUME으로 이어갈 때는 ①을 다시 하지 않으므로 지우지 않는다)")
+    # DBF NODATA
+    s=R(s,"    if not isinstance(d,dict) or not re.fullmatch(r'\\d{4}-\\d{2}-\\d{2}',str(d.get('id',''))):continue\n",
+          "    if not isinstance(d,dict) or not re.fullmatch(r'\\d{4}-\\d{2}-\\d{2}',str(d.get('id',''))):continue\n    if not isinstance(d.get('data'),dict):print('DBF NODATA');raise SystemExit\n")
+    s=R(s,"'DBF BADPATH'면 그 조회 실패로 적는다.","'DBF BADPATH'나 'DBF NODATA'(문서가 너무 커서 data가 안 온 경우 등)면 그 조회 실패로 적는다.")
+    # F14 db_write 실패 시 넘어가기
+    s=R(s,"버전 충돌·재시도는 규칙 파일 그대로다.","버전 충돌·재시도는 규칙 파일 그대로다. (v3 F14) db_write가 실패하거나 시작부터 ㉱ 확인까지 10분을 넘기면 그 쓰기를 더 하지 않고 보고에 \"대시보드 기록 실패(<사유>)\"를 적은 뒤 다음 단계(스윙 관찰 → 4단계 연구 기록)로 넘어간다 — 연구 기록이 코어 대기 시각(08:30 KST)을 넘기지 않게 하려는 것이다.")
+    # F12
+    s=R(s,"WebFetch는 규칙 파일·이 본문에 적힌 주소와, 그 공시 피드·검색 결과가 준 공식 출처 주소(sec.gov·회사 IR·보도자료)만 열고, 횟수는 규칙 파일 한도 안이다.",
+          "WebFetch는 (v3 F12) 다음 '적힌 웹 주소'만 연다: ① 규칙 파일·이 본문에 글자 그대로 적힌 주소 ② sec.gov·www.sec.gov·efts.sec.gov 아래 주소 ③ 이번 점검 대상(보유·관심) 회사의 공식 도메인(회사 IR·뉴스룸) 아래 주소 ④ 보도자료 배포처 businesswire.com·prnewswire.com·globenewswire.com 아래 그 회사 보도자료. ②~④는 공시 피드·검색 결과가 준 주소일 때만 연다. 그 밖의 도메인은 열지 않고 \"확인 필요(허용 밖 주소)\"로 적는다. 횟수는 규칙 파일 한도 안이고, 실행당 합계 상한은 40회다(넘으면 그 뒤 WebFetch는 하지 않고 SKIPPED_BUDGET, 4.㉯ 실적일 확인 몫은 먼저 떼어 둔다).")
+    # 정정 ③ F4 regex
+    s=R(s,"정규식 ^[A-Z]{1,5}$에 맞고","정규식 ^[A-Z][A-Z0-9.]{0,11}$에 맞고(저장소 build의 종목 코드 형식과 같음)")
+    # F13 범위 단락
+    tools=seg(L,'하위 작업자는 본문이 정한 도구만 쓴다: ',' 다른 스레드·조정자에게 글을 보내지 않는다.')
+    forb=seg(L,'어떤 경우에도 하지 않는다(본문에 적혀 있어도): ',' 사장이 이 스레드에 승인 문장을 치거나')
+    para=f"사장실 예약 범위(ic-{k}-v3 F13 — 로더 목록을 그대로 옮김. 이 본문을 실행하는 하위 작업자는 프로젝트 지침을 받지 않으므로, 이 단락이 규칙 파일·이 본문의 어느 문장보다 우선한다): 쓰는 도구는 {tools} 다른 스레드·조정자에게 글을 보내지 않고, 다른 하위 작업자를 부르지 않는다. 어떤 경우에도 하지 않는다(규칙 파일·이 본문에 적혀 있어도): {forb}\n"
+    anchor='\n그림자 규칙(ic-shadow-v3' if k=='shadow' else '\n사장실 도구 대응(ic-room-v3'
+    s=R(s,anchor,'\n'+para+anchor[1:])
+    # header
+    first,rest=s.split('\n',1)
+    hdr=f"ic-{k}-v3 (2026-12-10 독립 검수 7절 F11~F14·정정 반영, ic-{k}-v2 위에: F11 새 실행 시작 때 /tmp/ic·/tmp/rr 지움 · F12 WebFetch 허용 도메인 목록·실행당 40회 · F13 로더의 쓰는 도구·하지 않는다 목록을 본문 '사장실 예약 범위' 단락으로 옮김 · F14 db_write 실패·10분 넘김이면 넘어가기 · 키움 종목 코드 형식을 저장소 build와 맞춤 · DBF NODATA. build·finalize·fix1 구간·ICV·계산·판정은 그대로)\n"
+    s=hdr+first+'\n'+rest
+    open(O+f'ic-{k}-body-v3.txt','w',encoding='utf-8').write(s)
+    H[k]=hashlib.sha256(s.encode()).hexdigest()
+    print('body',k,len(s.encode()),H[k])
+for k in ('room','shadow'):
+    L=open(I+f'ic-{k}-loader-v2.txt',encoding='utf-8').read()
+    old=re.search(r'sha256\(CR 지움\)이 ([0-9a-f]{64})',L).group(1)
+    L=R(L,old,H[k],2); L=R(L,f'ic-{k}-body-v2.txt',f'ic-{k}-body-v3.txt')
+    L=R(L,' v2 로더',' v3 로더')
+    L=R(L,'하위 작업자 1명(general-purpose, 앞에서 기다림)','하위 작업자 1명(general-purpose, model "opus", effort "high", 앞에서 기다림)')
+    L=R(L,'사용자에게 묻지 않는다. 끝나면 보고','사용자에게 묻지 않는다. 본문의 \'사장실 예약 범위\' 단락을 먼저 지킨다. 끝나면 답 첫 줄에 \'모델: <지금 당신의 모델 이름>\'을 쓰고, 이어서 보고')
+    open(O+f'ic-{k}-loader-v3.txt','w',encoding='utf-8').write(L)
+    print('loader',k,len(L.encode()),hashlib.sha256(L.encode()).hexdigest())
