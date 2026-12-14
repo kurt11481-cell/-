@@ -53,3 +53,6 @@ NYSE 페이지의 다른 각주(*, **, ****)는 2026·2028 날짜에만 붙어 2
 3. 권한 자리 차례(duet-q4-recon 다음, 기한 12/15)가 오면 수동 경로 Builder·Judge로 반영.
 
 결론을 바꿀 조건: NYSE가 2027 일정을 고쳐 공지하거나, Nasdaq 원문이 위 표와 다르면 다시 대조한다.
+
+- **12/14 결정** — 12/05·12/14 재확인에서 Nasdaq 공식 2027 공지 없음(12/14: nasdaq.com 일정 503, nasdaqtrader 달력 주소 404로 넘어감, 제3자 달력만 NYSE와 같은 날짜). 사장 결정 카드 2026-12-14 11:02:57 KST '준비해 두고 12/28까지 대기'(카드 cmsg_0137MRzn9nuDvvQmVxm6WeX9XX6sGnbeiswXDp5W5GRWJP): 지시문 미리 준비, 공지 나오면 즉시 착수, 12/28까지 없으면 기본 처분(1/1부터 fail-closed 알림). 색인 cal-2027-wait-1214.
+- **12/14 Nasdaq 공지 확인** — 2026-12-14 11:1x KST(12/13 ET) 사장 PC 내장 브라우저로 nasdaq.com 일정 페이지에 2026·2027 표가 함께 올라온 것을 확인(2027 날짜 NYSE·Cboe와 같음, NYSE·Cboe도 같은 시각 재확인). 원문 기록 cal-2027-sources-20261214.md, 지시문 초안 cal-2027-builder-prompt.md(착수 승인 대기). nasdaqtrader 달력 주소는 404.
