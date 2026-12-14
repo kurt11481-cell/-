@@ -16,6 +16,7 @@ import io
 import re
 import sys
 import tarfile
+from pathlib import Path
 
 import gemini_room_common as common
 import gemini_room_gate as gate
@@ -197,13 +198,17 @@ def summary_line(result) -> str:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Unpack the Gemini room output disk (read as a file).")
     parser.add_argument("--job", required=True)
+    parser.add_argument("--disk-dir", default=None)
     args = parser.parse_args(argv)
+    if args.disk_dir is not None and not Path(args.disk_dir).is_absolute():
+        print("gemini-room-unpack job=%s status=DISK_DIR_INVALID" % args.job)
+        return 2
     try:
         cfg = common.load_config()
     except ValueError:
         print("gemini-room-unpack job=%s status=CONFIG_INVALID" % args.job)
         return 2
-    result = unpack(common.REPO_ROOT, cfg, args.job)
+    result = unpack(common.REPO_ROOT, cfg, args.job, disk_dir=args.disk_dir)
     print(summary_line(result))
     if result.get("status") != "OK":
         return 2

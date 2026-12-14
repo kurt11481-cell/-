@@ -1,0 +1,17 @@
+{
+  "schema": "gemini-room-up-config-1",
+  "windows_kst": [["10:30", "12:20"], ["12:50", "13:50"], ["14:30", "16:05"], ["17:40", "19:05"], ["20:00", "21:30"]],
+  "min_free_mb": 3072,
+  "vm_max_memory_mb": 2048,
+  "switch_alias": "vEthernet (Default Switch)",
+  "switch_name": "Default Switch",
+  "acl_deny": [["10.0.0.0/8", 100], ["172.16.0.0/12", 101], ["192.168.0.0/16", 102], ["169.254.0.0/16", 103],
+               ["fe80::/10", 110], ["fc00::/7", 111]],
+  "acl_allow": {"dns": [53, 200], "dhcp": [67, 199]},
+  "firewall_rules": ["gemini-room-block-tcp", "gemini-room-block-udp"],
+  "poll_seconds": 20,
+  "window_margin_minutes": 15,
+  "stale_extra_minutes": 30,
+  "pack_max_age_minutes": 180,
+  "pack_json_max_bytes": 65536
+}
