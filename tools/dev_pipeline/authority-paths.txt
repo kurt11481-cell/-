@@ -66,3 +66,11 @@ manage-us-stock-strategy/schemas/auto-core-*.schema.json
 
 # Fund constitution, top document (user decision 2026-11-01; docs/claude/top-guideline-review-2026-11-01.md sections 10-11)
 docs/claude/constitution-v*.md
+
+# Gemini room launcher, run by an elevated Windows task (groom-up, 2026-12-14)
+manage-us-stock-strategy/scripts/gemini_room_up.py
+manage-us-stock-strategy/scripts/gemini_room_common.py
+manage-us-stock-strategy/scripts/register_gemini_room_task.ps1
+manage-us-stock-strategy/assets/gemini-room-config.json
+manage-us-stock-strategy/assets/gemini-room-up-config.json
+manage-us-stock-strategy/tests/test_gemini_room_up.py
