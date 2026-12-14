@@ -2,11 +2,11 @@
 
 - 걸음: 큰 일 세 걸음 중 ② 구현(Opus · high). 설계 원문 = gemini-collab-redesign-2026-12-14.md 5-0·5-0-1·5-0-2·5-0-3절, 조건 = gemini-workroom-xreview3-2026-12-14.md C1~C8, 실측 = gemini-workroom-measure-2026-12-14.md 10~13절, 허용 명단 = gemini-share-manifest-draft-2026-12-14.md(29개).
 - 근거 승인(원문 확인: active-decisions.md 250행 `gemini-collab-1214` 덧붙임 16:32): 사장 카드 16:32:46 '개발 시작(개발 큐 3건 한도)' = 넣기·띄우기·꺼내기 지시문 작성·개발 큐 등록까지. 16:32:49 '29개 승인' = 허용 명단.
-- 이 문서가 하지 않는 것: 켜기(방에 회사 파일을 넣는 첫 실제 작업), 띄우기를 관리자 권한으로 돌리는 방법 확정(카드로 따로), 사전 등록 고정, 예약 변경, 방 설정 변경.
+- 이 문서가 하지 않는 것: 켜기(방에 회사 파일을 넣는 첫 실제 작업), 띄우기 관리자 방법의 권한 승인(K3 — 방법은 17:16 카드로 ㉢ 결정, 3-1절), 사전 등록 고정, 예약 변경, 방 설정 변경.
 
 ## 0. 결론
 
-**방 쪽 프로그램을 5개 모듈로 나누고, 개발 큐 2건(+예비 1건)으로 만든다. 첫째(groom-io: 넣기·꺼내기·나온 뒤 검사·방 안 실행기)는 관리자 권한이 없는 순수 파이썬이라 지금 올린다. 둘째(groom-up: 띄우기)는 Hyper-V 관리자 명령을 부르므로 Opus · xhigh 교차 검토와 '관리자 권한으로 돌리는 방법' 사장 카드 뒤에 올린다.**
+**방 쪽 프로그램을 5개 모듈로 나누고, 개발 큐 2건(+예비 1건)으로 만든다. 첫째(groom-io: 넣기·꺼내기·나온 뒤 검사·방 안 실행기)는 관리자 권한이 없는 순수 파이썬이라 지금 올린다. 둘째(groom-up: 띄우기)는 Hyper-V 관리자 명령을 부르므로 관리자 예약 작업(㉢, 사장 카드 17:16)으로 돌리므로 Opus · xhigh 교차 검토와 권한 승인(K3) 뒤에 올린다.**
 
 ```
 회사PC                                                 작업방(가상 PC)
@@ -52,7 +52,7 @@
 
 확장(지침 8절 ②): 방을 늘리면 설정에 방 하나 더(vm_name·디스크), 일 종류를 늘리면 작업 명세 `kind`와 gate의 허용 규칙 한 줄. 문 규격(tar 디스크 + pack/gate 기록)은 하나로 둔다.
 
-## 3. 띄우기를 관리자 권한으로 돌리는 방법 — 사장 카드로 정할 것
+## 3. 띄우기를 관리자 권한으로 돌리는 방법 — 사장 결정 ㉢
 
 Hyper-V 명령(Restore-VMCheckpoint·Start-VM·ACL·디스크 붙이기)은 관리자다.
 
@@ -62,7 +62,20 @@ Hyper-V 명령(Restore-VMCheckpoint·Start-VM·ACL·디스크 붙이기)은 관�
 | ㉡ 사장 계정을 'Hyper-V Administrators' 묶음에 넣기 | 관리자 창 없이 띄우기 | 손 0 | 사장 계정으로 도는 모든 프로그램(개발 큐 Builder 포함)이 방 ACL을 지울 수 있다 → B1(사내망 차단)이 약해짐. 권하지 않음 |
 | ㉢ 관리자 예약 작업(가장 높은 권한) 등록 | 자동 | 손 0 | 저장소 코드를 관리자로 상시 실행 = 권한 일. 띄우기 파일을 authority-paths에 넣는 수동 경로(tools/ 변경) + K3 + Opus xhigh 검토가 먼저. 시범 통과 뒤 따로 카드 |
 
-권장 ㉠: 시범은 3건뿐이고, 손 1번으로 권한 일(K3)을 피한다.
+처음 권장은 ㉠이었다(시범 3건뿐, 손 1번으로 권한 일을 피함). 사장은 17:11 "자동화 측면에서 가장 합리적인 방법은?", 17:15 "실행마다 관리자 창 한줄 방법과 관리자 예약 작업을 비교해줘"를 묻고 ㉢을 골랐다.
+
+### 3-1. 사장 결정과 바뀌는 것
+
+- 결정: 2026-12-14 17:16:57 KST 사장 결정 카드(cmsg_0137MRzn9nuDvvQmVxm6WeX9Cjk8W5ew1zWkvCPthjfHWL, 질문 '작업방 띄우기를 관리자 권한으로 어떻게 돌릴까요?', 고른 안 '관리자 예약 작업(나중)', 누른 계정 user_01KuMGKfZu1SBYxtMmg4vAiH). 이 카드는 방법 선택이며 권한 승인(K3)·병합 승인이 아니다.
+- 읽은 뜻(17:17 스레드에 알림): 시범도 예약이 준비된 뒤 시작한다(㉠ 손 실행 없음). 다르면 사장 말로 바로잡는다.
+- ① 범위: groom-up에 등록 스크립트 `register_gemini_room_task.ps1`(새 파일)과 `--job auto`(허용 시간대에 새 pack이 없으면 아무것도 바꾸지 않고 `NO_JOB`)가 더해진다. 등록은 Builder가 아니라 사장이 관리자 창에서 설치 때 1번 한다.
+- ② 회사의 첫 '가장 높은 권한' 작업: 지금 Windows 작업은 모두 `-RunLevel Limited`·`-LogonType Interactive`(register_auto_core_task.ps1:92, tools/register-dev-tasks.ps1:127). 새 작업은 `-RunLevel Highest`·`Interactive`(사장 로그인 중에만, 비밀번호 저장 없음)로 하고, 시스템 계정은 쓰지 않는 쪽을 기본으로 둔다(확정은 xhigh 검토).
+- ③ 실행 파일 고정: 작업은 저장소 파일을 직접 돌리지 않는다. 관리자·시스템만 쓰는 폴더의 사본과 해시표를 쓰고, 실행 때마다 사본 해시를 대조한다. 코드가 바뀌면 사장이 관리자 창에서 '설치 한 줄' 1번(복사·대조·다시 등록).
+- ④ python: 작업이 부르는 python.exe도 사용자가 쓸 수 없는 폴더여야 한다(사용자가 python을 바꾸면 관리자 권한을 얻음). 지금 설치 위치는 확인 필요 — 해결 전에는 등록하지 않는다(7절).
+- ⑤ 권한 경로: 띄우기 파일·등록 스크립트를 `tools/dev_pipeline/authority-paths.txt`에 넣는 줄(보호 경로, 사장 손) 또는 CLAUDE.md 85행 수동 경로. CLAUDE.md 85행 K3 목록(주문 단계·주문 도구·한도·승인 상품·대조 불변식·킬 스위치)에 '상시 관리자 실행'이 글자로 있지는 않다 — 이 설계는 보수적으로 권한 일로 본다. 분류와 경로 확정은 xhigh 검토.
+- ⑥ 세 고리: 넣기(일반 권한) → 띄우기(관리자 예약) → 꺼내기·검사(일반 권한). 넣기·꺼내기를 누가 부르는지(일반 권한 Windows 작업 추가 또는 사장실)와 실패 알림을 어디에 붙일지(결과 모음·host-status)는 xhigh 검토에서 정하고, 그 전까지 연결표에 끊김으로 둔다.
+- 결정 기록(CLAUDE.md 85행 카드 조건): 2026-12-14 19:48:16 KST 사장 결정 카드 cmsg_0137MRzn9nuDvvQmVxm6WeX97oCX6UUz7tXMFuD9wehwr3, 제안 id groom-up-k3-1214, 고른 안 '승인하고 큐에 올리기', 누른 계정 user_01KuMGKfZu1SBYxtMmg4vAiH(프로젝트 소유자) — 범위: groom-up(class authority, 지시문 md5 3f32cfce) 개발 큐 등록까지. 병합(-ApproveAuthority)·P1 권한 경로·설치 한 줄·켜기는 각각 따로.
+- ⑦ 남는 관리자 창(사장 손): 큐 전 읽기 틀 4개 실제 응답 받기 1번, M2 디스크 만들기 1번, 병합 뒤 설치 한 줄 1번(코드가 바뀔 때마다 1번).
 
 ## 4. 첫 실제 작업 전에 끝낼 것 (순서)
 
@@ -74,27 +87,48 @@ M2 사장 관리자 창 1번: New-VHD -Fixed 2개(C:\gemini-room\disks\in.vhdx 3
    ▼
 M3 방 정비(향상된 세션 잠깐 켬): 시동 줄 1번 넣기, agy 옵션 확인(--dangerously-skip-permissions·--print-timeout, 1.5.30에서) → 끔 → 지점 clean-room-v1 → 향상된 세션 끔
    ▼
-groom-up: Opus xhigh 교차 검토(새 스레드) + 관리자 방법 카드 → 개발 큐 → 병합
+groom-up(㉢): 관리자 창 읽기 틀 4개 실제 응답 → Opus xhigh 교차 검토(새 스레드) → 권한 승인(K3) 카드 → authority-paths 줄(사장 손) 또는 수동 경로 → 개발 큐 → 사장 병합(-ApproveAuthority) → 관리자 창 설치 한 줄(사본·해시·작업 등록)
    ▼
-V5 회사PC 재부팅 뒤 띄우기 '빈 작업'(파일 0개, "hello.txt 쓰기") 1번 = 허용 2줄 자동 다시 넣기 확인 + S6 다시(방이 바로가기를 만들게 해 꺼내기가 거르는지)
+V5 회사PC 재부팅 뒤 예약 작업으로 띄우기 '빈 작업'(파일 0개, "hello.txt 쓰기") 1번 = 허용 2줄 자동 다시 넣기 확인 + S6 다시(방이 바로가기를 만들게 해 꺼내기가 거르는지)
    ▼
 사전 등록(판정 잣대·시범 3건 견주기) 고정 → 켜기 카드(C8 문구) → 시범 1건
 ```
 
-방 안 시동 줄(M3에서 1번, 방 안 `sudo` — 정비 중에만 붙여넣기 허용):
+방 안 시동 줄(M3에서 넣음, 2026-12-14 18:52 KST — 처음 안의 `ExecStart` 한 줄짜리는 systemd `$` 풀이·여러 장치 일치를 피하려고 작은 스크립트로 바꿈):
 
 ```
-/etc/systemd/system/groom.service
+/usr/local/sbin/groom-boot (root 소유, 755)
+#!/bin/sh
+D=$(lsblk -bdnpo NAME,SIZE | awk '$2==33554432{print $1}')
+[ -n "$D" ] || exit 0
+[ "$(printf '%s\n' "$D" | grep -c .)" -eq 1 ] || exit 0
+rm -rf /run/groom
+mkdir -p /run/groom
+tar -xf "$D" -C /run/groom run.sh || exit 0
+exec sh /run/groom/run.sh "$D"
+
+/etc/systemd/system/groom.service (enabled)
 [Unit]
 Description=groom
-After=local-fs.target network-online.target
+Wants=network-online.target
+After=network-online.target local-fs.target
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'D=$(lsblk -bdnpo NAME,SIZE | awk "\\$2==33554432{print \\$1}"); [ -n "$D" ] || exit 0; rm -rf /run/groom; mkdir -p /run/groom; tar -xf "$D" -C /run/groom run.sh && exec sh /run/groom/run.sh "$D"'
+TimeoutStartSec=infinity
+ExecStart=/usr/local/sbin/groom-boot
 [Install]
 WantedBy=multi-user.target
 ```
-(`systemctl enable groom` — 입력 디스크가 없으면 아무것도 안 함. 정확한 글자는 M3 때 사장실이 방 안 결과로 확인 필요.)
+
+### 4-1. M2·M3 실측 기록 (2026-12-14 18:36~18:53 KST, 사장 손, 이 스레드가 결과를 읽음)
+
+- groom-io 병합: 18:36 사장 "병합 완료", `workspace/outputs/dev-runs/LATEST.json` line `DEV-MERGE groom-io MERGED sha=5e1f049b mode=ff`(merged_at 09:36:33Z). 실행 기록: Judge 2회차 PASS, 전체 시험 새 실패 0, 4,924→5,001.
+- M2 디스크: `C:\gemini-room\out\m2-vhd.txt` — in.vhdx VHDX Fixed Size 33554432 FileSize 37748736, out.vhdx Size 50331648 FileSize 71303168, 둘 다 LogicalSectorSize 512·PhysicalSectorSize 4096(Get-VHD BlockSize 칸은 0으로 표시). 일반 창 `gemini_room_pack.py --job m2check --check-disks` → `m2-check.txt`: in OK offset 4194304 length 33554432, out OK offset 4194304 length 50331648, status OK(데이터 자리가 한 줄로 이어짐 — 7절 첫 조건 해당 없음).
+- M3-2 방 안 읽기(사장 붙여 넣은 출력 18:41): 방 사용자 이름이 이미 `room`(uid 1000, HOME /home/room) → 새 사용자 불필요. agy = /home/room/.local/bin/agy 1.5.30. 로그인 = 파일 `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`(597B, 내용 안 읽음) — 키링 아님. `room`은 sudo·lxd 묶음에 들어 있음(lxd는 비밀번호 없이 방 안 root가 되는 길). 방 안 root도 회사PC ACL은 못 바꾸고 산출물은 어차피 믿지 않지만, 깊이 방어로 빼는 안을 groom-up xhigh 검토에 넣는다. 디스크: /dev/sda 12GB + snap loop들(32MB·48MB와 같은 크기 없음). tar 1.34, systemd 249.
+- M3-3 화면 없는 agy(18:49): `/usr/local/bin/agy` → `/home/room/.local/bin/agy` 연결 후 `sudo env -i PATH=… runuser -u room -- timeout 300 agy -p "<hello.txt 만들기>" --dangerously-skip-permissions --output-format text --print-timeout 4m < /dev/null` → `DONE`, rc=0, hello.txt 2B. 방 안 실행기와 같은 조건(환경 비움·입력 없음·room)에서 묻지 않고 도구 사용 = 통과. 7절 둘째 조건 해당 없음.
+- M3-4 시동 줄(18:52): 위 글 그대로 넣음, `enabled`, 입력 디스크 없이 `systemctl start groom` → status=0/SUCCESS 바로 끝.
+- M3-5(18:53): `sudo poweroff` 뒤 Off에서 `Checkpoint-VM clean-room-v1`, `Set-VMHost -EnableEnhancedSessionMode $false`. `C:\gemini-room\out\m3-done.txt`: 지점 3개(자동 검사점 15:03:53, clean-login 16:12:25, clean-room-v1 18:53:37, 모두 Standard), EnableEnhancedSessionMode False, State Off, AutomaticCheckpointsEnabled False, MemoryMaximum 2147483648.
+- 남은 것: 입력 디스크를 붙인 실제 부팅(시동 줄 → run.sh → 결과 디스크 → 꺼짐)은 아직 안 함 — groom-up(띄우기) 뒤 V5 빈 작업이 첫 확인. 15:03 자동 검사점은 쓰지 않음(지우기는 사장 손, 급하지 않음).
 
 ## 5. 연결표 (지침 8절)
 
@@ -115,11 +149,11 @@ WantedBy=multi-user.target
 ## 7. 결론을 바꿀 조건
 
 - M2에서 New-VHD -Fixed가 만든 VHDX의 데이터 블록이 한 줄로 이어지지 않음 → 넣기·꺼내기의 VHDX 읽기를 블록 표 따라가기로 고치는 예비 1건.
-- M3에서 agy가 `--dangerously-skip-permissions`로도 도구 확인을 묻거나 print 모드에서 도구를 못 씀 → 방 안 실행기의 agy 줄만 고침(설정 값).
+- (M3-3에서 통과 18:49) agy 판이 바뀌어 `--dangerously-skip-permissions`로도 도구 확인을 묻거나 print 모드에서 도구를 못 씀 → 방 안 실행기의 agy 줄만 고침(설정 값). agy는 스스로 업데이트하므로(~/.gemini/antigravity-cli/updater) 지점을 새로 만들 때마다 다시 잰다.
 - 2GB 방에서 agy 작업이 40분 안에 끝나지 않음 → 시간 한도·시간대 다시.
-- python이 사용자 쓰기 가능 폴더에 설치돼 있음(확인 필요) → ㉠의 해시 고정이 python 자체는 못 지킴. xhigh 검토에서 관리자 전용 python 또는 다른 길을 정한다.
+- python이 사용자 쓰기 가능 폴더에 설치돼 있음(확인 필요) → 사본 해시 고정이 python 자체는 못 지킴. xhigh 검토에서 관리자 전용 python 또는 다른 길을 정하고, 정해지기 전에는 관리자 예약 작업을 등록하지 않는다.
 
 ## 8. 재검토 기록
 
 - [등급 A] 조언(Fable · high) 1번, 2026-12-14 KST — 결론 바뀜 7(소스 계약 자기모순, CRLF, unpack 번호 이름 저장, 판정 속이기 글자, 띄우기 설정 분리·agy 옵션 설정화, 관리자 줄 빈틈·꺼내기 일반 권한, 되돌린 뒤 재확인) · 정정 1(지시문이 읽을 문서 _pending·연결표 6칸)+작은 정정 다수 · 미반영 0. 띄우기(groom-up)는 큐 전에 Opus · xhigh 교차 검토(새 스레드).
-- 사장이 ㉡·㉢을 고름 → groom-up 지시문의 '실행 방식' 절과 권한 검토 범위가 바뀜(㉢은 K3).
+- 2026-12-14 17:16:57 KST 사장 카드 ㉢ → 1·3-1·4·7절과 groom-up 초안(범위·실행 방식·연결표) 고침. 조언 생략(이유: 방법 선택 기록과 순서 정리이며, 고친 초안은 큐 전 Opus · xhigh 교차 검토가 통째로 본다).
