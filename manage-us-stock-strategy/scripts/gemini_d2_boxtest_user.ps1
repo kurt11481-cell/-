@@ -4,7 +4,8 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File C:\gemini-d2-bin\app\manage-us-stock-strategy\scripts\gemini_d2_boxtest_user.ps1
 # Steps: account check (the Gemini account, not elevated) -> argument file from bin (fixed path, path prefix checks)
 # -> its own one-time S4U task (no stored credential, limited, 10 minute limit); when that task cannot be registered
-# or leaves no result, the line is printed and the same test runs once more as an Interactive task -> verdict lines
+# or started, or leaves no result, the line (with the error text) is printed and the same test runs once more as an
+# Interactive task -> verdict lines
 # -> account boundary lines -> task removed (finally). It writes nothing outside its result folder and runs no
 # elevated command.
 
@@ -39,10 +40,23 @@ function New-BoxAction([string]$OutDir) {
     return New-ScheduledTaskAction -Execute $ArgData.python -Argument $argText -WorkingDirectory $BinRoot
 }
 
+function Format-TaskError($ErrorRecord) {
+    # 'hr=0x<8 hex> msg=<message on one line>' and, for a CimException, ' native=<NativeErrorCode>/<StatusCode>'
+    $exception = $ErrorRecord.Exception
+    $text = 'hr=0x' + ('{0:X8}' -f $exception.HResult)
+    $message = ([string]$exception.Message) -replace '[\r\n]+', ' '
+    $text = $text + ' msg=' + $message.Trim()
+    $native = @()
+    foreach ($name in @('NativeErrorCode', 'StatusCode')) {
+        if ($exception.PSObject.Properties[$name] -and $null -ne $exception.$name) { $native += [string]$exception.$name }
+    }
+    if ($native.Count -gt 0) { $text = $text + ' native=' + ($native -join '/') }
+    return $text
+}
+
 function Wait-BoxResult([string]$ResultPath) {
-    # Start the registered task and wait: a result file ends the wait; a task not Running after 30 seconds ends it;
+    # Wait for the started task: a result file ends the wait; a task not Running after 30 seconds ends it;
     # 10 minutes at most. Returns the parsed result or $null.
-    Start-ScheduledTask -TaskName $TaskName
     $started = Get-Date
     $deadline = $started.AddMinutes(10)
     while ((Get-Date) -lt $deadline) {
@@ -61,7 +75,7 @@ function Wait-BoxResult([string]$ResultPath) {
 
 function Get-LastResult {
     $info = Get-ScheduledTaskInfo -TaskName $TaskName -ErrorAction SilentlyContinue
-    if ($info) { return [string]$info.LastTaskResult }
+    if ($info) { return ([string]$info.LastTaskResult + ' hex=0x' + ('{0:X8}' -f $info.LastTaskResult)) }
     return 'none'
 }
 
@@ -103,9 +117,18 @@ try {
         Register-ScheduledTask -TaskName $TaskName -Action (New-BoxAction $outDir) -Principal $taskPrincipal -Settings $settings | Out-Null
         $registered = $true
     } catch {
-        Write-Output ('S4U_REGISTER_FAILED hr=0x' + ('{0:X8}' -f $_.Exception.HResult))
+        Write-Output ('S4U_REGISTER_FAILED ' + (Format-TaskError $_))
     }
+    $s4uStarted = $false
     if ($registered) {
+        try {
+            Start-ScheduledTask -TaskName $TaskName
+            $s4uStarted = $true
+        } catch {
+            Write-Output ('S4U_START_FAILED ' + (Format-TaskError $_))
+        }
+    }
+    if ($s4uStarted) {
         $result = Wait-BoxResult (Join-Path $outDir $ArgData.result_name)
         if ($null -eq $result) { Write-Output ('S4U_NO_RESULT LastTaskResult=' + (Get-LastResult)) }
         else { $logon = 'S4U' }
@@ -118,6 +141,7 @@ try {
         $outDir = $outDir + '-i'
         $taskPrincipal = New-ScheduledTaskPrincipal -UserId $Me -LogonType Interactive -RunLevel Limited
         Register-ScheduledTask -TaskName $TaskName -Action (New-BoxAction $outDir) -Principal $taskPrincipal -Settings $settings | Out-Null
+        Start-ScheduledTask -TaskName $TaskName
         $result = Wait-BoxResult (Join-Path $outDir $ArgData.result_name)
         if ($null -eq $result) {
             Write-Output 'NO_RESULT'
