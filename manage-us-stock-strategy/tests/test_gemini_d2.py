@@ -1181,6 +1181,32 @@ class D2FixUsageTests(D2Case):
         self.assertIn("USAGE_FAILED", self.d.codes())
         self.assertEqual(self.d.latches(), ["NOT_LOW"])
 
+    def test_latch_survives_when_usage_write_and_its_log_both_fail(self):
+        (self.d.state / dr.USAGE_DATE_FILE).unlink()
+        self.d.b.cfg.agy_runner = outcome_runner("NOT_LOW", gw.RID_MEDIUM, usage_only=True,
+                                                 fallback=self.d.b.cfg.agy_runner)
+        self.d.put_in("d2-20261224-01")
+        real_write = dc.write_bytes
+        real_log = self.d.rt.log
+        seen = []
+
+        def write(path, data):
+            if Path(path).name == dc.USAGE_NAME:
+                seen.append(dr.active_latches(self.d.rt, None))
+                raise OSError("disk full")
+            return real_write(path, data)
+
+        def log(now, code, detail=None):
+            if code == "USAGE_FAILED":
+                raise OSError("log disk full")
+            return real_log(now, code, detail)
+
+        with mock.patch.object(dc, "write_bytes", write), mock.patch.object(self.d.rt, "log", log):
+            self.assertEqual(dr.main([], rt=self.d.rt), 4)
+        self.assertEqual(seen, [["NOT_LOW"]])  # on disk before the usage.json write
+        self.assertEqual(self.d.latches(), ["NOT_LOW"])
+        self.assertFalse((self.d.share_out / "d2-20261224-01").exists())  # nothing sent in that run
+
 
 class D2FixPreflightGroupTests(D2Case):
     """F7 (N2): --preflight prints group=OK|MISSING|UNKNOWN; not a gate."""

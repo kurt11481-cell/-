@@ -689,10 +689,11 @@ def integrity_latch(outcome):
 
 def daily_usage(rt, now):
     """agy usage --json once a day, on the same restricted child; any failure is logged and the run goes on. A
-    NOT_LOW or NOT_RESTRICTED child latches like a job child; that latch is written outside the broad except."""
+    NOT_LOW or NOT_RESTRICTED child latches like a job child; that latch is written outside the broad except, right
+    after the child outcome is known and before usage.json and any USAGE_FAILED log (gemini-d2fix judge fix 1)."""
     marker = rt.state_dir / USAGE_DATE_FILE
     today = now.strftime("%Y%m%d")
-    seen = []
+    outcome = None
     try:
         if marker.exists() and marker.read_text(encoding="ascii").strip() == today:
             return
@@ -700,7 +701,14 @@ def daily_usage(rt, now):
         job_dir, _tmp, env = gw.prepare_sandbox(rt.cfg, USAGE_SANDBOX, None)
         outcome = gw.run_child(rt.cfg, list(rt.cfg.launcher) + ["usage", "--json"], job_dir, env, b"",
                                USAGE_TIMEOUT_SECONDS)
-        seen.append(outcome)
+    except Exception as exc:
+        rt.log(now, "USAGE_FAILED", type(exc).__name__)
+    if outcome is None:
+        return
+    latch = integrity_latch(outcome)
+    if latch:
+        add_latch(rt, now, latch)
+    try:
         try:
             usage = json.loads(outcome.stdout.decode("utf-8"))
         except ValueError:
@@ -710,9 +718,6 @@ def daily_usage(rt, now):
         dc.write_bytes(rt.share_out / dc.RUNNER_DIR / dc.USAGE_NAME, dc.json_bytes(body))
     except Exception as exc:
         rt.log(now, "USAGE_FAILED", type(exc).__name__)
-    latch = integrity_latch(seen[0]) if seen else None
-    if latch:
-        add_latch(rt, now, latch)
 
 
 def archive_old(rt, now):

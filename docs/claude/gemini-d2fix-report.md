@@ -87,3 +87,23 @@ OK
 - R6(넣기 IN_EXISTS 반복)·archive_old 범위·prev 5개 한도·N6: 지시문 F10 '손대지 않음'.
 - 지시문과 다르게 한 것: F1 시험의 '깨끗한 실패 = 걸쇠 없음'은 out 쓰는 순간 기준으로 단언했다. finish가 OSError를 내면 F2가 CHECK_FAILED를 더하므로 실행 뒤 걸쇠 목록은 ['CHECK_FAILED']다(F1·F2를 함께 만족시키는 유일한 뜻).
 - 병합·재등록: 사장 PowerShell 몫(이 Builder는 커밋 1개만).
+
+## 고침 차례 1 (Judge FAIL)
+
+Judge 보고 13번 FAIL(F4 usage 자식 걸쇠가 usage.json 쓰기·USAGE_FAILED 로그보다 늦음)만 고침. Judge 4절 권고 A·B는 범위 밖(손대지 않음).
+
+바뀐 줄 (manage-us-stock-strategy/scripts/gemini_d2_runner.py, `daily_usage`):
+- 692~693: docstring에 순서(자식 결과 직후, usage.json·USAGE_FAILED 로그 전) 한 줄 더함.
+- 696: `seen = []` → `outcome = None`.
+- 697~705: 첫 try = 표시 파일·모래상자·자식 실행만. 실패면 USAGE_FAILED 로그(자식 결과 없음 → 걸쇠 없음, 옛 판과 같음).
+- 706~710: try **밖**에서 `if outcome is None: return` → `latch = integrity_latch(outcome)` → `add_latch(rt, now, latch)`. 판정 규칙(`integrity_latch`, NOT_LOW·NOT_RESTRICTED)은 그대로.
+- 711~720: 둘째 try = usage.json 내용 만들기·쓰기, 실패면 USAGE_FAILED 로그. 옛 713~715(뒤쪽 걸쇠)는 지움.
+
+새 시험 (manage-us-stock-strategy/tests/test_gemini_d2.py:1184) `D2FixUsageTests.test_latch_survives_when_usage_write_and_its_log_both_fail`: 가짜 usage 자식 NOT_LOW, usage.json 쓰기와 USAGE_FAILED 로그 쓰기가 함께 실패 → main 종료 4, usage.json을 쓰는 순간 걸쇠 파일 = ['NOT_LOW'], 실행 뒤 걸쇠 = ['NOT_LOW'], 넣어 둔 일감 d2-20261224-01의 out 폴더 없음(보냄 0). 이 시험은 커밋 8142530의 runner로 돌리면 실패, 고친 runner로는 통과(이 세션에서 확인).
+
+다섯 시험 명령 (2026-12-16 KST, 작업 트리 루트, 모두 종료 코드 0):
+- `test_gemini_d2.py`: Ran 84 tests in 42.245s / OK
+- `test_gemini_d2_box*`: Ran 71 tests in 4.766s / OK
+- `test_gemini_worker.py`: Ran 631 tests in 651.533s / OK
+- `test_dev_pipeline.py`: Ran 174 tests in 201.312s / OK
+- `test_language_contract.py`: Ran 2 tests in 0.023s / OK
