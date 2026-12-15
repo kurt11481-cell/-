@@ -224,7 +224,9 @@ class F1PacketAndKindTests(D2Case):
                               entry["places"], entry["prev_id"], entry["starred"]),
                              (grade, model, minutes, chars, places, prev, starred), kind)
             self.assertEqual(entry["hard_timeout_s"], minutes * 60 + 300)
-        self.assertEqual(KINDS["pub_summary"]["input"], "공개 파일·외부자료 캐시")
+        # gemini-d2fix F10a: the same input text, written as escapes (test files stay ASCII)
+        self.assertEqual(KINDS["pub_summary"]["input"],
+                         "\uacf5\uac1c \ud30c\uc77c\u00b7\uc678\ubd80\uc790\ub8cc \uce90\uc2dc")
         for tool_kind in ("public_calc", "web_scout", "code_draft"):  # 2nd edition 11: next piece
             self.assertNotIn(tool_kind, KINDS)
 
@@ -536,6 +538,50 @@ class F7ToolTests(D2Case):
                 bench, meta = self.run_failed(how, "tool_blocked2", pre_skip=1)
                 self.assertEqual(meta["hook_status"], "HOOK_COUNT_UNDER")
                 self.assert_latched_and_next_not_sent(bench, meta, worker_status)
+
+    def test_hook_mismatch_on_auth_and_no_result_and_hooks_file_changed_latches_tool_ran(self):
+        # gemini-d2fix F6 (N5): the same hook rule on the AUTH and NO_RESULT paths, and a changed hooks file
+        original = gw.run_child
+
+        def auth(cfg, argv, cwd, env, payload, timeout):
+            out = original(cfg, argv, cwd, env, payload, timeout)
+            return out._replace(stderr=out.stderr + b"\nauthentication required\n")
+
+        def no_result(cfg, argv, cwd, env, payload, timeout):
+            out = original(cfg, argv, cwd, env, payload, timeout)
+            kept = [line for line in out.stdout.splitlines() if b'"result"' not in line]
+            return out._replace(stdout=b"\n".join(kept) + b"\n")
+
+        for name, wrapper, worker_status in (("auth", auth, "AUTH"), ("no_result", no_result, "NO_RESULT")):
+            with self.subTest(path=name):
+                with mock.patch.object(gw, "run_child", wrapper):
+                    bench, meta = self.run_failed("exit", "tool_blocked2", pre_skip=1)
+                self.assertEqual(meta["hook_status"], "HOOK_COUNT_UNDER")
+                self.assert_latched_and_next_not_sent(bench, meta, worker_status)
+        real_checks = gw.run_hook_checks
+
+        def hooks_changed(cfg, job_dir, nonce, outcome, parsed):
+            hooks, _ok, after, stderr_hook = real_checks(cfg, job_dir, nonce, outcome, parsed)
+            return hooks, False, after, stderr_hook
+
+        with mock.patch.object(gw, "run_hook_checks", hooks_changed):
+            bench, meta = self.run_failed("exit", "ok")
+        self.assert_latched_and_next_not_sent(bench, meta, "EXIT_NONZERO")
+
+    def test_settings_or_agent_file_changed_on_failed_paths_latches_tool_ran(self):
+        # gemini-d2fix F5 (N4): a changed settings or agent file latches whatever the status
+        bad_settings = {"ok": False, "reason": "TOOLPERMISSION", "keys": None, "agent_mode": None}
+        for how, worker_status in (("exit", "EXIT_NONZERO"), ("timeout", "TIMEOUT")):
+            for what in ("settings", "agent"):
+                with self.subTest(how=how, what=what):
+                    target = ("check_settings_after", lambda cfg: dict(bad_settings)) if what == "settings" else \
+                        ("check_agent_after", lambda cfg, agent: (False, "AGENT_CHANGED"))
+                    with mock.patch.object(gw, target[0], target[1]):
+                        bench, meta = self.run_failed(how, "ok")
+                    self.assertEqual((meta["settings_after_ok"], meta["agent_after_ok"]),
+                                     (what != "settings", what != "agent"))
+                    self.assertEqual(meta["latched"], "TOOL_RAN")
+                    self.assert_latched_and_next_not_sent(bench, meta, worker_status)
 
     def test_permission_mode_not_strict_on_timeout_and_nonzero_exit_latches_tool_ran(self):
         # Judge FAIL fix: a permission mode other than strict latches whatever the status
@@ -945,6 +991,321 @@ class F11RegisterTextTests(unittest.TestCase):
         admin = BOX_ADMIN_PS1.read_text(encoding="utf-8")
         self.assertNotIn("SeBatchLogonRight", admin)
         self.assertNotIn("::Grant(", admin)
+
+
+# ---------------------------------------------------------------- gemini-d2fix (Judge 2 N1-N5, R7, R8, R10)
+
+def outcome_runner(state, rid, exit_code=None, stdout=b"", usage_only=False, fallback=None):
+    """A fake agy runner giving one fixed Outcome (usage_only: only for the usage call, else the bench runner)."""
+    calls = []
+
+    def runner(cfg, argv, cwd, env, payload, timeout):
+        calls.append(list(argv))
+        if usage_only and "usage" not in argv:
+            return fallback(cfg, argv, cwd, env, payload, timeout)
+        return gw.Outcome(False, False, exit_code, stdout, b"", rid, state)
+
+    runner.calls = calls
+    return runner
+
+
+class D2FixLatchOrderTests(D2Case):
+    """F1 (N1): the latch is on disk before any out write; F2: an exception after RUNNING latches CHECK_FAILED."""
+
+    def run_with_failing_finish(self, setup):
+        bench = D2Bench()
+        self.addCleanup(bench.cleanup)
+        setup(bench)
+        bench.put_in("d2-20261224-01")
+        seen = []
+
+        def failing_finish(rt, job_id, meta, result_text=None):
+            seen.append(dr.active_latches(rt, None))
+            raise OSError("disk full")
+
+        with mock.patch.object(dr, "finish", failing_finish):
+            self.assertEqual(dr.main([], rt=bench.rt), 4)
+        self.assertFalse((bench.share_out / "d2-20261224-01" / dc.DONE_NAME).exists())
+        self.assertIn("RUNNER_EXCEPTION", bench.codes())
+        return bench, seen
+
+    def test_latch_written_before_out_write_on_three_states(self):
+        cases = (("tool_ran", lambda bench: bench.b.mode("tool_output"), ["TOOL_RAN"]),
+                 ("not_low", lambda bench: setattr(bench.b.sec, "integrity", gw.RID_MEDIUM), ["NOT_LOW"]),
+                 ("clean_failure", lambda bench: bench.b.mode("ok", final_exit=1), []))
+        for name, setup, want in cases:
+            with self.subTest(state=name):
+                bench, seen = self.run_with_failing_finish(setup)
+                self.assertEqual(seen, [want])  # at the out write: the status latch only (none for a clean failure)
+                self.assertEqual(bench.latches(), sorted(want + ["CHECK_FAILED"]))  # F2 adds CHECK_FAILED
+                beat = bench.heartbeat()
+                self.assertEqual((beat["state"], beat["latches"]), ("ERROR", sorted(want + ["CHECK_FAILED"])))
+
+    def test_exception_in_the_checks_latches_check_failed_and_is_raised(self):
+        for target in ("parse_stream", "run_hook_checks"):
+            with self.subTest(target=target):
+                bench = D2Bench()
+                self.addCleanup(bench.cleanup)
+                bench.put_in("d2-20261224-01")
+                with mock.patch.object(gw, target, side_effect=RuntimeError("x")):
+                    self.assertEqual(dr.main([], rt=bench.rt), 4)
+                self.assertEqual(bench.latches(), ["CHECK_FAILED"])
+                self.assertIn("RUNNER_EXCEPTION", bench.codes())
+                folder = bench.share_out / "d2-20261224-01"
+                self.assertTrue((folder / dc.RUNNING_NAME).exists())
+                self.assertFalse((folder / dc.DONE_NAME).exists())
+                self.assertEqual(bench.heartbeat()["latches"], ["CHECK_FAILED"])
+
+    def test_swallowed_exception_outcome_latches_check_failed(self):
+        self.assertTrue(dr.swallowed_outcome(gw.Outcome(False, False, None, b"", b"", gw.RID_LOW, "LOW")))
+        for outcome in (gw.Outcome(True, False, None, b"", b""),
+                        gw.Outcome(False, True, None, b"", b"", gw.RID_LOW, "LOW"),
+                        gw.Outcome(False, False, 0, b"", b"", gw.RID_LOW, "LOW"),
+                        gw.Outcome(False, False, None, b"", b"", gw.RID_MEDIUM, "NOT_LOW")):
+            self.assertFalse(dr.swallowed_outcome(outcome), outcome)
+        self.d.b.cfg.agy_runner = outcome_runner("LOW", gw.RID_LOW)
+        self.d.put_in("d2-20261224-01")
+        self.d.run()
+        meta = self.d.meta("d2-20261224-01")
+        self.assertIsNone(meta["exit_code"])
+        self.assertNotEqual(meta["status"], "TOOL_RAN")
+        self.assertEqual(meta["latched"], "CHECK_FAILED")
+        self.assertEqual(self.d.latches(), ["CHECK_FAILED"])
+        self.d.b.cfg.agy_runner = outcome_runner("LOW", gw.RID_LOW)
+        self.d.put_in("d2-20261224-02")
+        self.d.run()
+        self.assertFalse((self.d.share_out / "d2-20261224-02").exists())  # latched: the next job is not sent
+
+
+class D2FixCrashedTests(D2Case):
+    """F3 (N1): a RUNNING folder without DONE latches CRASHED whatever its age and whatever the gates give."""
+
+    def running(self, job_id, started):
+        write_json(self.d.share_out / job_id / dc.RUNNING_NAME, {"started_kst": started, "kind": "table_extract"})
+        return self.d.share_out / job_id
+
+    def test_a_fresh_running_folder_latches_without_closing(self):
+        folder = self.running("d2-20261224-08", "2026-12-24 09:59:00 KST")
+        self.d.put_in("d2-20261224-01")
+        self.d.run()
+        self.assertEqual(self.d.latches(), ["CRASHED"])
+        self.assertFalse((folder / dc.DONE_NAME).exists())
+        self.assertEqual(self.d.calls(), [])
+        self.assertFalse((self.d.share_out / "d2-20261224-01").exists())
+        self.assertEqual(self.d.heartbeat()["state"], "LATCHED")
+
+    def test_b_stale_running_folder_latches_and_closes(self):
+        folder = self.running("d2-20261224-09", "2026-12-24 09:44:00 KST")
+        self.d.run()
+        self.assertEqual(self.d.latches(), ["CRASHED"])
+        self.assertEqual(self.d.meta("d2-20261224-09")["status"], "CRASHED")
+        self.assertTrue((folder / dc.DONE_NAME).exists())
+
+    def test_c_latch_set_while_limits_are_missing(self):
+        self.running("d2-20261224-08", "2026-12-24 09:59:00 KST")
+        (self.d.bin / dc.LIMITS_NAME).unlink()
+        self.d.put_in("d2-20261224-01")
+        self.d.run()
+        self.assertEqual(self.d.heartbeat()["state"], "LIMITS_MISSING")
+        self.assertEqual(self.d.latches(), ["CRASHED"])
+        self.assertEqual(self.d.calls(), [])
+
+    def test_d_one_crash_needs_one_later_approval(self):
+        self.running("d2-20261224-08", "2026-12-24 09:59:00 KST")
+        self.d.put_in("d2-20261224-01")
+        self.d.run()
+        self.assertEqual(self.d.heartbeat()["state"], "LATCHED")
+        self.d.set_now(NOW + timedelta(minutes=5))  # the folder is still fresh (6 of 15 minutes)
+        self.d.limits(approved="2026-12-24 10:02:00 KST")
+        self.d.run()
+        self.assertEqual(self.d.meta("d2-20261224-01")["status"], "SUCCESS")
+        self.assertEqual(dr.active_latches(self.d.rt, dc.parse_kst_seconds("2026-12-24 10:02:00 KST")), [])
+        self.assertEqual(read_json(self.d.state / dr.LATCH_FILE)["latches"][0]["latched_kst"],
+                         dc.kst_stamp(NOW))  # not stamped again
+        self.d.set_now(NOW + timedelta(minutes=30))  # now stale: closed, still no new latch
+        self.d.run()
+        self.assertEqual(self.d.meta("d2-20261224-08")["status"], "CRASHED")
+        self.assertEqual(dr.active_latches(self.d.rt, dc.parse_kst_seconds("2026-12-24 10:02:00 KST")), [])
+
+    def test_a_later_crash_latches_again(self):
+        self.running("d2-20261224-08", "2026-12-24 09:59:00 KST")
+        self.d.run()
+        self.running("d2-20261224-07", "2026-12-24 10:03:00 KST")
+        self.d.set_now(NOW + timedelta(minutes=5))
+        self.d.limits(approved="2026-12-24 10:02:00 KST")
+        self.d.run()
+        self.assertEqual(dr.active_latches(self.d.rt, dc.parse_kst_seconds("2026-12-24 10:02:00 KST")), ["CRASHED"])
+
+
+class D2FixUsageTests(D2Case):
+    """F4 (N3): the daily usage child latches NOT_LOW / NOT_RESTRICTED like a job child; the run then sends 0."""
+
+    def test_usage_child_integrity_latches_and_nothing_is_sent(self):
+        for state, rid in (("NOT_LOW", gw.RID_MEDIUM), ("NOT_RESTRICTED", gw.RID_LOW)):
+            with self.subTest(state=state):
+                bench = D2Bench()
+                self.addCleanup(bench.cleanup)
+                (bench.state / dr.USAGE_DATE_FILE).unlink()
+                runner = outcome_runner(state, rid, usage_only=True, fallback=bench.b.cfg.agy_runner)
+                bench.b.cfg.agy_runner = runner
+                bench.put_in("d2-20261224-01")
+                bench.run()
+                self.assertEqual(bench.latches(), [state])
+                self.assertEqual([argv[-2:] for argv in runner.calls], [["usage", "--json"]])
+                self.assertFalse((bench.share_out / "d2-20261224-01").exists())
+                self.assertEqual(bench.heartbeat()["state"], "LATCHED")
+
+    def test_usage_child_low_does_not_latch(self):
+        (self.d.state / dr.USAGE_DATE_FILE).unlink()
+        runner = outcome_runner("LOW", gw.RID_LOW, exit_code=0, stdout=b"{}", usage_only=True,
+                                fallback=self.d.b.cfg.agy_runner)
+        self.d.b.cfg.agy_runner = runner
+        self.d.put_in("d2-20261224-01")
+        self.d.run()
+        self.assertEqual(self.d.latches(), [])
+        self.assertEqual(self.d.meta("d2-20261224-01")["status"], "SUCCESS")
+
+    def test_latch_is_written_even_when_the_usage_write_fails(self):
+        (self.d.state / dr.USAGE_DATE_FILE).unlink()
+        self.d.b.cfg.agy_runner = outcome_runner("NOT_LOW", gw.RID_MEDIUM, usage_only=True,
+                                                 fallback=self.d.b.cfg.agy_runner)
+        real_write = dc.write_bytes
+
+        def write(path, data):
+            if Path(path).name == dc.USAGE_NAME:
+                raise OSError("disk full")
+            return real_write(path, data)
+
+        with mock.patch.object(dc, "write_bytes", write):
+            self.d.run()
+        self.assertIn("USAGE_FAILED", self.d.codes())
+        self.assertEqual(self.d.latches(), ["NOT_LOW"])
+
+
+class D2FixPreflightGroupTests(D2Case):
+    """F7 (N2): --preflight prints group=OK|MISSING|UNKNOWN; not a gate."""
+
+    GROUP_SID = "S-1-5-21-1111-2222-3333-1010"
+    ENGLISH = ('"Everyone","Well-known group","S-1-1-0","Mandatory group, Enabled by default, Enabled group"\r\n'
+               '"PC\\gemini-d2","Alias","S-1-5-21-1111-2222-3333-1010","Mandatory group, Enabled by default, '
+               'Enabled group"\r\n')
+    KOREAN = ('"Everyone","\uc798 \uc54c\ub824\uc9c4 \uadf8\ub8f9","S-1-1-0","\ud544\uc218 \uadf8\ub8f9"\r\n'
+              '"PC\\gemini-d2","\ubcc4\uce6d","S-1-5-21-1111-2222-3333-1010","\ud544\uc218 \uadf8\ub8f9, '
+              '\uc0ac\uc6a9"\r\n')
+
+    def set_group(self, sid):
+        install = read_json(self.d.bin / dc.INSTALL_NAME)
+        if sid is None:
+            install.pop("group_sid", None)
+        else:
+            install["group_sid"] = sid
+        write_json(self.d.bin / dc.INSTALL_NAME, install)
+
+    def preflight_lines(self):
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertEqual(dr.main(["--preflight"], rt=self.d.rt), 0)
+        return printed.getvalue().splitlines()
+
+    def group_line(self, text):
+        self.d.rt.groups_text = lambda: text
+        lines = self.preflight_lines()
+        group = [line for line in lines if line.startswith("gemini-d2-preflight group=")]
+        self.assertEqual(len(group), 1)
+        self.assertEqual(lines.index(group[0]), lines.index("gemini-d2-preflight account=OK") + 1)
+        return group[0].split("=", 1)[1]
+
+    def test_english_and_korean_lists(self):
+        self.set_group(self.GROUP_SID)
+        korean = self.KOREAN.encode("cp949").decode("ascii", "replace")  # the runner's own decoding
+        for name, text in (("english", self.ENGLISH), ("korean", korean)):
+            with self.subTest(language=name):
+                self.assertEqual(self.group_line(text), "OK")
+                self.assertEqual(self.group_line(text.replace(self.GROUP_SID, "S-1-5-21-1111-2222-3333-1011")),
+                                 "MISSING")
+
+    def test_longer_sid_is_missing_and_unknowns(self):
+        self.set_group(self.GROUP_SID)
+        self.assertEqual(self.group_line(self.ENGLISH.replace(self.GROUP_SID, self.GROUP_SID + "1")), "MISSING")
+        self.assertEqual(self.group_line(None), "UNKNOWN")
+        self.set_group(None)
+        self.assertEqual(self.group_line(self.ENGLISH), "UNKNOWN")
+
+    def test_group_missing_is_not_a_gate(self):
+        self.set_group(self.GROUP_SID)
+        self.d.rt.groups_text = lambda: "no groups"
+        self.d.put_in("d2-20261224-01")
+        self.d.run()
+        self.assertEqual(self.d.meta("d2-20261224-01")["status"], "SUCCESS")
+        self.assertEqual(self.d.latches(), [])
+
+    def test_production_runtime_reads_groups_through_whoami_only(self):
+        source = (SCRIPTS / "gemini_d2_runner.py").read_text(encoding="ascii")
+        self.assertIn('_hidden_run([_system32("whoami.exe"), "/groups", "/fo", "csv", "/nh"])', source)
+        self.assertNotIn("group=", source[source.index("def gates("):source.index("def out_write(")])
+
+
+class D2FixRegisterTextTests(unittest.TestCase):
+    """F7, F8 (R7), F9 (R8): registration script text (static only; the script is never run)."""
+
+    def setUp(self):
+        self.text = REGISTER_PS1.read_text(encoding="ascii")
+
+    def test_install_json_records_group_sid(self):
+        self.assertIn("files = $installed; group_sid = $GroupSid })", self.text)
+        self.assertLess(self.text.index("$GroupSid = (Get-LocalGroup -Name $Group).SID.Value"),
+                        self.text.index("group_sid = $GroupSid"))
+
+    def test_bin_root_acl_checked_before_the_copy(self):
+        grant = self.text.index("icacls $BinRoot /grant ")
+        check = self.text.index("$binAcl = Get-Acl -LiteralPath $BinRoot")
+        stop = self.text.index("Stop-Install 'BIN_WRITABLE'")
+        copy = self.text.index("Copy-FromMerge $rel $dest")
+        self.assertLess(grant, check)
+        self.assertLess(check, stop)
+        self.assertLess(stop, copy)
+        self.assertLess(stop, self.text.index("Enable-ScheduledTask -TaskName $RunnerTask"))
+        block = self.text[check:stop]
+        self.assertIn("$binAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])", block)
+        self.assertIn("$TrustedSids -contains $rule.IdentityReference.Value", block)
+        self.assertIn("-band $WriteMask", block)
+        self.assertNotIn("icacls", block)
+        self.assertNotIn("Set-Acl", self.text)
+        self.assertIn("Write-Output 'bin-acl check=OK'", self.text)
+
+    def test_failed_line_is_register_failed_only(self):
+        self.assertEqual(len(re.findall(r"'FAILED step=", self.text)), 0)
+        self.assertEqual(self.text.count("Write-Output ('REGISTER_FAILED step=' + $Step"), 2)
+
+
+class D2FixFeederTests(D2Case):
+    """F10 (R10): FILE_EMPTY and ID_RESERVED in the feeder."""
+
+    def setUp(self):
+        super().setUp()
+        self.f = FeederBench(self.d)
+
+    def test_empty_file_rejected(self):
+        (self.f.public / gw.PUBLIC_DROP_SUBDIR / "a.md").write_text(" \n\n", encoding="utf-8")
+        self.f.add("d2-20261224-01")
+        self.f.run()
+        row = self.f.sent()[0]
+        self.assertEqual(row["status"], "REJECTED")
+        self.assertIn("FILE_EMPTY", row["precheck"])
+        self.assertFalse((self.d.share_in / "d2-20261224-01").exists())
+
+    def test_reserved_ids_rejected(self):
+        for number in ("90", "91", "99"):
+            self.f.add("d2-20261224-" + number)
+            self.f.run()
+        rows = {row["id"]: row for row in self.f.sent()}
+        for number in ("90", "91", "99"):
+            self.assertEqual(rows["d2-20261224-" + number]["status"], "REJECTED")
+            self.assertIn("ID_RESERVED", rows["d2-20261224-" + number]["precheck"])
+            self.assertFalse((self.d.share_in / ("d2-20261224-" + number)).exists())
+        self.assertTrue(df.reserved_id("d2-20261224-95"))
+        self.assertFalse(df.reserved_id("d2-20261224-89"))
+        self.assertFalse(df.reserved_id("v3-table"))
 
 
 # ---------------------------------------------------------------- F12 source rules

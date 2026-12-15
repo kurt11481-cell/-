@@ -289,6 +289,9 @@ def read_files(fd, packet, cfg):
             elif any(line.startswith(gw.IMAGE_READ_PREFIX) for line in text.split("\n")):
                 rules.add("PUBLIC_FILE_HAS_CLAUDE_TEXT")
                 continue
+            if not text.strip():  # gemini-d2fix F10b: nothing left to send (feeder rule; dc.recheck unchanged)
+                rules.add("FILE_EMPTY")
+                continue
             files.append((place, name, text.encode("utf-8")))
         else:
             if manifest is None:
@@ -300,6 +303,9 @@ def read_files(fd, packet, cfg):
             raw = path.read_bytes() if path.is_file() and not dc.is_link(path) else None
             if raw is None or manifest.get(name) != dc.sha256_bytes(raw):
                 rules.add("MANIFEST_SHA")
+                continue
+            if not raw.strip():
+                rules.add("FILE_EMPTY")
                 continue
             files.append((place, name, raw))
     return sorted(rules), files
@@ -390,6 +396,13 @@ def _kind_of(raw):
         return None
 
 
+def reserved_id(stem):
+    """True for queue ids d2-YYYYMMDD-90 to -99: kept apart from the sandbox numbers 91-93 of the fixed trial jobs
+    (gemini-d2fix F10c; the runner's ID_RE is unchanged)."""
+    match = dc.ID_RE.fullmatch(stem) if isinstance(stem, str) else None
+    return bool(match) and 90 <= int(match.group(2)) <= 99
+
+
 def feed_one(fd, now, stem, raw, kinds, words, cfg):
     try:
         obj = json.loads(raw.decode("utf-8-sig")) if len(raw) <= dc.JOB_FILE_MAX_BYTES else None
@@ -402,6 +415,8 @@ def feed_one(fd, now, stem, raw, kinds, words, cfg):
         files = masked(files, words)
         rules = file_rules or dc.recheck(packet, files, dc.RecheckContext(cfg, words, _manifest_table(fd), now),
                                          kinds)
+    if reserved_id(stem):
+        rules = sorted(set(rules) | {"ID_RESERVED"})
     row = {"schema": dc.SENT_SCHEMA, "id": stem, "kst": dc.kst_stamp(now),
            "kind": packet["kind"] if packet else None,
            "model": kinds[packet["kind"]]["model"] if packet else None}

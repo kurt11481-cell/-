@@ -355,6 +355,15 @@ try {
     Assert-PlainDir $BinRoot
     icacls $BinRoot /grant ('*' + $GroupSid + ':(OI)(CI)RX') ('*' + $OwnerSid + ':(OI)(CI)RX') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'bin ACL failed' }
+    # gemini-d2fix R7: the bin root (inherited rules included) gives no write right outside the trusted SIDs; the
+    # same Get-Acl rule as the python check above, read only (nothing removed). The runner task stays disabled.
+    $binAcl = Get-Acl -LiteralPath $BinRoot
+    foreach ($rule in $binAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+        if ($TrustedSids -contains $rule.IdentityReference.Value) { continue }
+        if (([int64]$rule.FileSystemRights -band $WriteMask) -ne 0) { Stop-Install 'BIN_WRITABLE' }
+    }
+    Write-Output 'bin-acl check=OK'
     $installed = [ordered]@{}
     foreach ($rel in $AppFiles) {
         $dest = Join-Path $AppRoot ($rel -replace '/', '\')
@@ -396,7 +405,7 @@ try {
     Write-JsonFile (Join-Path $BinRoot 'realname.json') ([ordered]@{ schema = 'gemini-d2-realname-1'; words = @($words | Select-Object -Unique); private_root = $Repo })
     Write-JsonFile (Join-Path $BinRoot 'install.json') ([ordered]@{
         schema = 'gemini-d2-install-1'; merge_commit = $MergeCommit; installed_kst = ((Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + ' KST')
-        account_sid = $AccountSid; agy_sha256 = $agySha; files = $installed })
+        account_sid = $AccountSid; agy_sha256 = $agySha; files = $installed; group_sid = $GroupSid })
 
     $Step = '6-home'
     Assert-PlainDir $HomeRoot
@@ -466,7 +475,7 @@ try {
 } catch {
     $message = ($_.Exception.Message -replace '[\r\n]+', ' ').Trim()
     if (-not $message.StartsWith('STOP ')) {
-        Write-Output ('FAILED step=' + $Step + ' hr=0x' + ('{0:X8}' -f $_.Exception.HResult) + ' ' + $message)
+        Write-Output ('REGISTER_FAILED step=' + $Step + ' hr=0x' + ('{0:X8}' -f $_.Exception.HResult) + ' ' + $message)
     }
     exit 1
 }

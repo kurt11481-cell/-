@@ -3,11 +3,13 @@
 the Windows task InvestmentV2-GeminiD2Runner (Interactive, Limited; pythonw, no console window).
 
 One run sends at most one job, in this order (any stop sends nothing; the heartbeat is still written at the start
-and at the end): own files against install.json (BIN_CHANGED) -> in\\STOP (STOP_SEEN) -> bin limits.json (form,
+and at the end): own files against install.json (BIN_CHANGED) -> RUNNING folders without DONE latch CRASHED and
+stale ones are closed as CRASHED (whatever the later gates give) -> in\\STOP (STOP_SEEN) -> bin limits.json (form,
 window, kinds, daily max) -> state latches (released only by a later approved_kst) -> agy.exe sha256 (AGY_CHANGED)
 -> account (WRONG_ACCOUNT) and the Antigravity app in any session outside the dedicated home (D2_APP_RUNNING, a rest)
--> expected task, Run key and startup lists (EXPECT_CHANGED) -> daily cap -> stale RUNNING closed as CRASHED ->
-oldest READY job (or the fixed trial jobs of limits trial_ids) -> recheck -> text window child -> out folder.
+-> expected task, Run key and startup lists (EXPECT_CHANGED) -> daily cap -> daily usage call -> latches again ->
+oldest READY job (or the fixed trial jobs of limits trial_ids) -> recheck -> text window child -> latch (if any) ->
+out folder.
 
 The child is the text window's toolless child (gemini_worker.py, unchanged, imported from the same bin folder):
 deny-all hooks, strict settings, restricted token with the user SID deny-only, Low integrity, dedicated home; the
@@ -31,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # the bin app folder o
 import argparse  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
+import re  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 from datetime import timedelta  # noqa: E402
@@ -39,7 +42,9 @@ import gemini_d2_common as dc  # noqa: E402
 import gemini_worker as gw  # noqa: E402
 
 LATCH_REASONS = ("STOP_SEEN", "BIN_CHANGED", "AGY_CHANGED", "EXPECT_CHANGED", "INIT_TOOLS_CHANGED", "TOOL_RAN",
-                 "NOT_LOW", "NOT_RESTRICTED")
+                 "NOT_LOW", "NOT_RESTRICTED", "CHECK_FAILED", "CRASHED")
+# integrity states that latch a job child (gemini_worker.classify gives them as the worker code; map_status latches)
+INTEGRITY_LATCH_STATES = ("NOT_LOW", "NOT_RESTRICTED")
 STATUSES = ("SUCCESS", "AUTH", "TIMEOUT", "EMPTY_OUTPUT", "MODEL_UNKNOWN", "INPUT_TOO_LARGE", "AGY_ERROR", "CRASHED",
             "REJECTED_PRECHECK", "NOT_LOW", "NOT_RESTRICTED", "TOOL_RAN", "INIT_TOOLS_CHANGED")
 # worker classify codes that mean a tool ran or the deny wall did not hold (latch TOOL_RAN, the worker code is kept)
@@ -67,7 +72,7 @@ TASK_QUERY = ("Get-ScheduledTask | Where-Object { $_.Principal.UserId -like '*" 
 
 class Runtime:
     def __init__(self, *, share_in, share_out, bin_dir, state_dir, assets_dir, worker_cfg, clock,
-                 account_sid=None, observe=None):
+                 account_sid=None, observe=None, groups_text=None):
         self.share_in = Path(share_in)
         self.share_out = Path(share_out)
         self.bin_dir = Path(bin_dir)
@@ -77,6 +82,7 @@ class Runtime:
         self.clock = clock
         self.account_sid = account_sid or default_account_sid
         self.observe = observe or default_observe
+        self.groups_text = groups_text or default_groups_text
         self.writes = []  # names written under out, in order (a record: DONE comes last)
         self.log_dir = self.state_dir / "logs"
 
@@ -121,6 +127,15 @@ def default_account_sid():
     line = raw.decode("ascii", "replace").strip().splitlines()[-1]
     sid = line.rsplit(",", 1)[-1].strip().strip('"')
     return sid if sid.startswith("S-1-") else None
+
+
+def default_groups_text():
+    """The group list of this process' logon (whoami /groups, CSV) as ASCII text (other bytes replaced), or None.
+    Not split into fields: the attribute field holds commas inside quotes (gemini-d2fix F7)."""
+    raw = _hidden_run([_system32("whoami.exe"), "/groups", "/fo", "csv", "/nh"])
+    if not raw:
+        return None
+    return raw.decode("ascii", "replace")
 
 
 def _reg_value_names(subkey):
@@ -251,6 +266,23 @@ def check_account(rt):
     return None
 
 
+def check_group(rt):
+    """OK when this logon's group list holds the group SID install.json recorded (whole SID: no digit may follow),
+    MISSING when it does not, UNKNOWN when no SID is recorded or the list cannot be read. Preflight line only, not a
+    gate: without the group the sandbox already fails closed (gemini-d2fix F7). Attributes are not read (their
+    words depend on the display language)."""
+    want = read_install(rt).get("group_sid")
+    if not isinstance(want, str) or not re.fullmatch(r"S-1-[0-9-]+", want):
+        return "UNKNOWN"
+    try:
+        text = rt.groups_text()
+    except Exception:
+        text = None
+    if not isinstance(text, str) or not text:
+        return "UNKNOWN"
+    return "OK" if re.search(r"(?<![0-9-])" + re.escape(want) + r"(?![0-9])", text) else "MISSING"
+
+
 def check_app(rt):
     """D2_APP_RUNNING when antigravity.exe or language_server.exe runs outside the dedicated home in any session
     (gemini_worker.app_running as it is; unknown counts as running). A rest, not a latch."""
@@ -360,17 +392,31 @@ def base_meta(job_id, now):
             "hook_denied_names": [], "tool_ran": False, "job_new_files": [], "packet_chars": 0,
             "input_file_chars": 0, "result_chars": 0, "usage": None, "agy_sha256": None,
             "started_kst": dc.kst_stamp(now), "ended_kst": None, "precheck_rules": [], "prev_id": None,
-            "sandbox_reason": None, "sent_sha256": None}
+            "sandbox_reason": None, "sent_sha256": None, "latched": None, "settings_after_ok": None,
+            "agent_after_ok": None}
+
+
+def latch_crashed(rt, now, started):
+    """CRASHED latch for a RUNNING folder without DONE (the child may have run). A folder started no later than an
+    existing CRASHED row is already covered by it, so one crash needs one approval only (gemini-d2fix F3)."""
+    if started is not None:
+        for row in read_latches(rt):
+            seen = dc.parse_kst_seconds(row.get("latched_kst"))
+            if row.get("reason") == "CRASHED" and seen is not None and seen >= started:
+                return
+    add_latch(rt, now, "CRASHED")
 
 
 def close_stale(rt, now, kinds):
-    """A RUNNING folder older than its kind limit + 10 minutes (no DONE) is closed as CRASHED."""
+    """Every RUNNING folder without DONE latches CRASHED whatever its age (gemini-d2fix F3); one older than its kind
+    limit + 10 minutes is then closed as CRASHED (the latch is written before the close). Run before the gates."""
     longest = max(entry["time_limit_min"] for entry in kinds.values())
     for path in out_job_dirs(rt):
         if not (path / dc.RUNNING_NAME).exists() or (path / dc.DONE_NAME).exists():
             continue
         running = dc.read_json_file(path / dc.RUNNING_NAME) or {}
         started = dc.parse_kst_seconds(running.get("started_kst"))
+        latch_crashed(rt, now, started)
         entry = kinds.get(running.get("kind"))
         limit = (entry["time_limit_min"] if entry else longest) + STALE_EXTRA_MINUTES
         if started is None or now - started > timedelta(minutes=limit):
@@ -549,6 +595,28 @@ def process(rt, now, job_id, kinds, limits, trial=False):
         return "SANDBOX_FAILED"  # nothing consumed: the job stays READY
     (rt.share_out / job_id).mkdir(parents=True, exist_ok=True)
     out_write(rt, job_id, dc.RUNNING_NAME, dc.json_bytes({"started_kst": meta["started_kst"], "kind": job["kind"]}))
+    try:
+        return _send_and_record(rt, now, job_id, job, texts, prev, entry, limits, meta, nonce, job_dir, env)
+    except BaseException:
+        # gemini-d2fix F2: from RUNNING on the child may have run; any exception latches CHECK_FAILED first and is
+        # raised again (main ends RUNNER_EXCEPTION, exit 4). If this write fails too, the RUNNING-only folder gives
+        # the CRASHED latch on the next run (F3).
+        try:
+            add_latch(rt, now, "CHECK_FAILED")
+        except Exception:
+            pass
+        raise
+
+
+def swallowed_outcome(outcome):
+    """True for a started, not timed-out Low child with no exit code: the launcher swallowed an exception after the
+    resume (gemini_worker LowLauncher.run_piped except branch), so the child may have read the text (F2)."""
+    return (not outcome.start_failed and not outcome.timed_out and outcome.exit_code is None
+            and outcome.integrity_state == "LOW")
+
+
+def _send_and_record(rt, now, job_id, job, texts, prev, entry, limits, meta, nonce, job_dir, env):
+    cfg = rt.cfg
     content = build_content(job, [(p, n, t) for p, n, t in texts], prev)
     payload = gw.stdin_payload(content)
     meta["packet_chars"] = len(job["task"]) + len(job["excerpt"])
@@ -577,9 +645,16 @@ def process(rt, now, job_id, kinds, limits, trial=False):
     hook_latch = gw.meta_hook_latch({"hooks": hooks, "hooks_after_ok": hooks_after_ok})
     mode = parsed["permission_mode"]
     mode_latch = isinstance(mode, str) and mode != gw.EXPECTED_PERMISSION_MODE
-    if latch not in ("NOT_LOW", "NOT_RESTRICTED") and (new_files or "TOOL_OUTPUT" in parsed["tool_kinds"]
-                                                       or hook_latch or mode_latch):
+    # gemini-d2fix F5: a changed settings or agent file latches whatever the status (on SUCCESS classify already
+    # gives SETTINGS_CHANGED, a TOOL_RAN_CODES member)
+    files_ok = bool(after["ok"] and agent_ok)
+    if latch not in INTEGRITY_LATCH_STATES and (new_files or "TOOL_OUTPUT" in parsed["tool_kinds"]
+                                                or hook_latch or mode_latch or not files_ok):
         status, latch = "TOOL_RAN", "TOOL_RAN"
+    if latch is None and swallowed_outcome(outcome):
+        latch = "CHECK_FAILED"
+    if latch:  # gemini-d2fix F1: the latch is written before any out write (result, meta, DONE)
+        add_latch(rt, now, latch)
     meta.update({"status": status, "worker_status": dc.ascii_token(worker_status, 60),
                  "exit_code": outcome.exit_code, "timed_out": outcome.timed_out,
                  "init_model": init_model(outcome.stdout), "init_permission_mode": parsed["permission_mode"],
@@ -587,7 +662,8 @@ def process(rt, now, job_id, kinds, limits, trial=False):
                  "hook_status": hook_code, "hook_denied_count": hooks.get("trace_count", 0),
                  "hook_denied_names": list(hooks.get("pre_names") or []),
                  "tool_ran": status == "TOOL_RAN", "job_new_files": new_files,
-                 "usage": gw._usage_numbers(result.get("usage")), "ended_kst": dc.kst_stamp(rt.clock())})
+                 "usage": gw._usage_numbers(result.get("usage")), "ended_kst": dc.kst_stamp(rt.clock()),
+                 "latched": latch or None, "settings_after_ok": bool(after["ok"]), "agent_after_ok": bool(agent_ok)})
     text = None
     if status == "SUCCESS":
         text = dc.cap_text(response, entry["max_output_chars"])
@@ -597,17 +673,26 @@ def process(rt, now, job_id, kinds, limits, trial=False):
                            dc.json_bytes({"tools": list(parsed["init_tools"] or []), "kst": meta["ended_kst"]}))
     finish(rt, job_id, meta, text)
     rt.log(now, status, job_id)
-    if latch:
-        add_latch(rt, now, latch)
     return status
 
 
 # ---------------------------------------------------------------- daily usage and archive
 
+def integrity_latch(outcome):
+    """NOT_LOW or NOT_RESTRICTED when a child's integrity state is one that latches a job child (map_status as it
+    is, fed the same code gemini_worker.classify gives for that state), else None (gemini-d2fix F4)."""
+    state = getattr(outcome, "integrity_state", None)
+    if state not in INTEGRITY_LATCH_STATES:
+        return None
+    return map_status(state, outcome, "")[1]
+
+
 def daily_usage(rt, now):
-    """agy usage --json once a day, on the same restricted child; any failure is logged and the run goes on."""
+    """agy usage --json once a day, on the same restricted child; any failure is logged and the run goes on. A
+    NOT_LOW or NOT_RESTRICTED child latches like a job child; that latch is written outside the broad except."""
     marker = rt.state_dir / USAGE_DATE_FILE
     today = now.strftime("%Y%m%d")
+    seen = []
     try:
         if marker.exists() and marker.read_text(encoding="ascii").strip() == today:
             return
@@ -615,6 +700,7 @@ def daily_usage(rt, now):
         job_dir, _tmp, env = gw.prepare_sandbox(rt.cfg, USAGE_SANDBOX, None)
         outcome = gw.run_child(rt.cfg, list(rt.cfg.launcher) + ["usage", "--json"], job_dir, env, b"",
                                USAGE_TIMEOUT_SECONDS)
+        seen.append(outcome)
         try:
             usage = json.loads(outcome.stdout.decode("utf-8"))
         except ValueError:
@@ -624,6 +710,9 @@ def daily_usage(rt, now):
         dc.write_bytes(rt.share_out / dc.RUNNER_DIR / dc.USAGE_NAME, dc.json_bytes(body))
     except Exception as exc:
         rt.log(now, "USAGE_FAILED", type(exc).__name__)
+    latch = integrity_latch(seen[0]) if seen else None
+    if latch:
+        add_latch(rt, now, latch)
 
 
 def archive_old(rt, now):
@@ -674,21 +763,38 @@ def run_once(rt):
         except OSError:
             pass
         end = rt.clock()
+        if state == "ERROR":  # gemini-d2fix F2: carry the latches the failed body may just have set
+            latches = error_latches(rt, end)
         write_heartbeat(rt, end, "end", state, latches, waiting, today_count(rt, end))
     return 0
+
+
+def error_latches(rt, now):
+    """Active latches read again for the end heartbeat of a body that raised (an empty list when unreadable)."""
+    try:
+        _reason, limits = dc.check_limits(dc.read_json_file(rt.bin_dir / dc.LIMITS_NAME), kinds_table(rt), now)
+        return active_latches(rt, limits["approved"] if limits else None)
+    except Exception:
+        return []
 
 
 def _run_body(rt, now):
     kinds = kinds_table(rt)
     if check_self(rt):
         add_latch(rt, now, "BIN_CHANGED")
+    # gemini-d2fix F3: RUNNING-only folders latch CRASHED (and stale ones close) whatever the gates give, so a
+    # crash latches once, before any limits approval (latch and close only: nothing is sent here)
+    close_stale(rt, now, kinds)
     code, limits, latches = gates(rt, now, kinds)
     waiting = len(in_candidates(rt))
     if code:
         rt.log(now, code, ",".join(latches) if latches else None)
         return code, latches, waiting
-    close_stale(rt, now, kinds)
     daily_usage(rt, now)
+    latches = active_latches(rt, limits["approved"])  # F3 and F4: one recheck after usage, before process
+    if latches:
+        rt.log(now, "LATCHED", ",".join(latches))
+        return "LATCHED", latches, waiting
     if limits["trial_ids"]:
         pending = [trial for trial in limits["trial_ids"] if not (rt.share_out / trial).exists()]
         if not pending:
@@ -733,6 +839,7 @@ def preflight(rt):
     out.append("agy=" + ("MISSING" if agy is None else ("-" if not limits else
                                                         ("OK" if agy == limits["agy_sha256"] else "AGY_CHANGED"))))
     out.append("account=" + (check_account(rt) or "OK"))
+    out.append("group=" + check_group(rt))
     out.append("app=" + (check_app(rt) or "OK"))
     out.append("expect=" + (check_expect(rt) or "OK"))
     out.append("daily=%d/%s" % (today_count(rt, now), limits["daily_max"] if limits else "-"))
