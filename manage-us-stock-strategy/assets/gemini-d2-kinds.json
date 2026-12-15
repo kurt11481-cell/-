@@ -1,0 +1,17 @@
+{
+  "schema": "gemini-d2-kinds-1",
+  "source": "docs/claude/gemini-d2-prereg-2026-12-15.md section 1 (fixed 2026-12-15 15:47:55 KST, edition 1)",
+  "hard_timeout_rule": "hard_timeout_s = time limit + 300 s (text window margin: HARD_TIMEOUT_SECONDS 900 for PRINT_TIMEOUT 10m)",
+  "kinds": [
+    {"kind": "pub_summary", "grade": "g2", "model": "gemini-4-hydrogen-medium", "time_limit_min": 10, "print_timeout": "10m", "hard_timeout_s": 900, "max_output_chars": 8000, "places": ["cache", "public"], "prev_id": false, "starred": false, "input": "공개 파일·외부자료 캐시"},
+    {"kind": "ledger_draft", "grade": "g2", "model": "gemini-4-hydrogen-medium", "time_limit_min": 10, "print_timeout": "10m", "hard_timeout_s": 900, "max_output_chars": 8000, "places": ["cache"], "prev_id": false, "starred": false, "input": "외부자료 캐시"},
+    {"kind": "table_extract", "grade": "g1", "model": "gemini-4-hydrogen-low", "time_limit_min": 5, "print_timeout": "5m", "hard_timeout_s": 600, "max_output_chars": 16000, "places": ["public"], "prev_id": false, "starred": false, "input": "공개 파일"},
+    {"kind": "transcript_clean", "grade": "g1", "model": "gemini-4-hydrogen-low", "time_limit_min": 5, "print_timeout": "5m", "hard_timeout_s": 600, "max_output_chars": 16000, "places": ["public"], "prev_id": false, "starred": false, "input": "자막 글 파일"},
+    {"kind": "doc_drift", "grade": "g2", "model": "gemini-4-hydrogen-medium", "time_limit_min": 10, "print_timeout": "10m", "hard_timeout_s": 900, "max_output_chars": 8000, "places": ["manifest"], "prev_id": false, "starred": true, "input": "판 1: 승인 명단 사본만"},
+    {"kind": "counter", "grade": "g3", "model": "gemini-4-neon-high", "time_limit_min": 20, "print_timeout": "20m", "hard_timeout_s": 1500, "max_output_chars": 8000, "places": [], "prev_id": false, "starred": false, "input": "Claude 발췌(개발·운영 문서·제안서)"},
+    {"kind": "prompt_lint", "grade": "g3", "model": "gemini-4-neon-high", "time_limit_min": 20, "print_timeout": "20m", "hard_timeout_s": 1500, "max_output_chars": 8000, "places": ["manifest"], "prev_id": false, "starred": true, "input": "판 1: 승인 명단 사본만"},
+    {"kind": "prereg_hole", "grade": "g3", "model": "gemini-4-neon-high", "time_limit_min": 20, "print_timeout": "20m", "hard_timeout_s": 1500, "max_output_chars": 8000, "places": ["manifest"], "prev_id": false, "starred": true, "input": "판 1: 승인 명단 사본만"},
+    {"kind": "cross_check", "grade": "g3", "model": "gemini-4-neon-high", "time_limit_min": 20, "print_timeout": "20m", "hard_timeout_s": 1500, "max_output_chars": 8000, "places": ["cache", "public"], "prev_id": true, "starred": false, "input": "앞 결과 id + 원문 파일"},
+    {"kind": "diff_review", "grade": "g3", "model": "gemini-4-neon-high", "time_limit_min": 20, "print_timeout": "20m", "hard_timeout_s": 1500, "max_output_chars": 8000, "places": ["manifest"], "prev_id": false, "starred": false, "input": "승인 명단 코드 사본(sha 일치분) + Claude 발췌 diff"}
+  ]
+}

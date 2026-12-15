@@ -3,9 +3,9 @@
 #   .\manage-us-stock-strategy\scripts\register_gemini_d2_boxtest.ps1 -MergeCommit <merge commit> -PythonHome <folder>
 # Steps: admin check -> safe roots -> byte copy of the merged module and the user script (git show via cmd, hash
 # check) -> bin ACL and Python copy (ALL APPLICATION PACKAGES read only on bin\py) -> boxtest folder ACL -> labelled
-# denied read targets (one file per label that this elevated window can read one byte of) -> batch logon right for
-# the Gemini account SID only (stop when a deny entry covers it) -> argument file in bin (the Gemini account reads it
-# only) -> NEXT line with the one command the owner runs in a normal PowerShell window signed in as the Gemini account.
+# denied read targets (one file per label that this elevated window can read one byte of) -> argument file in bin
+# (the Gemini account reads it only) -> NEXT line with the one command the owner runs in a normal PowerShell window
+# signed in as the Gemini account.
 # It registers no task (the Gemini account registers its own task without a stored credential) and changes no other
 # right or account. Any failed step stops and prints the step and what failed.
 param(
@@ -32,121 +32,6 @@ $ResultName = 'gemini-d2-boxtest-result.json'
 $Repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $Failed = $false
 $Step = '1-admin'
-
-$LsaSource = @'
-using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-using System.Security.Principal;
-
-public static class GeminiD2Lsa
-{
-    [StructLayout(LayoutKind.Sequential)]
-    private struct LSA_UNICODE_STRING { public ushort Length; public ushort MaximumLength; public IntPtr Buffer; }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct LSA_OBJECT_ATTRIBUTES
-    {
-        public int Length; public IntPtr RootDirectory; public IntPtr ObjectName; public uint Attributes;
-        public IntPtr SecurityDescriptor; public IntPtr SecurityQualityOfService;
-    }
-
-    [DllImport("advapi32.dll")]
-    private static extern uint LsaOpenPolicy(IntPtr systemName, ref LSA_OBJECT_ATTRIBUTES attributes, uint access, out IntPtr handle);
-    [DllImport("advapi32.dll")]
-    private static extern uint LsaEnumerateAccountsWithUserRight(IntPtr handle, ref LSA_UNICODE_STRING right, out IntPtr buffer, out uint count);
-    [DllImport("advapi32.dll")]
-    private static extern uint LsaAddAccountRights(IntPtr handle, byte[] sid, LSA_UNICODE_STRING[] rights, uint count);
-    [DllImport("advapi32.dll")]
-    private static extern uint LsaFreeMemory(IntPtr buffer);
-    [DllImport("advapi32.dll")]
-    private static extern uint LsaClose(IntPtr handle);
-    [DllImport("advapi32.dll")]
-    private static extern uint LsaNtStatusToWinError(uint status);
-
-    private const uint POLICY_VIEW_LOCAL_INFORMATION = 0x00000001;
-    private const uint POLICY_CREATE_ACCOUNT = 0x00000010;
-    private const uint POLICY_LOOKUP_NAMES = 0x00000800;
-    private const uint STATUS_NO_MORE_ENTRIES = 0x8000001A;
-
-    private static Exception Fail(string what, uint status)
-    {
-        uint code = LsaNtStatusToWinError(status);
-        return new COMException(what + " winerror " + code, unchecked((int)(0x80070000 | (code & 0xFFFF))));
-    }
-
-    private static LSA_UNICODE_STRING MakeString(string value)
-    {
-        LSA_UNICODE_STRING s = new LSA_UNICODE_STRING();
-        s.Buffer = Marshal.StringToHGlobalUni(value);
-        s.Length = (ushort)(value.Length * 2);
-        s.MaximumLength = (ushort)(value.Length * 2 + 2);
-        return s;
-    }
-
-    private static IntPtr Open()
-    {
-        LSA_OBJECT_ATTRIBUTES attributes = new LSA_OBJECT_ATTRIBUTES();
-        attributes.Length = Marshal.SizeOf(typeof(LSA_OBJECT_ATTRIBUTES));
-        IntPtr handle;
-        uint status = LsaOpenPolicy(IntPtr.Zero, ref attributes,
-            POLICY_LOOKUP_NAMES | POLICY_CREATE_ACCOUNT | POLICY_VIEW_LOCAL_INFORMATION, out handle);
-        if (status != 0) { throw Fail("LsaOpenPolicy", status); }
-        return handle;
-    }
-
-    // SID strings holding the right; an empty list when nobody holds it (STATUS_NO_MORE_ENTRIES)
-    public static string[] Holders(string right)
-    {
-        IntPtr handle = Open();
-        LSA_UNICODE_STRING name = MakeString(right);
-        try
-        {
-            IntPtr buffer;
-            uint count;
-            uint status = LsaEnumerateAccountsWithUserRight(handle, ref name, out buffer, out count);
-            if (status == STATUS_NO_MORE_ENTRIES) { return new string[0]; }
-            if (status != 0) { throw Fail("LsaEnumerateAccountsWithUserRight", status); }
-            List<string> sids = new List<string>();
-            try
-            {
-                for (int i = 0; i < count; i++)
-                {
-                    IntPtr sidPointer = Marshal.ReadIntPtr(buffer, i * IntPtr.Size);
-                    sids.Add(new SecurityIdentifier(sidPointer).Value);
-                }
-            }
-            finally { LsaFreeMemory(buffer); }
-            return sids.ToArray();
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(name.Buffer);
-            LsaClose(handle);
-        }
-    }
-
-    // Adds one right to one SID; nothing else changes
-    public static void Grant(string sidText, string right)
-    {
-        SecurityIdentifier sid = new SecurityIdentifier(sidText);
-        byte[] sidBytes = new byte[sid.BinaryLength];
-        sid.GetBinaryForm(sidBytes, 0);
-        IntPtr handle = Open();
-        LSA_UNICODE_STRING[] rights = new LSA_UNICODE_STRING[] { MakeString(right) };
-        try
-        {
-            uint status = LsaAddAccountRights(handle, sidBytes, rights, 1);
-            if (status != 0) { throw Fail("LsaAddAccountRights", status); }
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(rights[0].Buffer);
-            LsaClose(handle);
-        }
-    }
-}
-'@
 
 function Assert-SafeRoot([string]$Path) {
     # An existing root must be a plain folder owned by Administrators or SYSTEM; a missing one is made here.
@@ -290,36 +175,6 @@ try {
     }
     Add-Target $deny $absent 'kiwoom' $kiwoomFile
 
-    # 6b. batch logon right: the Gemini account SID, its local groups and the fixed everyone / authenticated users /
-    #     users / local account SIDs. A deny entry for any of them stops here (BATCH_DENIED, nothing granted, no
-    #     argument file). An allow entry for any of them is kept as it is. Else the right goes to the Gemini account
-    #     SID only (never a group or another account) and is read back.
-    $Step = '6b-batchright'
-    Add-Type -TypeDefinition $LsaSource -Language CSharp
-    $AccountSid = (New-Object Security.Principal.NTAccount($Account)).Translate([Security.Principal.SecurityIdentifier]).Value
-    $sidSet = New-Object System.Collections.Generic.List[string]
-    $sidSet.Add($AccountSid)
-    foreach ($group in @(Get-LocalGroup)) {
-        try {
-            $members = @(Get-LocalGroupMember -Group $group -ErrorAction Stop)
-            if ($members | Where-Object { $_.SID -and $_.SID.Value -eq $AccountSid }) { $sidSet.Add($group.SID.Value) }
-        } catch {
-            continue
-        }
-    }
-    foreach ($fixedSid in @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-113')) { $sidSet.Add($fixedSid) }
-    $denyHolders = @([GeminiD2Lsa]::Holders('SeDenyBatchLogonRight'))
-    if (@($sidSet | Where-Object { $denyHolders -contains $_ }).Count -gt 0) { throw 'BATCH_DENIED' }
-    $allowHolders = @([GeminiD2Lsa]::Holders('SeBatchLogonRight'))
-    if (@($sidSet | Where-Object { $allowHolders -contains $_ }).Count -gt 0) {
-        Write-Output 'BATCH_RIGHT=present'
-    } else {
-        [GeminiD2Lsa]::Grant($AccountSid, 'SeBatchLogonRight')
-        $allowHolders = @([GeminiD2Lsa]::Holders('SeBatchLogonRight'))
-        if ($allowHolders -notcontains $AccountSid) { throw 'batch logon right not found after the grant' }
-        Write-Output 'BATCH_RIGHT=granted'
-    }
-
     # 7. argument file in bin (UTF-8 without BOM; the bin ACL lets the Gemini account read it only)
     $Step = '7-args'
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -344,7 +199,6 @@ try {
     $Failed = $true
     $message = $_.Exception.Message
     if ($message -eq 'AGY_NOT_FOUND') { Write-Output 'AGY_NOT_FOUND' }
-    elseif ($message -eq 'BATCH_DENIED') { Write-Output 'BATCH_DENIED' }
     else { Write-Output ('FAILED step=' + $Step + ' hr=0x' + ('{0:X8}' -f $_.Exception.HResult) + ' ' + $message) }
 } finally {
     if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
