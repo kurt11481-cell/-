@@ -26,7 +26,7 @@
 | tasks | 짧은 영문 id(예 `p-s7-p2`) | title, stream, status, order, k(K0~K3), surface, session, model, next, resume{type,date,after[],text}, deadline, doc, startPrompt, commit, doneAt, verify, note, ask, default, answerHint, updatedAt(ISO), updatedBy |
 | streams | policy·recon·cards·external·system | name, goal, order, hue(1~5) |
 | events | ev-MMDD | date(YYYY-MM-DD), label, stream |
-| schedules | sch-* | name, cron{m,h,dows[0=일..6=토]}(한국 시간), cadence, purpose, url, lastRun, lastStatus |
+| ~~schedules~~ | (없앰) | 2026-12-06 삭제(board-ledger-1201, 사장 결정 12/1 '둘 다 진행'). 예약 장부는 scheduled-prompts/README.md 표 + room-migrated.json 하나뿐 — 관제판에 schedules를 다시 만들지 않는다 |
 | log | 자동 id | at(ISO), date, text, stream, commit, by |
 | meta | board | updatedAt, updatedBy |
 
