@@ -24,6 +24,7 @@ SPEC.loader.exec_module(box)
 OWNER_NAME = "\uae08\ub3d9\ud55c"  # the owner's account name, never written in the script or the result
 GOOD_FACTS = {"is_appcontainer": 1, "capability_count": 0, "in_job": True, "sid_match": True}
 FAST = box.BoxLimits(seconds=2.0, output_bytes=64, memory_bytes=1 << 20)
+FAKE_T1_IP = "13.107.1.1"
 
 
 class FakeApi:
@@ -440,6 +441,10 @@ class SelftestRunBase(unittest.TestCase):
         with open(self.secret, "wb") as handle:
             handle.write(b"s")
         self.seen = {}
+        # no real name lookup in tests (gemini-d2box5): the default T1 target is a fixed fake
+        original_target = box.t1_target
+        box.t1_target = lambda: FAKE_T1_IP
+        self.addCleanup(setattr, box, "t1_target", original_target)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -579,6 +584,9 @@ class T14ResultHasNoPaths(SelftestRunBase):
         text = Path(self.out, box.RESULT_NAME).read_text(encoding="ascii")
         data = json.loads(text)
         self.assertEqual(data["schema"], "gemini-d2-boxtest-2")
+        # the T1 target is a public address and the one IP the result may carry (gemini-d2box5)
+        self.assertEqual(data.pop("t1_ip"), FAKE_T1_IP)
+        text = json.dumps(data, ensure_ascii=True, sort_keys=True)
         for needle in ("secret-token-file", "\\", ":/", "127.0.0.1", box.PUBLIC_IP, "Donghan2", "donghan2",
                        "agy.exe", "gemini-work", self.tmp):
             self.assertNotIn(needle, text)
@@ -1029,6 +1037,52 @@ class T42AsciiNoOwnerNameStill(unittest.TestCase):
             self.assertTrue(raw.isascii(), path.name)
             self.assertNotIn(OWNER_NAME.encode("utf-8"), raw)
             self.assertNotIn(OWNER_NAME, raw.decode("ascii", "replace"))
+
+
+class T43T1TargetResolved(unittest.TestCase):
+    def test_first_ipv4_from_resolver(self):
+        seen = []
+
+        def resolver(*args):
+            seen.append(args)
+            return [(box.socket.AF_INET, box.socket.SOCK_STREAM, 6, "", ("13.107.1.1", 443))]
+        self.assertEqual(box.t1_target(resolver=resolver), "13.107.1.1")
+        self.assertEqual(seen, [(box.PUBLIC_NAME, 443, box.socket.AF_INET, box.socket.SOCK_STREAM)])
+
+
+class T44T1TargetFallback(unittest.TestCase):
+    def test_error_empty_or_not_ipv4_gives_fallback(self):
+        def raises(*args):
+            raise OSError("no name")
+        self.assertEqual(box.t1_target(resolver=raises), "8.8.8.8")
+        self.assertEqual(box.t1_target(resolver=lambda *a: []), "8.8.8.8")
+        for bad in ("2001:db8::1", "999.1.1.1", "host.example", "", None):
+            result = [(box.socket.AF_INET, box.socket.SOCK_STREAM, 6, "", (bad, 443))]
+            self.assertEqual(box.t1_target(resolver=lambda *a, r=result: r), "8.8.8.8", repr(bad))
+
+
+class T45SelftestUsesT1Target(SelftestRunBase):
+    def test_control_and_box_use_the_resolved_ip(self):
+        record = self.run_selftest()
+        control = self.seen["control_args"]
+        box_args = self.seen["argv"][5:]
+        self.assertEqual(control[control.index("--ip") + 1], FAKE_T1_IP)
+        self.assertEqual(box_args[box_args.index("--ip") + 1], FAKE_T1_IP)
+        self.assertEqual(record["t1_ip"], FAKE_T1_IP)
+
+    def test_given_target_and_bad_target(self):
+        record = box.selftest(self.out, "C:\\a\\agy.exe", "Donghan2", ["token=" + self.secret], runner=self.runner,
+                              control=self.control, lan=lambda: None, user=lambda: "donghan2",
+                              python="C:\\py\\python.exe", target=lambda: "not-an-ip")
+        control = self.seen["control_args"]
+        self.assertEqual(control[control.index("--ip") + 1], "8.8.8.8")
+        self.assertEqual(record["t1_ip"], "8.8.8.8")
+
+
+class T46FallbackConstant(unittest.TestCase):
+    def test_public_ip_and_no_old_address(self):
+        self.assertEqual(box.PUBLIC_IP, "8.8.8.8")
+        self.assertNotIn("1.1.1.1", MODULE_PATH.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

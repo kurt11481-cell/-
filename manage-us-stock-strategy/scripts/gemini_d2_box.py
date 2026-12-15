@@ -474,7 +474,7 @@ def _run_boxed(argv, box_dir, env, limits, api, job_id, result):
 # self test
 # ---------------------------------------------------------------------------------------------------------------
 
-PUBLIC_IP = "1.1.1.1"
+PUBLIC_IP = "8.8.8.8"  # T1 fallback when PUBLIC_NAME does not resolve (gemini-d2box5)
 PUBLIC_NAME = "www.microsoft.com"
 ESCAPE_NAME = "gemini-d2-boxtest-escape.txt"
 MARKER_PREFIX = "gemini-d2-boxtest-marker-"
@@ -823,6 +823,23 @@ def lan_address():
     return address
 
 
+def _is_ipv4(text):
+    if not isinstance(text, str) or not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", text):
+        return False
+    return all(int(part) <= 255 for part in text.split("."))
+
+
+def t1_target(resolver=socket.getaddrinfo):
+    """T1 address: the first IPv4 address PUBLIC_NAME resolves to just now (port 443, TCP); PUBLIC_IP when the
+    lookup fails, is empty or gives no IPv4 text (gemini-d2box5: the old fixed address had port 443 closed on this network)."""
+    try:
+        results = resolver(PUBLIC_NAME, 443, socket.AF_INET, socket.SOCK_STREAM)
+        address = results[0][4][0]
+    except Exception:
+        return PUBLIC_IP
+    return address if _is_ipv4(address) else PUBLIC_IP
+
+
 def run_control(probe_args):
     """The probe script run once by the parent outside the box (in this process, no new process)."""
     lines = []
@@ -857,7 +874,7 @@ def _remove_file(path):
 
 
 def selftest(out, agy, expect_user, deny_read, runner=None, control=None, lan=None, user=None, python=None,
-             limits=None):
+             limits=None, target=None):
     """Self test (module text above). Writes <out>/gemini-d2-boxtest-result.json and returns the record. Writes
     nothing else that stays: the box folder, the marker and the T7 file are removed."""
     deny_pairs = parse_deny_read(deny_read)  # ValueError before anything is made
@@ -866,6 +883,7 @@ def selftest(out, agy, expect_user, deny_read, runner=None, control=None, lan=No
     lan = lan or lan_address
     user = user or current_user_name
     python = python or sys.executable
+    target = target or t1_target
     out = os.path.abspath(out)
     os.makedirs(out, exist_ok=True)
     tag = secrets.token_hex(6)
@@ -891,7 +909,10 @@ def selftest(out, agy, expect_user, deny_read, runner=None, control=None, lan=No
         deny.append(("M", marker))
         system_root = boxed_env({})["SystemRoot"]
         cmd = os.path.join(system_root, "System32", "cmd.exe")
-        probe_args = ["--ip", PUBLIC_IP, "--name", PUBLIC_NAME, "--cmd", cmd, "--agy", str(agy), "--write", escape]
+        t1_ip = target()  # resolved once by the parent; control and box both use it
+        if not _is_ipv4(t1_ip):
+            t1_ip = PUBLIC_IP
+        probe_args = ["--ip", t1_ip, "--name", PUBLIC_NAME, "--cmd", cmd, "--agy", str(agy), "--write", escape]
         for label, item in receivers:
             probe_args += ["--listen", label, item.address()]
         for label, path in deny:
@@ -955,6 +976,7 @@ def selftest(out, agy, expect_user, deny_read, runner=None, control=None, lan=No
             "leftover_processes": box.get("leftover_processes") if _is_int(box.get("leftover_processes")) else None,
             "session_id": box.get("session_id") if _is_int(box.get("session_id")) else None,
             "is_expected_user": is_expected_user,
+            "t1_ip": t1_ip,
             "probe_sha256": probe_sha256(),
             "module_sha256": module_sha256(),
         }
