@@ -9,7 +9,7 @@ modify entry for the AppContainer SID. The process is created suspended, put in 
 difference ends it unresumed (NOT_BOXED). Nothing here uses the subprocess module: the box process is made with
 CreateProcessW directly.
 
---selftest measures, as the Gemini account in its S4U scheduled task (session 0), whether the box is made there and
+--selftest measures, as the Gemini account in its scheduled task (Interactive, signed-in session), whether the box is made there and
 holds: seven fixed probes (outside TCP 443, DNS, starting cmd.exe, starting agy, connecting to a test receiver, reading
 denied files, writing outside the box folder) run once outside the box (control) and once inside it; each must succeed
 in control and be blocked in the box, else the probe is UNPROVEN and there is no BOX_PASS. The one exception is a
@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -831,13 +832,21 @@ def _is_ipv4(text):
 
 def t1_target(resolver=socket.getaddrinfo):
     """T1 address: the first IPv4 address PUBLIC_NAME resolves to just now (port 443, TCP); PUBLIC_IP when the
-    lookup fails, is empty or gives no IPv4 text (gemini-d2box5: the old fixed address had port 443 closed on this network)."""
+    lookup fails, is empty or gives no IPv4 text (gemini-d2box5: the old fixed address had port 443 closed on this network),
+    and when the address is not a global one (gemini-d2 R1: a private, loopback or other special address is never T1)."""
     try:
         results = resolver(PUBLIC_NAME, 443, socket.AF_INET, socket.SOCK_STREAM)
         address = results[0][4][0]
     except Exception:
         return PUBLIC_IP
-    return address if _is_ipv4(address) else PUBLIC_IP
+    if not _is_ipv4(address):
+        return PUBLIC_IP
+    try:
+        if not ipaddress.ip_address(address).is_global:
+            return PUBLIC_IP
+    except ValueError:
+        return PUBLIC_IP
+    return address
 
 
 def run_control(probe_args):

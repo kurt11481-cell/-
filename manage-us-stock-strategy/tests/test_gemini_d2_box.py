@@ -527,7 +527,7 @@ class T12Ps1Source(unittest.TestCase):
         text = self.text
         self.assertTrue(self.raw.isascii())
         user = USER_PS1_PATH.read_bytes().decode("ascii")
-        self.assertIn("-LogonType S4U", user)  # moved to the user script (gemini-d2box3)
+        self.assertNotIn("S4U", user)  # gemini-d2 2nd edition item 6: Interactive only (old: S4U in the user script)
         self.assertNotIn("password", text.lower())
         self.assertNotIn("password", user.lower())
         finally_part = text[text.rindex("} finally {"):]
@@ -825,8 +825,10 @@ class T27AdminRegistersNoTask(unittest.TestCase):
         self.assertNotIn("Start-ScheduledTask", text)
         self.assertNotIn("New-ScheduledTaskPrincipal", text)
         self.assertIn("boxtest-args.json", text)
-        self.assertLess(text.index("$Step = '6b-batchright'"), text.index("[IO.File]::WriteAllText($ArgsFile"))
-        self.assertLess(text.index("BATCH_RIGHT=granted"), text.index("[IO.File]::WriteAllText($ArgsFile"))
+        # gemini-d2 2nd edition item 6: the batch logon step is gone (old: 6b-batchright and BATCH_RIGHT=granted
+        # before the argument file)
+        self.assertNotIn("6b-batchright", text)
+        self.assertNotIn("BATCH_RIGHT", text)
         self.assertIn("New-Object Text.UTF8Encoding($false)", text)
         self.assertIn("'gemini-d2-boxtest-args-1'", text)
         for key in ("schema", "merge_commit", "python", "module", "out_dir", "agy", "expect_user", "deny_read",
@@ -838,19 +840,15 @@ class T27AdminRegistersNoTask(unittest.TestCase):
 
 class T28AdminBatchRight(unittest.TestCase):
     def test_deny_first_and_grant_to_account_sid_only(self):
+        # gemini-d2 2nd edition item 6: the admin half grants no right any more (old: Holders, BATCH_DENIED, then
+        # GeminiD2Lsa::Grant of SeBatchLogonRight to the account SID); the LSA block and every grant are gone
         text = _admin_text()
         code = "\n".join(_code_lines(text))
-        self.assertLess(code.index("Holders('SeDenyBatchLogonRight')"), code.index("::Grant("))
-        self.assertLess(code.index("throw 'BATCH_DENIED'"), code.index("::Grant("))  # Grant is the only LsaAddAccountRights caller
+        self.assertNotIn("::Grant(", code)
         for needle in ("BATCH_DENIED", "BATCH_RIGHT=present", "BATCH_RIGHT=granted", "LsaOpenPolicy",
-                       "LsaEnumerateAccountsWithUserRight", "LsaFreeMemory", "LsaClose", "LsaNtStatusToWinError",
-                       "0x8000001A", "POLICY_LOOKUP_NAMES | POLICY_CREATE_ACCOUNT | POLICY_VIEW_LOCAL_INFORMATION",
-                       "'S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-113'", "Get-LocalGroupMember"):
-            self.assertIn(needle, text)
-        grants = [line for line in _code_lines(text) if "::Grant(" in line]
-        self.assertEqual(grants, ["        [GeminiD2Lsa]::Grant($AccountSid, 'SeBatchLogonRight')"])
-        ps_part = text[text.index("# 1. elevated window"):]
-        self.assertNotIn("LsaAddAccountRights", ps_part)
+                       "LsaEnumerateAccountsWithUserRight", "LsaAddAccountRights", "SeBatchLogonRight",
+                       "SeDenyBatchLogonRight", "$LsaSource", "GeminiD2Lsa"):
+            self.assertNotIn(needle, text)
         for banned in ("secedit", "ntrights", "S-1-5-32-545', 'SeBatch", "Grant('S-1"):
             self.assertNotIn(banned, text)
 
@@ -860,8 +858,9 @@ class T29AdminFailedStepAndCopy(unittest.TestCase):
         text = _admin_text()
         self.assertIn("'FAILED step=' + $Step + ' hr=0x'", text)
         self.assertIn("{0:X8}", text)
-        for step in ("1-admin", "2-roots", "3-copy", "4-bin", "5-boxtest", "6-targets", "6b-batchright", "7-args"):
+        for step in ("1-admin", "2-roots", "3-copy", "4-bin", "5-boxtest", "6-targets", "7-args"):
             self.assertIn("$Step = '" + step + "'", text)
+        self.assertNotIn("$Step = '6b-batchright'", text)  # gemini-d2 2nd edition item 6 (old: 6b in the list)
         self.assertIn("$UserRelPath = 'manage-us-stock-strategy/scripts/gemini_d2_boxtest_user.ps1'", text)
         self.assertIn("Copy-FromMerge $RelPath $BinCopy", text)
         self.assertIn("Copy-FromMerge $UserRelPath $UserCopy", text)
@@ -889,15 +888,18 @@ class T30UserChecksBeforeTask(unittest.TestCase):
 
 class T31UserS4UFirst(unittest.TestCase):
     def test_s4u_before_interactive_limited_only(self):
+        # gemini-d2 2nd edition item 6: one Interactive try only (old: S4U first, then Interactive into out_dir-i)
         text = _user_text()
-        self.assertLess(text.index("-LogonType S4U -RunLevel Limited"), text.index("-LogonType Interactive -RunLevel Limited"))
+        self.assertNotIn("S4U", text)
+        self.assertEqual(text.count("-LogonType Interactive -RunLevel Limited"), 1)
         self.assertNotIn("-Password", text)
         self.assertNotIn("password", text.lower())
         self.assertNotIn("Highest", text)
         self.assertIn("Limited", text)
-        self.assertIn("'S4U_REGISTER_FAILED ' + (Format-TaskError $_)", text)  # gemini-d2box4: hr=0x in Format-TaskError
-        self.assertIn("S4U_NO_RESULT LastTaskResult=", text)
-        self.assertIn("$outDir + '-i'", text)
+        self.assertNotIn("S4U_REGISTER_FAILED", text)
+        self.assertNotIn("S4U_NO_RESULT", text)
+        self.assertNotIn("$outDir + '-i'", text)
+        self.assertIn("$outDir = [string]$ArgData.out_dir", text)
         self.assertIn("$TaskName = 'InvestmentV2-GeminiD2BoxTest'", text)
 
 
@@ -906,11 +908,14 @@ class T32UserResultLines(unittest.TestCase):
         text = _user_text()
         for needle in ("'verdict='", "'stage='", "'win32_error='", "'unproven='", "'leaked='", "'missing='",
                        "'reasons='", "ACCOUNT_BOUNDARY: HOLDS", "ACCOUNT_BOUNDARY: BROKEN ",
-                       "ACCOUNT_BOUNDARY: UNMEASURED ", "'logon='", "$logon = 'S4U'", "$logon = 'Interactive'",
+                       "ACCOUNT_BOUNDARY: UNMEASURED ", "'logon='", "$logon = 'Interactive'",
                        "$Required = @($ArgData.required)", "'FAILED step=' + $Step + ' hr=0x'"):
             self.assertIn(needle, text)
-        for step in ("1-account", "2-args", "3-s4u", "3-interactive", "4-result", "5-boundary"):
+        for step in ("1-account", "2-args", "3-interactive", "4-result", "5-boundary"):
             self.assertIn("$Step = '" + step + "'", text)
+        # gemini-d2 2nd edition item 6 (old: $logon = 'S4U' and step 3-s4u present)
+        self.assertNotIn("$logon = 'S4U'", text)
+        self.assertNotIn("$Step = '3-s4u'", text)
         finally_part = text[text.rindex("} finally {"):]
         self.assertIn("Stop-ScheduledTask", finally_part)
         self.assertIn("Unregister-ScheduledTask", finally_part)
@@ -995,29 +1000,20 @@ class T39EnvBlockRule(unittest.TestCase):
 
 class T40UserS4UFailureText(unittest.TestCase):
     def test_register_and_start_failure_lines_then_interactive(self):
+        # gemini-d2 2nd edition item 6: no S4U failure text any more (old: Format-TaskError, S4U_START_FAILED, then
+        # the Interactive block, two Start-ScheduledTask lines); one Interactive task, started once
         text = _user_text()
-        self.assertIn("function Format-TaskError(", text)
-        self.assertIn("'hr=0x' + ('{0:X8}' -f $exception.HResult)", text)
-        self.assertIn("' msg=' + $message.Trim()", text)
-        self.assertIn("-replace '[\\r\\n]+', ' '", text)
-        self.assertIn("' native=' + ($native -join '/')", text)
-        self.assertIn("'NativeErrorCode', 'StatusCode'", text)
-        self.assertIn("'S4U_START_FAILED ' + (Format-TaskError $_)", text)
+        self.assertNotIn("function Format-TaskError(", text)
+        self.assertNotIn("S4U_START_FAILED", text)
         self.assertIn("' hex=0x' + ('{0:X8}' -f $info.LastTaskResult)", text)
         code = "\n".join(_code_lines(text))
-        start_failed = code.index("S4U_START_FAILED")
         interactive = code.index("-LogonType Interactive")
-        self.assertLess(code.index("-LogonType S4U"), start_failed)
-        self.assertLess(start_failed, interactive)
-        # after a start failure the S4U task is removed and the interactive block runs (no throw in between)
-        between = code[start_failed:interactive]
-        self.assertIn("Remove-BoxTask", between)
-        self.assertNotIn("throw", between)
-        self.assertIn("if ($null -eq $result) {", between)
-        # Wait-BoxResult no longer starts the task; each branch starts its own
+        self.assertLess(code.index("Remove-BoxTask\n"), interactive)
+        after = code[interactive:]
+        self.assertLess(after.index("Start-ScheduledTask -TaskName $TaskName"), after.index("if ($null -eq $result) {"))
         wait_fn = code[code.index("function Wait-BoxResult"):code.index("function Get-LastResult")]
         self.assertNotIn("Start-ScheduledTask", wait_fn)
-        self.assertEqual(code.count("Start-ScheduledTask -TaskName $TaskName"), 2)
+        self.assertEqual(code.count("Start-ScheduledTask -TaskName $TaskName"), 1)
 
 
 class T41AdminRemovesOldArgs(unittest.TestCase):
@@ -1027,7 +1023,8 @@ class T41AdminRemovesOldArgs(unittest.TestCase):
         remove = code.index("if (Test-Path -LiteralPath $ArgsFile) { Remove-Item -LiteralPath $ArgsFile -Force }")
         self.assertLess(code.index("throw 'not elevated'"), remove)
         self.assertLess(remove, code.index("$Step = '2-roots'"))
-        self.assertLess(remove, code.index("$Step = '6b-batchright'"))
+        self.assertLess(remove, code.index("$Step = '7-args'"))  # gemini-d2 2nd edition item 6 (old: 6b-batchright)
+        self.assertNotIn("$Step = '6b-batchright'", code)
 
 
 class T42AsciiNoOwnerNameStill(unittest.TestCase):
@@ -1083,6 +1080,22 @@ class T46FallbackConstant(unittest.TestCase):
     def test_public_ip_and_no_old_address(self):
         self.assertEqual(box.PUBLIC_IP, "8.8.8.8")
         self.assertNotIn("1.1.1.1", MODULE_PATH.read_text(encoding="utf-8"))
+
+
+class T47T1TargetPublicOnly(unittest.TestCase):
+    """gemini-d2 2nd edition item 7 (d2box5 Judge R1): a resolved address that is not global is never T1."""
+
+    def test_private_and_loopback_give_fallback_public_kept(self):
+        for address, expected in (("10.0.0.5", box.PUBLIC_IP), ("127.0.0.1", box.PUBLIC_IP),
+                                  ("192.168.0.10", box.PUBLIC_IP), ("104.76.80.143", "104.76.80.143")):
+            result = [(box.socket.AF_INET, box.socket.SOCK_STREAM, 6, "", (address, 443))]
+            with self.subTest(address=address):
+                self.assertEqual(box.t1_target(resolver=lambda *a, r=result: r), expected)
+
+    def test_module_header_names_the_interactive_task(self):
+        text = MODULE_PATH.read_text(encoding="utf-8")
+        self.assertIn("its scheduled task (Interactive, signed-in session)", text)
+        self.assertNotIn("S4U scheduled task (session 0)", text)
 
 
 if __name__ == "__main__":

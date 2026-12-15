@@ -80,3 +80,13 @@ manage-us-stock-strategy/scripts/gemini_d2_box.py
 manage-us-stock-strategy/scripts/register_gemini_d2_boxtest.ps1
 manage-us-stock-strategy/scripts/gemini_d2_boxtest_user.ps1
 manage-us-stock-strategy/tests/test_gemini_d2_box.py
+
+# Gemini dedicated-account runner and feeder (gemini-d2, 2026-12-15)
+manage-us-stock-strategy/scripts/gemini_d2_common.py
+manage-us-stock-strategy/scripts/gemini_d2_feeder.py
+manage-us-stock-strategy/scripts/gemini_d2_runner.py
+manage-us-stock-strategy/scripts/register_gemini_d2_tasks.ps1
+manage-us-stock-strategy/assets/gemini-d2-kinds.json
+manage-us-stock-strategy/assets/gemini-d2-limits.example.json
+manage-us-stock-strategy/assets/gemini-d2-trials/*
+manage-us-stock-strategy/tests/test_gemini_d2.py

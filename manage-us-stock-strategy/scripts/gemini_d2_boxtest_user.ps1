@@ -3,9 +3,8 @@
 # admin half (register_gemini_d2_boxtest.ps1) printed its NEXT line:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File C:\gemini-d2-bin\app\manage-us-stock-strategy\scripts\gemini_d2_boxtest_user.ps1
 # Steps: account check (the Gemini account, not elevated) -> argument file from bin (fixed path, path prefix checks)
-# -> its own one-time S4U task (no stored credential, limited, 10 minute limit); when that task cannot be registered
-# or started, or leaves no result, the line (with the error text) is printed and the same test runs once more as an
-# Interactive task -> verdict lines
+# -> its own one-time Interactive task (this signed-in account, no stored credential, limited, 10 minute limit; the
+# runner task of the Gemini account runs the same way, gemini-d2) -> verdict lines
 # -> account boundary lines -> task removed (finally). It writes nothing outside its result folder and runs no
 # elevated command.
 
@@ -38,20 +37,6 @@ function New-BoxAction([string]$OutDir) {
         '--expect-user', $Expected, '--deny-read') + @($ArgData.deny_read)
     $argText = ($argList | ForEach-Object { '"' + $_ + '"' }) -join ' '
     return New-ScheduledTaskAction -Execute $ArgData.python -Argument $argText -WorkingDirectory $BinRoot
-}
-
-function Format-TaskError($ErrorRecord) {
-    # 'hr=0x<8 hex> msg=<message on one line>' and, for a CimException, ' native=<NativeErrorCode>/<StatusCode>'
-    $exception = $ErrorRecord.Exception
-    $text = 'hr=0x' + ('{0:X8}' -f $exception.HResult)
-    $message = ([string]$exception.Message) -replace '[\r\n]+', ' '
-    $text = $text + ' msg=' + $message.Trim()
-    $native = @()
-    foreach ($name in @('NativeErrorCode', 'StatusCode')) {
-        if ($exception.PSObject.Properties[$name] -and $null -ne $exception.$name) { $native += [string]$exception.$name }
-    }
-    if ($native.Count -gt 0) { $text = $text + ' native=' + ($native -join '/') }
-    return $text
 }
 
 function Wait-BoxResult([string]$ResultPath) {
@@ -104,52 +89,22 @@ try {
     $Required = @($ArgData.required)
     if ($Required.Count -eq 0) { throw 'BAD_ARGS' }
 
-    # 3. its own one-time S4U task first (no stored credential), limited, 10 minute limit
-    $Step = '3-s4u'
+    # 3. its own one-time Interactive task (this signed-in window's account; no stored credential), limited, 10 minute
+    #    limit (gemini-d2: the runner of the Gemini account runs the same way, so the box is measured there only)
+    $Step = '3-interactive'
     Remove-BoxTask
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
-    $result = $null
-    $logon = $null
     $outDir = [string]$ArgData.out_dir
-    $registered = $false
-    try {
-        $taskPrincipal = New-ScheduledTaskPrincipal -UserId $Me -LogonType S4U -RunLevel Limited
-        Register-ScheduledTask -TaskName $TaskName -Action (New-BoxAction $outDir) -Principal $taskPrincipal -Settings $settings | Out-Null
-        $registered = $true
-    } catch {
-        Write-Output ('S4U_REGISTER_FAILED ' + (Format-TaskError $_))
-    }
-    $s4uStarted = $false
-    if ($registered) {
-        try {
-            Start-ScheduledTask -TaskName $TaskName
-            $s4uStarted = $true
-        } catch {
-            Write-Output ('S4U_START_FAILED ' + (Format-TaskError $_))
-        }
-    }
-    if ($s4uStarted) {
-        $result = Wait-BoxResult (Join-Path $outDir $ArgData.result_name)
-        if ($null -eq $result) { Write-Output ('S4U_NO_RESULT LastTaskResult=' + (Get-LastResult)) }
-        else { $logon = 'S4U' }
-    }
-    Remove-BoxTask
-
-    # 3b. once more as an Interactive task (this signed-in window's account), same test, out folder ending -i
+    $taskPrincipal = New-ScheduledTaskPrincipal -UserId $Me -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskName $TaskName -Action (New-BoxAction $outDir) -Principal $taskPrincipal -Settings $settings | Out-Null
+    Start-ScheduledTask -TaskName $TaskName
+    $result = Wait-BoxResult (Join-Path $outDir $ArgData.result_name)
     if ($null -eq $result) {
-        $Step = '3-interactive'
-        $outDir = $outDir + '-i'
-        $taskPrincipal = New-ScheduledTaskPrincipal -UserId $Me -LogonType Interactive -RunLevel Limited
-        Register-ScheduledTask -TaskName $TaskName -Action (New-BoxAction $outDir) -Principal $taskPrincipal -Settings $settings | Out-Null
-        Start-ScheduledTask -TaskName $TaskName
-        $result = Wait-BoxResult (Join-Path $outDir $ArgData.result_name)
-        if ($null -eq $result) {
-            Write-Output 'NO_RESULT'
-            Write-Output ('LastTaskResult=' + (Get-LastResult))
-            throw 'NO_RESULT'
-        }
-        $logon = 'Interactive'
+        Write-Output 'NO_RESULT'
+        Write-Output ('LastTaskResult=' + (Get-LastResult))
+        throw 'NO_RESULT'
     }
+    $logon = 'Interactive'
 
     # 4. verdict lines
     $Step = '4-result'
