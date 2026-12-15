@@ -186,4 +186,11 @@ J7 R5 호출 목록이 빠짐없고 매일 경로에 TEMPORAL_VIOLATION이 없�
 - 2026-12-14 [등급 A] 재검토(Opus, high, CLAUDE.md V5) 6건 — 결론 바뀜 0 · 정정 6(백업 생성 시점·재실행, Cboe 조기 폐장 시각, authority_as_of 분 단위, 원문 기록 날짜, 기준선 sha 재는 곳·실패 목록 경로, activated_at 입력·T9 시각) · 미반영 0. 인용 C1~C14 원문 일치 확인. (작업자 약 19만 토큰·7.6분)
 - 남은 확인 필요(V5 2회차는 결론 변화 없어 생략): 예약 시각표, 9/22 교체 때 쓴 도구.
 - **착수 승인 기록** — 결정 카드 cmsg_0137MRzn9nuDvvQmVxm6WeX92WQYyXuqDoKtG6YuqdxYSs(이 스레드가 게시, 수정안 = 이 지시문 cal-2027) · 고른 항목 A '오늘 밤 착수' · 누른 계정 user_01KuMGKfZu1SBYxtMmg4vAiH(프로젝트 주인) · 2026-12-14 12:37:36 KST. 하네스 wake에서 옮김. 당일 1회, Builder는 2026-12-14 안에 띄운다(23:30 문서 커밋 뒤). 날짜를 넘기면 같은 지시문으로 카드를 다시 받는다.
-- 상태: 착수 승인됨 · 23:30 문서 커밋 대기.
+- 상태(12/14): 착수 승인됨 · 23:30 문서 커밋 대기 → 커밋됨.
+- 2026-12-14 Builder(worktree-cal-2027) 커밋 a87174672fe84784183fcbe1e507586fc833b18f — 7파일, 새 시험 20/20, 기준선 실패 76건 전후 같음(새 실패 0). 달력 9ae0810f4f7cac7be4afbd93fe69d3a77474cb1f721252e32b75122547c3f0c2(2026-01-01~2027-12-31, 502 세션), 원문 묶음 641b9a92ea9d212d195e847d5b97459d03b780d45aafaa587bbf3112c52be35e.
+- 2026-12-14 Judge(읽기 전용, 별도 세션) J0~J9 PASS, 필수 수정 0 — 요약 docs/claude/cal-2027-judge-report.md.
+- 2026-12-15 09:09 KST 사장 "병합 완료" — 병합 커밋 a6e6c29(사장 터미널).
+- 2026-12-15 10:03 KST 미리 보기 PASS(staged ff3bb3a1…, 운영 파일과 9칸만 다름 확인).
+- 2026-12-15 10:06 KST 활성화(사장 터미널, --apply-production-cutover) PASS — activated_at 2026-12-15T01:06:05Z, cohort identity-session-cal2027-20261215-v1, 운영 manifest c5ee680d → d765a184625a8ce83915928b13ed1bd20fe59ac76def33dd92c7db655e13c629, 백업 workspace/outputs/activation/cal-2027/previous-manifest.json(c5ee680d, .gitignore:17로 git 밖). 신원 4664e82b·order_authority false·execution_quantity null 그대로.
+- 2026-12-15 11:36 KST 사장 터미널 커밋 cfe3bea(운영 manifest 1파일).
+- 상태: 활성화 끝. 남은 확인 = 12/16 06:15 KST 자동 코어 SESSION_CALENDAR 경고 없음 · 2027-01-04(미국) 첫 2027 세션 뒤 결과. 관제판 cal-2028(설계 결정 기한 2027-10-31) 추가.
