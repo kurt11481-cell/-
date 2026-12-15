@@ -80,6 +80,9 @@ WAIT_SLICE_SECONDS = 0.2
 REAP_SECONDS = 10.0
 PIPE_CHUNK = 65536
 REQUIRED_ENV_KEYS = ("SystemRoot", "SYSTEMDRIVE")
+# copied from the parent only when missing in the given env and present in the parent (else skipped): an
+# AppContainer start fails with error 203 (ERROR_ENVVAR_NOT_FOUND) without them (gemini-d2box4, measured 2026-12-15)
+LAUNCH_ENV_KEYS = ("TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "ComSpec", "PATHEXT", "windir")
 
 BoxLimits = namedtuple("BoxLimits", ["seconds", "output_bytes", "memory_bytes"])
 DEFAULT_LIMITS = BoxLimits(seconds=120.0, output_bytes=65536, memory_bytes=512 * 1024 * 1024)
@@ -152,9 +155,10 @@ def command_line(argv):
 
 
 def boxed_env(env, parent=None):
-    """The given environment only; SystemRoot and SYSTEMDRIVE are always present (sockets fail without them), taken
-    from the given values or, when missing there, from the parent environment. No other parent key is copied.
-    ValueError when one of the two cannot be found."""
+    """The given environment; SystemRoot and SYSTEMDRIVE are always present (sockets fail without them), taken
+    from the given values or, when missing there, from the parent environment (ValueError when one of the two cannot
+    be found). The launch keys (LAUNCH_ENV_KEYS) are copied from the parent when missing in the given values and
+    present there; a missing one is skipped. No other parent key is copied (PATH included)."""
     parent = os.environ if parent is None else parent
     result = {str(key): str(value) for key, value in dict(env or {}).items()}
     for key in REQUIRED_ENV_KEYS:
@@ -168,6 +172,14 @@ def boxed_env(env, parent=None):
         if not value:
             raise ValueError("ENV_REQUIRED")
         result[key] = value
+    for key in LAUNCH_ENV_KEYS:
+        if any(name.upper() == key.upper() for name in result):
+            continue
+        for name, candidate in parent.items():
+            if str(name).upper() == key.upper():
+                if candidate:
+                    result[key] = str(candidate)
+                break
     return result
 
 

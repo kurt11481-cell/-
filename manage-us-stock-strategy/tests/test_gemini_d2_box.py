@@ -299,7 +299,11 @@ class T08EnvOnlyGiven(BoxRunTestBase):
         api = FakeApi()
         self.run_box(api, env={"TEMP": "t", "SystemRoot": "C:\\Windows", "SYSTEMDRIVE": "C:"})
         keys = sorted(entry.split("=", 1)[0] for entry in api.block.split("\0") if entry)
-        self.assertEqual(keys, ["SYSTEMDRIVE", "SystemRoot", "TEMP"])
+        # gemini-d2box4: besides the given keys only launch keys (LAUNCH_ENV_KEYS) of this process may appear
+        allowed = {"SYSTEMDRIVE", "SYSTEMROOT", "TEMP"} | {key.upper() for key in box.LAUNCH_ENV_KEYS}
+        self.assertTrue({"SYSTEMDRIVE", "SystemRoot", "TEMP"} <= set(keys))
+        self.assertTrue({key.upper() for key in keys} <= allowed, keys)
+        self.assertNotIn("PATH", {key.upper() for key in keys})
 
 
 class T09Judge(unittest.TestCase):
@@ -590,7 +594,8 @@ class T15EnvSystemRoot(unittest.TestCase):
         parent = {"SystemRoot": "C:\\Windows", "SYSTEMDRIVE": "C:", "PATH": "C:\\x", "USERPROFILE": "C:\\Users\\u",
                   "APPDATA": "C:\\a"}
         env = box.boxed_env({"TEMP": "t"}, parent=parent)
-        self.assertEqual(sorted(env), ["SYSTEMDRIVE", "SystemRoot", "TEMP"])
+        # gemini-d2box4: the launch keys present in the parent (APPDATA, USERPROFILE) are copied too; PATH is not
+        self.assertEqual(sorted(env), ["APPDATA", "SYSTEMDRIVE", "SystemRoot", "TEMP", "USERPROFILE"])
         self.assertEqual(env["SystemRoot"], "C:\\Windows")
         with self.assertRaises(ValueError):
             box.boxed_env({}, parent={"PATH": "x"})
@@ -882,7 +887,7 @@ class T31UserS4UFirst(unittest.TestCase):
         self.assertNotIn("password", text.lower())
         self.assertNotIn("Highest", text)
         self.assertIn("Limited", text)
-        self.assertIn("S4U_REGISTER_FAILED hr=0x", text)
+        self.assertIn("'S4U_REGISTER_FAILED ' + (Format-TaskError $_)", text)  # gemini-d2box4: hr=0x in Format-TaskError
         self.assertIn("S4U_NO_RESULT LastTaskResult=", text)
         self.assertIn("$outDir + '-i'", text)
         self.assertIn("$TaskName = 'InvestmentV2-GeminiD2BoxTest'", text)
@@ -931,6 +936,99 @@ class T35MovedExpectations(unittest.TestCase):
                        "-WorkingDirectory $BinRoot", "'--expect-user', $Expected, '--deny-read'", "'--selftest'",
                        "'-I', '-S'"):
             self.assertIn(needle, user)
+
+LAUNCH_PARENT = {"SystemRoot": "C:\\Windows", "SYSTEMDRIVE": "C:", "TEMP": "C:\\t", "TMP": "C:\\tmp",
+                 "LOCALAPPDATA": "C:\\l", "APPDATA": "C:\\a", "USERPROFILE": "C:\\u",
+                 "ComSpec": "C:\\Windows\\system32\\cmd.exe", "PATHEXT": ".COM;.EXE", "windir": "C:\\Windows",
+                 "PATH": "C:\\x", "SECRET_X": "s"}
+
+
+class T36LaunchKeysCopied(unittest.TestCase):
+    def test_launch_keys_from_parent_only(self):
+        env = box.boxed_env({}, parent=LAUNCH_PARENT)
+        self.assertEqual(box.LAUNCH_ENV_KEYS, ("TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "ComSpec",
+                                               "PATHEXT", "windir"))
+        for key in box.LAUNCH_ENV_KEYS:
+            self.assertEqual(env[key], LAUNCH_PARENT[key])
+        self.assertNotIn("PATH", env)
+        self.assertNotIn("SECRET_X", env)
+        self.assertEqual(sorted(env), sorted(box.LAUNCH_ENV_KEYS + box.REQUIRED_ENV_KEYS))
+
+
+class T37LaunchKeysMissing(unittest.TestCase):
+    def test_missing_launch_key_skipped_missing_system_root_fails(self):
+        env = box.boxed_env({}, parent={"SystemRoot": "C:\\Windows", "SYSTEMDRIVE": "C:", "PATH": "x"})
+        self.assertEqual(sorted(env), ["SYSTEMDRIVE", "SystemRoot"])
+        env = box.boxed_env({}, parent={"SystemRoot": "C:\\Windows", "SYSTEMDRIVE": "C:", "TEMP": ""})
+        self.assertNotIn("TEMP", env)
+        with self.assertRaises(ValueError):
+            box.boxed_env({}, parent={"SYSTEMDRIVE": "C:", "TEMP": "t", "PATH": "x"})
+
+
+class T38GivenEnvWins(unittest.TestCase):
+    def test_given_value_wins_case_ignored(self):
+        env = box.boxed_env({"temp": "mine", "Userprofile": "me"}, parent=LAUNCH_PARENT)
+        self.assertEqual(env["temp"], "mine")
+        self.assertEqual(env["Userprofile"], "me")
+        self.assertNotIn("TEMP", env)
+        self.assertNotIn("USERPROFILE", env)
+        self.assertEqual(env["TMP"], "C:\\tmp")
+
+
+class T39EnvBlockRule(unittest.TestCase):
+    def test_sorted_without_case_and_nul_ends(self):
+        block = box.env_block(box.boxed_env({}, parent=LAUNCH_PARENT))
+        self.assertTrue(block.endswith("\0\0"))
+        names = [entry.split("=", 1)[0] for entry in block[:-2].split("\0")]
+        self.assertEqual(names, sorted(names, key=str.upper))
+        self.assertEqual(len(names), len(box.LAUNCH_ENV_KEYS) + len(box.REQUIRED_ENV_KEYS))
+        self.assertEqual(box.env_block({"b": "2", "A": "1"}), "A=1\0b=2\0\0")
+
+
+class T40UserS4UFailureText(unittest.TestCase):
+    def test_register_and_start_failure_lines_then_interactive(self):
+        text = _user_text()
+        self.assertIn("function Format-TaskError(", text)
+        self.assertIn("'hr=0x' + ('{0:X8}' -f $exception.HResult)", text)
+        self.assertIn("' msg=' + $message.Trim()", text)
+        self.assertIn("-replace '[\\r\\n]+', ' '", text)
+        self.assertIn("' native=' + ($native -join '/')", text)
+        self.assertIn("'NativeErrorCode', 'StatusCode'", text)
+        self.assertIn("'S4U_START_FAILED ' + (Format-TaskError $_)", text)
+        self.assertIn("' hex=0x' + ('{0:X8}' -f $info.LastTaskResult)", text)
+        code = "\n".join(_code_lines(text))
+        start_failed = code.index("S4U_START_FAILED")
+        interactive = code.index("-LogonType Interactive")
+        self.assertLess(code.index("-LogonType S4U"), start_failed)
+        self.assertLess(start_failed, interactive)
+        # after a start failure the S4U task is removed and the interactive block runs (no throw in between)
+        between = code[start_failed:interactive]
+        self.assertIn("Remove-BoxTask", between)
+        self.assertNotIn("throw", between)
+        self.assertIn("if ($null -eq $result) {", between)
+        # Wait-BoxResult no longer starts the task; each branch starts its own
+        wait_fn = code[code.index("function Wait-BoxResult"):code.index("function Get-LastResult")]
+        self.assertNotIn("Start-ScheduledTask", wait_fn)
+        self.assertEqual(code.count("Start-ScheduledTask -TaskName $TaskName"), 2)
+
+
+class T41AdminRemovesOldArgs(unittest.TestCase):
+    def test_old_args_file_removed_in_step_one(self):
+        text = _admin_text()
+        code = "\n".join(_code_lines(text))
+        remove = code.index("if (Test-Path -LiteralPath $ArgsFile) { Remove-Item -LiteralPath $ArgsFile -Force }")
+        self.assertLess(code.index("throw 'not elevated'"), remove)
+        self.assertLess(remove, code.index("$Step = '2-roots'"))
+        self.assertLess(remove, code.index("$Step = '6b-batchright'"))
+
+
+class T42AsciiNoOwnerNameStill(unittest.TestCase):
+    def test_both_scripts_after_d2box4(self):
+        for path in (PS1_PATH, USER_PS1_PATH):
+            raw = path.read_bytes()
+            self.assertTrue(raw.isascii(), path.name)
+            self.assertNotIn(OWNER_NAME.encode("utf-8"), raw)
+            self.assertNotIn(OWNER_NAME, raw.decode("ascii", "replace"))
 
 
 if __name__ == "__main__":

@@ -214,6 +214,8 @@ try {
     if (-not (Test-Path -LiteralPath $AgyPath -PathType Leaf)) { throw 'AGY_NOT_FOUND' }
     if ($MergeCommit -notmatch '^[0-9a-fA-F]{7,40}$') { throw 'merge commit is not a commit id' }
     if (-not (Test-Path -LiteralPath (Join-Path $PythonHome 'python.exe'))) { throw 'python.exe not in PythonHome' }
+    # an argument file left by a run that stopped part way is removed (written again in step 7)
+    if (Test-Path -LiteralPath $ArgsFile) { Remove-Item -LiteralPath $ArgsFile -Force }
 
     # 2. roots: plain folders owned by Administrators or SYSTEM, else stop
     $Step = '2-roots'
