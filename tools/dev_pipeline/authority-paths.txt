@@ -78,4 +78,5 @@ manage-us-stock-strategy/tests/test_gemini_room_up.py
 # Gemini dedicated account compute box (gemini-d2box, 2026-12-15)
 manage-us-stock-strategy/scripts/gemini_d2_box.py
 manage-us-stock-strategy/scripts/register_gemini_d2_boxtest.ps1
+manage-us-stock-strategy/scripts/gemini_d2_boxtest_user.ps1
 manage-us-stock-strategy/tests/test_gemini_d2_box.py
