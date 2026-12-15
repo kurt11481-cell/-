@@ -58,6 +58,7 @@ HHMM_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
 RUN_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 UTC_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 PRIVATE_NETS = tuple(ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+COMPUTER_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,15}$")
 
 UP_INT_KEYS = ("min_free_mb", "vm_max_memory_mb", "poll_seconds", "window_margin_minutes", "stale_extra_minutes",
                "pack_max_age_minutes", "pack_json_max_bytes")
@@ -217,10 +218,35 @@ def check_admin_root(path, roots=ADMIN_ROOTS) -> bool:
     return False
 
 
+def _api_computer_name():
+    import ctypes
+    buf = ctypes.create_unicode_buffer(32)
+    size = ctypes.c_ulong(len(buf))
+    # 4 = ComputerNamePhysicalNetBIOS: the local name, not a cluster name from _CLUSTER_NETWORK_NAME_.
+    if not ctypes.windll.kernel32.GetComputerNameExW(4, buf, ctypes.byref(size)):
+        return None
+    return buf.value
+
+
+def computer_name(api=_api_computer_name):
+    """NetBIOS name of this computer from the Windows API (GetComputerNameExW), never from the parent environment.
+    None when the API is missing or fails, or when the name is outside COMPUTER_NAME_RE."""
+    try:
+        name = api()
+    except Exception:
+        return None
+    if isinstance(name, str) and COMPUTER_NAME_RE.fullmatch(name):
+        return name
+    return None
+
+
 def child_env(admin_dir) -> dict:
-    """Fixed environment of the PowerShell child. Nothing is copied from the parent environment."""
+    """Fixed environment of the PowerShell child. Nothing is copied from the parent environment.
+    COMPUTERNAME comes from computer_name(): without it the Hyper-V cmdlets stop with "Value cannot be null.
+    Parameter name: name" (preflight 2026-12-14 23:31 KST). With no valid name the key is left out and the
+    Hyper-V reads fail closed (PS_OUTPUT)."""
     tmp = os.path.join(str(admin_dir), "tmp")
-    return {
+    env = {
         "SystemRoot": "C:\\Windows",
         "windir": "C:\\Windows",
         "SystemDrive": "C:",
@@ -239,6 +265,10 @@ def child_env(admin_dir) -> dict:
         "APPDATA": tmp,
         "USERPROFILE": tmp,
     }
+    name = computer_name()
+    if name is not None:
+        env["COMPUTERNAME"] = name
+    return env
 
 
 def decode_output(data):
