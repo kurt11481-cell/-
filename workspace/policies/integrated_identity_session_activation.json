@@ -1,12 +1,12 @@
 {
   "activation_schema_version": "1.0",
   "activation_status": "ACTIVE",
-  "activation_reason": "Explicit user-approved MRVL/SOXX identity activation; existing 12 records and current calendar preserved. No Broker acquisition or execution authority change.",
-  "activated_at": "2026-09-22T23:42:29.180887+00:00",
+  "activation_reason": "cal-2027: 2026-2027 calendar, identity unchanged (cal-2027-wait-1214)",
+  "activated_at": "2026-12-15T01:06:05Z",
   "authority_modes_allowed": [
     "CURRENT"
   ],
-  "activation_cohort_id": "identity-confirmation-approved-20260922T234229Z",
+  "activation_cohort_id": "identity-session-cal2027-20261215-v1",
   "instrument_identity": {
     "authority_id": "US_EQUITY_INSTRUMENT_IDENTITY_CURRENT_V1",
     "active_registry_hash": "4664e82b3c8968f850857c0de5849f33a24a4e862c3c60fc47b4746b1e7988c9",
@@ -34,8 +34,8 @@
   },
   "session_calendar": {
     "calendar_policy_identity": "US_EQUITIES_CORE_SESSION_V2",
-    "active_calendar_hash": "2421eeb7e115ad640b6b0ec76d0d88cfe2a49499c12c39dc35ea5f71c1fed22b",
-    "active_calendar_version": "2026-09-03.1",
+    "active_calendar_hash": "9ae0810f4f7cac7be4afbd93fe69d3a77474cb1f721252e32b75122547c3f0c2",
+    "active_calendar_version": "2026-12-13.1",
     "timezone_identity": "America/New_York",
     "operating_mic_scope": [
       "XNYS",
@@ -48,9 +48,9 @@
       "CBOE"
     ],
     "coverage_start": "2026-01-01",
-    "coverage_end": "2026-12-31",
-    "source_bundle_id": "US_EQUITIES_CORE_SESSION_2026_THROUGH_20261231_V1",
-    "source_bundle_hash": "2bc1212764229074ed6cfca2550e7a78d96cc395aa8f6b0c912091b3e88f9f05",
-    "authority_as_of": "2026-09-03T10:38:02-04:00"
+    "coverage_end": "2027-12-31",
+    "source_bundle_id": "US_EQUITIES_CORE_SESSION_2026_THROUGH_20271231_V1",
+    "source_bundle_hash": "641b9a92ea9d212d195e847d5b97459d03b780d45aafaa587bbf3112c52be35e",
+    "authority_as_of": "2026-12-13T21:29:59-05:00"
   }
 }
