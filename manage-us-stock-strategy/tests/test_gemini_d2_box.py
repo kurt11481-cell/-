@@ -15,6 +15,8 @@ from pathlib import Path
 SCRIPT_ROOT = Path(__file__).resolve().parents[1] / "scripts"
 MODULE_PATH = SCRIPT_ROOT / "gemini_d2_box.py"
 PS1_PATH = SCRIPT_ROOT / "register_gemini_d2_boxtest.ps1"
+USER_PS1_PATH = SCRIPT_ROOT / "gemini_d2_boxtest_user.ps1"
+AUTHORITY_PATHS = Path(__file__).resolve().parents[2] / "tools" / "dev_pipeline" / "authority-paths.txt"
 SPEC = importlib.util.spec_from_file_location("gemini_d2_box", MODULE_PATH)
 box = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(box)
@@ -515,8 +517,10 @@ class T12Ps1Source(unittest.TestCase):
     def test_rules(self):
         text = self.text
         self.assertTrue(self.raw.isascii())
-        self.assertIn("-LogonType S4U", text)
+        user = USER_PS1_PATH.read_bytes().decode("ascii")
+        self.assertIn("-LogonType S4U", user)  # moved to the user script (gemini-d2box3)
         self.assertNotIn("password", text.lower())
+        self.assertNotIn("password", user.lower())
         finally_part = text[text.rindex("} finally {"):]
         self.assertIn("Stop-ScheduledTask", finally_part)
         self.assertIn("Unregister-ScheduledTask", finally_part)
@@ -530,9 +534,9 @@ class T12Ps1Source(unittest.TestCase):
         self.assertIn("robocopy", text)
         self.assertIn("ReparsePoint", text)
         self.assertIn("GetOwner", text)
-        self.assertIn("-RunLevel Limited", text)
-        self.assertIn("-AllowStartIfOnBatteries", text)
-        self.assertIn("New-TimeSpan -Minutes 10", text)
+        self.assertIn("-RunLevel Limited", user)
+        self.assertIn("-AllowStartIfOnBatteries", user)
+        self.assertIn("New-TimeSpan -Minutes 10", user)
         self.assertNotIn(OWNER_NAME, self.raw.decode("ascii", "replace"))
         self.assertNotIn("Set-Content", text)
         self.assertNotIn("Copy-Item", text)
@@ -764,15 +768,169 @@ class T24FileProbesUseWin32(unittest.TestCase):
 class T25Ps1Boundary(unittest.TestCase):
     def test_boundary_lines_and_targets(self):
         text = PS1_PATH.read_bytes().decode("ascii")
-        for needle in ("AGY_NOT_FOUND", "NO_RESULT", "ACCOUNT_READABLE", "ACCOUNT_BOUNDARY", "UNMEASURED", "HOLDS",
-                       "ABSENT", "signPri.key", "OpenRead"):
+        user = USER_PS1_PATH.read_bytes().decode("ascii")
+        for needle in ("AGY_NOT_FOUND", "ABSENT", "signPri.key", "OpenRead"):
             self.assertIn(needle, text)
+        for needle in ("NO_RESULT", "ACCOUNT_READABLE", "ACCOUNT_BOUNDARY", "UNMEASURED", "HOLDS"):
+            self.assertIn(needle, user)  # moved to the user script (gemini-d2box3)
         for label in ("token", "brain", "z6work", "z6room", "z6backup", "repo", "owner", "npki", "kiwoom"):
             self.assertRegex(text, r"'" + label + r"'")
         agy = text.index("Test-Path -LiteralPath $AgyPath")
-        register = re.search(r"(?<!Un)Register-ScheduledTask", text).start()
-        self.assertLess(agy, register)
+        args_write = text.index("[IO.File]::WriteAllText($ArgsFile")  # the admin half registers no task now
+        self.assertLess(agy, args_write)
         self.assertNotIn(OWNER_NAME, text)
+
+
+def _admin_text():
+    return PS1_PATH.read_bytes().decode("ascii")
+
+
+def _user_text():
+    return USER_PS1_PATH.read_bytes().decode("ascii")
+
+
+def _code_lines(text):
+    return [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+
+
+class T26AdminTargets(unittest.TestCase):
+    def test_token_exact_file_and_kiwoom_candidates(self):
+        text = _admin_text()
+        self.assertIn(r"'C:\gemini-work\home\.gemini\antigravity-cli\antigravity-oauth-token'", text)
+        self.assertRegex(text, r"Test-ReadOne \$tokenFile")
+        self.assertNotIn("Find-ReadableFile (Join-Path $home2 '.gemini') ", text)
+        self.assertIn(r"'C:\OpenAPI'", text)
+        self.assertIn("-like 'Kiwoom*'", text)
+        self.assertIn(r"Get-ChildItem -LiteralPath 'C:\' -Directory", text)
+        self.assertIn("'*OpenAPI*'", text)
+
+
+class T27AdminRegistersNoTask(unittest.TestCase):
+    def test_no_task_creation_and_args_after_batch_right(self):
+        text = _admin_text()
+        self.assertIsNone(re.search(r"(?<!Un)Register-ScheduledTask", text))
+        self.assertNotIn("Start-ScheduledTask", text)
+        self.assertNotIn("New-ScheduledTaskPrincipal", text)
+        self.assertIn("boxtest-args.json", text)
+        self.assertLess(text.index("$Step = '6b-batchright'"), text.index("[IO.File]::WriteAllText($ArgsFile"))
+        self.assertLess(text.index("BATCH_RIGHT=granted"), text.index("[IO.File]::WriteAllText($ArgsFile"))
+        self.assertIn("New-Object Text.UTF8Encoding($false)", text)
+        self.assertIn("'gemini-d2-boxtest-args-1'", text)
+        for key in ("schema", "merge_commit", "python", "module", "out_dir", "agy", "expect_user", "deny_read",
+                    "required", "result_name"):
+            self.assertRegex(text, r"\n\s+" + key + r"\s+= ")
+        self.assertIn("NEXT: sign in as Donghan2, open PowerShell (not elevated), run:", text)
+        self.assertIn("'powershell -NoProfile -ExecutionPolicy Bypass -File ' + $UserCopy", text)
+
+
+class T28AdminBatchRight(unittest.TestCase):
+    def test_deny_first_and_grant_to_account_sid_only(self):
+        text = _admin_text()
+        code = "\n".join(_code_lines(text))
+        self.assertLess(code.index("Holders('SeDenyBatchLogonRight')"), code.index("::Grant("))
+        self.assertLess(code.index("throw 'BATCH_DENIED'"), code.index("::Grant("))  # Grant is the only LsaAddAccountRights caller
+        for needle in ("BATCH_DENIED", "BATCH_RIGHT=present", "BATCH_RIGHT=granted", "LsaOpenPolicy",
+                       "LsaEnumerateAccountsWithUserRight", "LsaFreeMemory", "LsaClose", "LsaNtStatusToWinError",
+                       "0x8000001A", "POLICY_LOOKUP_NAMES | POLICY_CREATE_ACCOUNT | POLICY_VIEW_LOCAL_INFORMATION",
+                       "'S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-113'", "Get-LocalGroupMember"):
+            self.assertIn(needle, text)
+        grants = [line for line in _code_lines(text) if "::Grant(" in line]
+        self.assertEqual(grants, ["        [GeminiD2Lsa]::Grant($AccountSid, 'SeBatchLogonRight')"])
+        ps_part = text[text.index("# 1. elevated window"):]
+        self.assertNotIn("LsaAddAccountRights", ps_part)
+        for banned in ("secedit", "ntrights", "S-1-5-32-545', 'SeBatch", "Grant('S-1"):
+            self.assertNotIn(banned, text)
+
+
+class T29AdminFailedStepAndCopy(unittest.TestCase):
+    def test_step_names_and_user_script_copy(self):
+        text = _admin_text()
+        self.assertIn("'FAILED step=' + $Step + ' hr=0x'", text)
+        self.assertIn("{0:X8}", text)
+        for step in ("1-admin", "2-roots", "3-copy", "4-bin", "5-boxtest", "6-targets", "6b-batchright", "7-args"):
+            self.assertIn("$Step = '" + step + "'", text)
+        self.assertIn("$UserRelPath = 'manage-us-stock-strategy/scripts/gemini_d2_boxtest_user.ps1'", text)
+        self.assertIn("Copy-FromMerge $RelPath $BinCopy", text)
+        self.assertIn("Copy-FromMerge $UserRelPath $UserCopy", text)
+        self.assertIn("hash-object --no-filters $Dest", text)
+
+
+class T30UserChecksBeforeTask(unittest.TestCase):
+    def test_account_and_args_checks_first(self):
+        text = _user_text()
+        register = re.search(r"(?<!Un)Register-ScheduledTask", text).start()
+        for code in ("WRONG_ACCOUNT", "NO_ARGS", "BAD_ARGS"):
+            self.assertLess(text.index("throw '" + code + "'"), register)
+        self.assertLess(text.rindex("throw 'BAD_ARGS'"), register)
+        self.assertIn("$BinPrefix = 'C:\\gemini-d2-bin\\'", text)
+        self.assertIn("$OutPrefix = 'C:\\gemini-d2-state\\boxtest\\'", text)
+        self.assertIn("Test-Under ([string]$ArgData.python) $BinPrefix", text)
+        self.assertIn("Test-Under ([string]$ArgData.module) $BinPrefix", text)
+        self.assertIn("Test-Under ([string]$ArgData.out_dir) $OutPrefix", text)
+        self.assertIn("OrdinalIgnoreCase", text)
+        self.assertIn("Contains('..')", text)
+        self.assertIn("IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)", text)
+        self.assertIn("$ArgsFile = 'C:\\gemini-d2-bin\\boxtest-args.json'", text)
+        self.assertNotRegex(text, r"(?m)^param\(")
+
+
+class T31UserS4UFirst(unittest.TestCase):
+    def test_s4u_before_interactive_limited_only(self):
+        text = _user_text()
+        self.assertLess(text.index("-LogonType S4U -RunLevel Limited"), text.index("-LogonType Interactive -RunLevel Limited"))
+        self.assertNotIn("-Password", text)
+        self.assertNotIn("password", text.lower())
+        self.assertNotIn("Highest", text)
+        self.assertIn("Limited", text)
+        self.assertIn("S4U_REGISTER_FAILED hr=0x", text)
+        self.assertIn("S4U_NO_RESULT LastTaskResult=", text)
+        self.assertIn("$outDir + '-i'", text)
+        self.assertIn("$TaskName = 'InvestmentV2-GeminiD2BoxTest'", text)
+
+
+class T32UserResultLines(unittest.TestCase):
+    def test_result_boundary_logon_and_finally(self):
+        text = _user_text()
+        for needle in ("'verdict='", "'stage='", "'win32_error='", "'unproven='", "'leaked='", "'missing='",
+                       "'reasons='", "ACCOUNT_BOUNDARY: HOLDS", "ACCOUNT_BOUNDARY: BROKEN ",
+                       "ACCOUNT_BOUNDARY: UNMEASURED ", "'logon='", "$logon = 'S4U'", "$logon = 'Interactive'",
+                       "$Required = @($ArgData.required)", "'FAILED step=' + $Step + ' hr=0x'"):
+            self.assertIn(needle, text)
+        for step in ("1-account", "2-args", "3-s4u", "3-interactive", "4-result", "5-boundary"):
+            self.assertIn("$Step = '" + step + "'", text)
+        finally_part = text[text.rindex("} finally {"):]
+        self.assertIn("Stop-ScheduledTask", finally_part)
+        self.assertIn("Unregister-ScheduledTask", finally_part)
+        self.assertNotIn("antigravity-oauth-token", text)
+        self.assertNotIn("icacls", text)
+
+
+class T33AsciiNoOwnerName(unittest.TestCase):
+    def test_both_scripts(self):
+        for path in (PS1_PATH, USER_PS1_PATH):
+            raw = path.read_bytes()
+            self.assertTrue(raw.isascii(), path.name)
+            self.assertNotIn(OWNER_NAME, raw.decode("ascii", "replace"))
+            self.assertNotIn(OWNER_NAME.encode("utf-8"), raw)
+
+
+class T34AuthorityPath(unittest.TestCase):
+    def test_user_script_line_once_below_admin(self):
+        lines = AUTHORITY_PATHS.read_text(encoding="utf-8").splitlines()
+        user = "manage-us-stock-strategy/scripts/gemini_d2_boxtest_user.ps1"
+        self.assertEqual(lines.count(user), 1)
+        admin_at = lines.index("manage-us-stock-strategy/scripts/register_gemini_d2_boxtest.ps1")
+        self.assertEqual(lines[admin_at + 1], user)
+
+
+class T35MovedExpectations(unittest.TestCase):
+    def test_task_lines_live_in_the_user_script(self):
+        # T12 and T25 expectations about the task now read the user script (gemini-d2box3)
+        user = _user_text()
+        for needle in ("-AllowStartIfOnBatteries", "-DontStopIfGoingOnBatteries", "New-TimeSpan -Minutes 10",
+                       "-WorkingDirectory $BinRoot", "'--expect-user', $Expected, '--deny-read'", "'--selftest'",
+                       "'-I', '-S'"):
+            self.assertIn(needle, user)
 
 
 if __name__ == "__main__":

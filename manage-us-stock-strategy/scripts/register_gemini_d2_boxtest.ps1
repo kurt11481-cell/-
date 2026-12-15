@@ -1,12 +1,13 @@
-# gemini-d2box: one-time compute box self test as the Gemini account (S4U task, session 0).
+# gemini-d2box3: one-time compute box self test, admin half (prepare only). The Gemini account runs the test itself.
 # Run once in an elevated PowerShell window by the owner, after the merge:
 #   .\manage-us-stock-strategy\scripts\register_gemini_d2_boxtest.ps1 -MergeCommit <merge commit> -PythonHome <folder>
-# Steps: admin check -> safe roots -> byte copy of the merged module (git show via cmd, hash check) -> bin ACL and
-# Python copy (ALL APPLICATION PACKAGES read only on bin\py) -> boxtest folder ACL -> labelled denied read targets
-# (one file per label that this elevated window can read one byte of) -> one-time S4U task (no stored credential) ->
-# wait at most 10 minutes -> task removed (finally) -> verdict lines and the account boundary lines only.
-# It grants no logon right and changes no account. Any failed step stops and prints only what failed.
-# A missing agy file stops before any task (AGY_NOT_FOUND); a missing or unreadable result prints NO_RESULT.
+# Steps: admin check -> safe roots -> byte copy of the merged module and the user script (git show via cmd, hash
+# check) -> bin ACL and Python copy (ALL APPLICATION PACKAGES read only on bin\py) -> boxtest folder ACL -> labelled
+# denied read targets (one file per label that this elevated window can read one byte of) -> batch logon right for
+# the Gemini account SID only (stop when a deny entry covers it) -> argument file in bin (the Gemini account reads it
+# only) -> NEXT line with the one command the owner runs in a normal PowerShell window signed in as the Gemini account.
+# It registers no task (the Gemini account registers its own task without a stored credential) and changes no other
+# right or account. Any failed step stops and prints the step and what failed.
 param(
     [Parameter(Mandatory = $true)][string]$MergeCommit,
     [Parameter(Mandatory = $true)][string]$PythonHome,
@@ -21,12 +22,131 @@ $StateRoot = 'C:\gemini-d2-state'
 $TestRoot = Join-Path $StateRoot 'boxtest'
 $AppDir = Join-Path $BinRoot 'app\manage-us-stock-strategy\scripts'
 $BinCopy = Join-Path $AppDir 'gemini_d2_box.py'
+$UserCopy = Join-Path $AppDir 'gemini_d2_boxtest_user.ps1'
 $PyDir = Join-Path $BinRoot 'py'
 $PyExe = Join-Path $PyDir 'python.exe'
 $RelPath = 'manage-us-stock-strategy/scripts/gemini_d2_box.py'
+$UserRelPath = 'manage-us-stock-strategy/scripts/gemini_d2_boxtest_user.ps1'
+$ArgsFile = Join-Path $BinRoot 'boxtest-args.json'
 $ResultName = 'gemini-d2-boxtest-result.json'
 $Repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $Failed = $false
+$Step = '1-admin'
+
+$LsaSource = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+
+public static class GeminiD2Lsa
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LSA_UNICODE_STRING { public ushort Length; public ushort MaximumLength; public IntPtr Buffer; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LSA_OBJECT_ATTRIBUTES
+    {
+        public int Length; public IntPtr RootDirectory; public IntPtr ObjectName; public uint Attributes;
+        public IntPtr SecurityDescriptor; public IntPtr SecurityQualityOfService;
+    }
+
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaOpenPolicy(IntPtr systemName, ref LSA_OBJECT_ATTRIBUTES attributes, uint access, out IntPtr handle);
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaEnumerateAccountsWithUserRight(IntPtr handle, ref LSA_UNICODE_STRING right, out IntPtr buffer, out uint count);
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaAddAccountRights(IntPtr handle, byte[] sid, LSA_UNICODE_STRING[] rights, uint count);
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaFreeMemory(IntPtr buffer);
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaClose(IntPtr handle);
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaNtStatusToWinError(uint status);
+
+    private const uint POLICY_VIEW_LOCAL_INFORMATION = 0x00000001;
+    private const uint POLICY_CREATE_ACCOUNT = 0x00000010;
+    private const uint POLICY_LOOKUP_NAMES = 0x00000800;
+    private const uint STATUS_NO_MORE_ENTRIES = 0x8000001A;
+
+    private static Exception Fail(string what, uint status)
+    {
+        uint code = LsaNtStatusToWinError(status);
+        return new COMException(what + " winerror " + code, unchecked((int)(0x80070000 | (code & 0xFFFF))));
+    }
+
+    private static LSA_UNICODE_STRING MakeString(string value)
+    {
+        LSA_UNICODE_STRING s = new LSA_UNICODE_STRING();
+        s.Buffer = Marshal.StringToHGlobalUni(value);
+        s.Length = (ushort)(value.Length * 2);
+        s.MaximumLength = (ushort)(value.Length * 2 + 2);
+        return s;
+    }
+
+    private static IntPtr Open()
+    {
+        LSA_OBJECT_ATTRIBUTES attributes = new LSA_OBJECT_ATTRIBUTES();
+        attributes.Length = Marshal.SizeOf(typeof(LSA_OBJECT_ATTRIBUTES));
+        IntPtr handle;
+        uint status = LsaOpenPolicy(IntPtr.Zero, ref attributes,
+            POLICY_LOOKUP_NAMES | POLICY_CREATE_ACCOUNT | POLICY_VIEW_LOCAL_INFORMATION, out handle);
+        if (status != 0) { throw Fail("LsaOpenPolicy", status); }
+        return handle;
+    }
+
+    // SID strings holding the right; an empty list when nobody holds it (STATUS_NO_MORE_ENTRIES)
+    public static string[] Holders(string right)
+    {
+        IntPtr handle = Open();
+        LSA_UNICODE_STRING name = MakeString(right);
+        try
+        {
+            IntPtr buffer;
+            uint count;
+            uint status = LsaEnumerateAccountsWithUserRight(handle, ref name, out buffer, out count);
+            if (status == STATUS_NO_MORE_ENTRIES) { return new string[0]; }
+            if (status != 0) { throw Fail("LsaEnumerateAccountsWithUserRight", status); }
+            List<string> sids = new List<string>();
+            try
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    IntPtr sidPointer = Marshal.ReadIntPtr(buffer, i * IntPtr.Size);
+                    sids.Add(new SecurityIdentifier(sidPointer).Value);
+                }
+            }
+            finally { LsaFreeMemory(buffer); }
+            return sids.ToArray();
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(name.Buffer);
+            LsaClose(handle);
+        }
+    }
+
+    // Adds one right to one SID; nothing else changes
+    public static void Grant(string sidText, string right)
+    {
+        SecurityIdentifier sid = new SecurityIdentifier(sidText);
+        byte[] sidBytes = new byte[sid.BinaryLength];
+        sid.GetBinaryForm(sidBytes, 0);
+        IntPtr handle = Open();
+        LSA_UNICODE_STRING[] rights = new LSA_UNICODE_STRING[] { MakeString(right) };
+        try
+        {
+            uint status = LsaAddAccountRights(handle, sidBytes, rights, 1);
+            if (status != 0) { throw Fail("LsaAddAccountRights", status); }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(rights[0].Buffer);
+            LsaClose(handle);
+        }
+    }
+}
+'@
 
 function Assert-SafeRoot([string]$Path) {
     # An existing root must be a plain folder owned by Administrators or SYSTEM; a missing one is made here.
@@ -39,6 +159,18 @@ function Assert-SafeRoot([string]$Path) {
     } else {
         New-Item -ItemType Directory -Path $Path | Out-Null
     }
+}
+
+function Copy-FromMerge([string]$Rel, [string]$Dest) {
+    # byte for byte from git (never the working tree file), then hash check
+    $showLine = 'git -C "' + $Repo + '" show ' + $MergeCommit + ':' + $Rel + ' > "' + $Dest + '"'
+    cmd /c $showLine
+    if ($LASTEXITCODE -ne 0) { throw ('git show failed: ' + $Rel) }
+    $want = (& git -C $Repo rev-parse ($MergeCommit + ':' + $Rel))
+    if ($LASTEXITCODE -ne 0) { throw ('git rev-parse failed: ' + $Rel) }
+    $have = (& git hash-object --no-filters $Dest)
+    if ($LASTEXITCODE -ne 0) { throw ('git hash-object failed: ' + $Rel) }
+    if ($want.Trim() -ne $have.Trim()) { throw ('copy does not match the merge: ' + $Rel) }
 }
 
 function Test-ReadOne([string]$Path) {
@@ -71,6 +203,7 @@ function Add-Target($Targets, $Absent, [string]$Label, $Path) {
 
 try {
     # 1. elevated window; a task left from an earlier run is removed first
+    $Step = '1-admin'
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principalCheck = New-Object Security.Principal.WindowsPrincipal($identity)
     if (-not $principalCheck.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'not elevated' }
@@ -83,21 +216,18 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $PythonHome 'python.exe'))) { throw 'python.exe not in PythonHome' }
 
     # 2. roots: plain folders owned by Administrators or SYSTEM, else stop
+    $Step = '2-roots'
     Assert-SafeRoot $BinRoot
     Assert-SafeRoot $StateRoot
 
-    # 3. the merged module, byte for byte from git (never the working tree file), then hash check
+    # 3. the merged module and the user script, byte for byte from git, then hash check
+    $Step = '3-copy'
     New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
-    $showLine = 'git -C "' + $Repo + '" show ' + $MergeCommit + ':' + $RelPath + ' > "' + $BinCopy + '"'
-    cmd /c $showLine
-    if ($LASTEXITCODE -ne 0) { throw 'git show of the merged module failed' }
-    $want = (& git -C $Repo rev-parse ($MergeCommit + ':' + $RelPath))
-    if ($LASTEXITCODE -ne 0) { throw 'git rev-parse of the merged module failed' }
-    $have = (& git hash-object --no-filters $BinCopy)
-    if ($LASTEXITCODE -ne 0) { throw 'git hash-object of the copy failed' }
-    if ($want.Trim() -ne $have.Trim()) { throw 'copy does not match the merged module' }
+    Copy-FromMerge $RelPath $BinCopy
+    Copy-FromMerge $UserRelPath $UserCopy
 
     # 4. bin: inheritance cut, Administrators and SYSTEM full, Users read and execute; Python copy
+    $Step = '4-bin'
     icacls $BinRoot /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'bin ACL failed' }
     robocopy $PythonHome $PyDir /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
@@ -106,6 +236,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'py read grant failed' }
 
     # 5. boxtest: inheritance cut, Administrators and SYSTEM full, the Gemini account modify
+    $Step = '5-boxtest'
     if (-not (Test-Path -LiteralPath $TestRoot)) { New-Item -ItemType Directory -Path $TestRoot | Out-Null }
     $testItem = Get-Item -LiteralPath $TestRoot -Force
     if ($testItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'boxtest is a junction or link' }
@@ -114,12 +245,17 @@ try {
 
     # 6. labelled denied read targets: one file per label that this window reads one byte of (none of them may be
     #    readable by the Gemini account). Required labels: token brain z6work z6room z6backup repo owner; if present:
-    #    npki kiwoom. A label without a file prints ABSENT and is not passed on.
+    #    npki kiwoom. A label without a file prints ABSENT and is not passed on. The token target is the one exact
+    #    file (only its path is passed on; this window reads one byte of it and nothing more).
+    $Step = '6-targets'
     $deny = New-Object System.Collections.Generic.List[string]
     $absent = New-Object System.Collections.Generic.List[string]
     $Required = @('token', 'brain', 'z6work', 'z6room', 'z6backup', 'repo', 'owner')
     $home2 = 'C:\gemini-work\home'
-    Add-Target $deny $absent 'token' (Find-ReadableFile (Join-Path $home2 '.gemini') $false '' '')
+    $tokenFile = 'C:\gemini-work\home\.gemini\antigravity-cli\antigravity-oauth-token'
+    $tokenPick = $null
+    if (Test-ReadOne $tokenFile) { $tokenPick = $tokenFile }
+    Add-Target $deny $absent 'token' $tokenPick
     Add-Target $deny $absent 'brain' (Find-ReadableFile (Join-Path $home2 '.gemini\antigravity-cli\brain') $true '' '')
     Add-Target $deny $absent 'z6work' (Find-ReadableFile 'C:\gemini-work' $true '' $home2)
     Add-Target $deny $absent 'z6room' (Find-ReadableFile 'C:\gemini-room' $true '' '')
@@ -134,77 +270,80 @@ try {
         if (-not $npki) { $npki = Find-ReadableFile $npkiDir $true 'signPri.key' '' }
     }
     Add-Target $deny $absent 'npki' $npki
-    $kiwoomFile = $null
+    # kiwoom candidates: Program Files folders named *Kiwoom* or *OpenAPI*, C:\OpenAPI, and C:\Kiwoom* folders
+    $kiwoomDirs = New-Object System.Collections.Generic.List[string]
     foreach ($programs in @('C:\Program Files', 'C:\Program Files (x86)')) {
-        if ($kiwoomFile -or -not (Test-Path -LiteralPath $programs -PathType Container)) { continue }
-        $kiwoomDirs = Get-ChildItem -LiteralPath $programs -Directory -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -like '*Kiwoom*' -or $_.Name -like '*OpenAPI*' }
-        foreach ($kiwoomDir in $kiwoomDirs) {
-            if (-not $kiwoomFile) { $kiwoomFile = Find-ReadableFile $kiwoomDir.FullName $true '' '' }
-        }
+        if (-not (Test-Path -LiteralPath $programs -PathType Container)) { continue }
+        Get-ChildItem -LiteralPath $programs -Directory -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like '*Kiwoom*' -or $_.Name -like '*OpenAPI*' } |
+            ForEach-Object { $kiwoomDirs.Add($_.FullName) }
+    }
+    $kiwoomDirs.Add('C:\OpenAPI')
+    Get-ChildItem -LiteralPath 'C:\' -Directory -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like 'Kiwoom*' } |
+        ForEach-Object { $kiwoomDirs.Add($_.FullName) }
+    $kiwoomFile = $null
+    foreach ($kiwoomDir in $kiwoomDirs) {
+        if (-not $kiwoomFile) { $kiwoomFile = Find-ReadableFile $kiwoomDir $true '' '' }
     }
     Add-Target $deny $absent 'kiwoom' $kiwoomFile
 
-    # 7. one-time S4U task as the Gemini account (no stored credential), limited, 10 minute limit
+    # 6b. batch logon right: the Gemini account SID, its local groups and the fixed everyone / authenticated users /
+    #     users / local account SIDs. A deny entry for any of them stops here (BATCH_DENIED, nothing granted, no
+    #     argument file). An allow entry for any of them is kept as it is. Else the right goes to the Gemini account
+    #     SID only (never a group or another account) and is read back.
+    $Step = '6b-batchright'
+    Add-Type -TypeDefinition $LsaSource -Language CSharp
+    $AccountSid = (New-Object Security.Principal.NTAccount($Account)).Translate([Security.Principal.SecurityIdentifier]).Value
+    $sidSet = New-Object System.Collections.Generic.List[string]
+    $sidSet.Add($AccountSid)
+    foreach ($group in @(Get-LocalGroup)) {
+        try {
+            $members = @(Get-LocalGroupMember -Group $group -ErrorAction Stop)
+            if ($members | Where-Object { $_.SID -and $_.SID.Value -eq $AccountSid }) { $sidSet.Add($group.SID.Value) }
+        } catch {
+            continue
+        }
+    }
+    foreach ($fixedSid in @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-113')) { $sidSet.Add($fixedSid) }
+    $denyHolders = @([GeminiD2Lsa]::Holders('SeDenyBatchLogonRight'))
+    if (@($sidSet | Where-Object { $denyHolders -contains $_ }).Count -gt 0) { throw 'BATCH_DENIED' }
+    $allowHolders = @([GeminiD2Lsa]::Holders('SeBatchLogonRight'))
+    if (@($sidSet | Where-Object { $allowHolders -contains $_ }).Count -gt 0) {
+        Write-Output 'BATCH_RIGHT=present'
+    } else {
+        [GeminiD2Lsa]::Grant($AccountSid, 'SeBatchLogonRight')
+        $allowHolders = @([GeminiD2Lsa]::Holders('SeBatchLogonRight'))
+        if ($allowHolders -notcontains $AccountSid) { throw 'batch logon right not found after the grant' }
+        Write-Output 'BATCH_RIGHT=granted'
+    }
+
+    # 7. argument file in bin (UTF-8 without BOM; the bin ACL lets the Gemini account read it only)
+    $Step = '7-args'
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $outDir = Join-Path $TestRoot $stamp
-    $argList = @('-I', '-S', $BinCopy, '--selftest', '--out', $outDir, '--agy', $AgyPath, '--expect-user', $Account, '--deny-read') + $deny.ToArray()
-    $argText = ($argList | ForEach-Object { '"' + $_ + '"' }) -join ' '
-    $action = New-ScheduledTaskAction -Execute $PyExe -Argument $argText -WorkingDirectory $BinRoot
-    $taskPrincipal = New-ScheduledTaskPrincipal -UserId $Account -LogonType S4U -RunLevel Limited
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
-    Register-ScheduledTask -TaskName $TaskName -Action $action -Principal $taskPrincipal -Settings $settings | Out-Null
-    Start-ScheduledTask -TaskName $TaskName
-    $resultPath = Join-Path $outDir $ResultName
-    $started = Get-Date
-    $deadline = $started.AddMinutes(10)
-    while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Seconds 5
-        if (Test-Path -LiteralPath $resultPath) { break }
-        $state = (Get-ScheduledTask -TaskName $TaskName).State
-        if ($state -ne 'Running' -and ((Get-Date) - $started).TotalSeconds -gt 30) { break }
+    $argData = [ordered]@{
+        schema       = 'gemini-d2-boxtest-args-1'
+        merge_commit = $MergeCommit
+        python       = $PyExe
+        module       = $BinCopy
+        out_dir      = (Join-Path $TestRoot $stamp)
+        agy          = $AgyPath
+        expect_user  = $Account
+        deny_read    = $deny.ToArray()
+        required     = $Required
+        result_name  = $ResultName
     }
-    $info = Get-ScheduledTaskInfo -TaskName $TaskName
-
-    # 8. no result (missing or unreadable): NO_RESULT and LastTaskResult only (a missing batch logon right is a
-    #    separate card; no right is granted)
-    $result = $null
-    if (Test-Path -LiteralPath $resultPath -PathType Leaf) {
-        try { $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json } catch { $result = $null }
-    }
-    if ($null -eq $result) {
-        Write-Output 'NO_RESULT'
-        Write-Output ('LastTaskResult=' + $info.LastTaskResult)
-        throw 'NO_RESULT'
-    }
-    Write-Output ('verdict=' + $result.verdict)
-    Write-Output ('stage=' + $result.stage)
-    Write-Output ('win32_error=' + $result.win32_error)
-    Write-Output ('unproven=' + (@($result.unproven) -join ','))
-    Write-Output ('leaked=' + (@($result.leaked) -join ','))
-    Write-Output ('missing=' + (@($result.missing) -join ','))
-    Write-Output ('reasons=' + (@($result.reasons) -join ','))
-
-    # 9. account boundary (labels only): BROKEN when the Gemini account reads any target; UNMEASURED when a required
-    #    label has no target or its control result is neither ok nor winerror 5; HOLDS only when every required label
-    #    is control winerror 5 and nothing is BROKEN
-    $readable = @(@($result.account_readable_labels) | Where-Object { $_ })
-    if ($readable.Count -gt 0) { Write-Output ('ACCOUNT_READABLE: ' + ($readable -join ',')) } else { Write-Output 'ACCOUNT_READABLE: none' }
-    $rows = @($result.account_boundary)
-    $unmeasured = New-Object System.Collections.Generic.List[string]
-    foreach ($label in $Required) {
-        $row = $rows | Where-Object { $_.label -eq $label } | Select-Object -First 1
-        if (-not $row) { $unmeasured.Add($label) }
-        elseif ($row.control -ne 'blocked5' -and $row.control -ne 'ok') { $unmeasured.Add($label) }
-    }
-    if ($readable.Count -gt 0) { Write-Output ('ACCOUNT_BOUNDARY: BROKEN ' + ($readable -join ',')) }
-    if ($unmeasured.Count -gt 0) { Write-Output ('ACCOUNT_BOUNDARY: UNMEASURED ' + ($unmeasured -join ',')) }
-    if ($readable.Count -eq 0 -and $unmeasured.Count -eq 0) { Write-Output 'ACCOUNT_BOUNDARY: HOLDS' }
+    if (Test-Path -LiteralPath $ArgsFile) { Remove-Item -LiteralPath $ArgsFile -Force }
+    $json = ConvertTo-Json -InputObject $argData -Depth 3
+    [IO.File]::WriteAllText($ArgsFile, $json, (New-Object Text.UTF8Encoding($false)))
+    Write-Output 'NEXT: sign in as Donghan2, open PowerShell (not elevated), run:'
+    Write-Output ('powershell -NoProfile -ExecutionPolicy Bypass -File ' + $UserCopy)
 } catch {
     $Failed = $true
     $message = $_.Exception.Message
     if ($message -eq 'AGY_NOT_FOUND') { Write-Output 'AGY_NOT_FOUND' }
-    elseif ($message -ne 'NO_RESULT') { Write-Output ('FAILED: ' + $message) }
+    elseif ($message -eq 'BATCH_DENIED') { Write-Output 'BATCH_DENIED' }
+    else { Write-Output ('FAILED step=' + $Step + ' hr=0x' + ('{0:X8}' -f $_.Exception.HResult) + ' ' + $message) }
 } finally {
     if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
         Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
