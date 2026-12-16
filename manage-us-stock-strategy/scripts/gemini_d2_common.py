@@ -3,7 +3,8 @@ limits file, the recheck and the size caps. Used by gemini_d2_feeder.py (the own
 (the Gemini account, from the administrator bin copy).
 
 Fixed values only: no argument or environment value changes a place; tests pass their own values in.
-Rule names are returned, never the matched text. The text checks call gemini_worker.precheck_text as it is.
+Rule names are returned, never the matched text. The text checks call gemini_worker.precheck_text as it is; a
+P3_NARROW hit alone is looked at again with http(s) web address tokens blanked (WEB_URL_RE, gemini-d2url).
 """
 
 from __future__ import annotations
@@ -77,6 +78,12 @@ PRINT_TIMEOUT_RE = re.compile(r"^[0-9]{1,3}m$", re.ASCII)
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$", re.ASCII)
 KST_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} KST$", re.ASCII)
 CREATED_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})? KST$", re.ASCII)
+# gemini-d2url U2: one http(s) web address token (scheme, a domain name whose last label is letters, an optional
+# port, a tail that starts with / ? or # and holds only A-Z a-z 0-9 - . _ ~ / ? # & = % +). Used only to blank
+# addresses in the copy that the narrow account-shape rule (P3_NARROW) looks at again.
+WEB_URL_RE = re.compile(
+    r"https?://(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?::[0-9]{1,5})?(?![A-Za-z0-9-])(?:[/?#][A-Za-z0-9\-._~/?#&=%+]*)?",
+    re.IGNORECASE)
 
 QUEUE_KEYS = frozenset({"schema", "id", "created_kst", "kind", "task", "excerpt", "files", "prev_id", "source_note",
                         "max_output_chars"})
@@ -459,13 +466,21 @@ class RecheckContext:
         self.now = now
 
 
+def strip_web_urls(text):
+    """Copy of text with each http(s) web address token (WEB_URL_RE) replaced by one space."""
+    return WEB_URL_RE.sub(" ", text)
+
+
 def recheck(job, files, ctx, kinds):
     """Sorted rule names of one job (empty = pass). files: (place, name, raw bytes) as read for this job.
 
     1 text files only (strict UTF-8, no NUL; .py for manifest copies only) 2 task and excerpt get the wide rules,
     file text the narrow rules (gemini_worker.precheck_text) 3 a manifest file matches the approved sha256
     4 real-name words in either 5 size: 5 files, 262144 bytes of file text, 24576 bytes of task + excerpt
-    6 pub_summary and counter wait for 2026-12-23 14:42:30 KST (KIND_NOT_YET)."""
+    6 pub_summary and counter wait for 2026-12-23 14:42:30 KST (KIND_NOT_YET).
+    gemini_worker.precheck_text runs as it is; only its P3_NARROW is looked at again on a copy of the file text
+    with web address tokens blanked (strip_web_urls) and dropped when that copy has no account shape. Every
+    other rule, and the wide check of task and excerpt, uses the original text."""
     rules = set()
     kind = job.get("kind")
     if kind not in kinds:
@@ -497,6 +512,8 @@ def recheck(job, files, ctx, kinds):
     wide = task + "\n" + excerpt
     narrow = "\n".join(narrow_parts)
     rules.update(gw.precheck_text(ctx.worker_cfg, wide, narrow))
+    if "P3_NARROW" in rules and not gw.has_account_shape(strip_web_urls(narrow), True):
+        rules.discard("P3_NARROW")  # gemini-d2url U1: the digits were only inside web addresses
     if not ctx.words:
         rules.add("REALNAME_MISSING")  # fail closed: the P1 words were not installed
     if word_hits(wide, ctx.words):
