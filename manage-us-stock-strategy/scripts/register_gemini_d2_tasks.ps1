@@ -440,11 +440,41 @@ try {
     $profilePath = (Get-CimInstance Win32_UserProfile -Filter ("SID='" + $AccountSid + "'")).LocalPath
     $startupDir = Join-Path $profilePath 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'
     $startup = @()
-    if (Test-Path -LiteralPath $startupDir) { $startup = @(Get-ChildItem -LiteralPath $startupDir -Force -Name | Sort-Object) }
-    Write-JsonFile (Join-Path $BinRoot 'expect.json') ([ordered]@{
+    # plain [string] names: the provider-decorated strings that a name-only listing returns carry PSPath and other
+    # note properties into ConvertTo-Json (expect.json grew to 3.9 MB) - gemini-d2fix2 G1
+    if (Test-Path -LiteralPath $startupDir) { $startup = @(Get-ChildItem -LiteralPath $startupDir -Force | ForEach-Object { [string]$_.Name } | Sort-Object) }
+    $expectPath = Join-Path $BinRoot 'expect.json'
+    Write-JsonFile $expectPath ([ordered]@{
         schema = 'gemini-d2-expect-1'; made_kst = ((Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + ' KST')
         tasks = @(Get-AccountTasks | Where-Object { $TransientOk -notcontains $_ }); run = @(Get-ValueNames ($hive + '\Run'))
         runonce = @(Get-ValueNames ($hive + '\RunOnce')); startup = $startup; transient_ok = $TransientOk })
+    # self-check right after the write (gemini-d2fix2 G2); any failure stops before 8-enable (runner task stays disabled).
+    # 65536 is the runner's JOB_FILE_MAX_BYTES (gemini_d2_common.py): a larger file is read as missing.
+    # The size is checked before parsing: Windows PowerShell 5.1 ConvertFrom-Json throws on text over about 2 MB.
+    $ExpectMaxBytes = 65536
+    $expectBytes = (Get-Item -LiteralPath $expectPath).Length
+    if ($expectBytes -gt $ExpectMaxBytes) { Stop-Install 'EXPECT_BAD' }
+    $expectObj = $null
+    try {
+        $expectObj = [IO.File]::ReadAllText($expectPath, $Utf8) | ConvertFrom-Json
+    } catch {
+        $expectObj = $null
+    }
+    if ($null -eq $expectObj) { Stop-Install 'EXPECT_BAD' }
+    if ($expectObj.schema -ne 'gemini-d2-expect-1') { Stop-Install 'EXPECT_BAD' }
+    # ask each property directly: wrapping in @() or piping would make a single string or null look like an array
+    if (-not ($expectObj.tasks -is [array])) { Stop-Install 'EXPECT_BAD' }
+    if (-not ($expectObj.run -is [array])) { Stop-Install 'EXPECT_BAD' }
+    if (-not ($expectObj.runonce -is [array])) { Stop-Install 'EXPECT_BAD' }
+    if (-not ($expectObj.startup -is [array])) { Stop-Install 'EXPECT_BAD' }
+    if (-not ($expectObj.transient_ok -is [array])) { Stop-Install 'EXPECT_BAD' }
+    foreach ($field in @('tasks', 'run', 'runonce', 'startup', 'transient_ok')) {
+        foreach ($element in $expectObj.$field) {
+            if (-not ($element -is [string])) { Stop-Install 'EXPECT_BAD' }
+        }
+    }
+    Write-Output ('expect.json bytes=' + $expectBytes + ' tasks=' + $expectObj.tasks.Count + ' run=' + $expectObj.run.Count +
+        ' runonce=' + $expectObj.runonce.Count + ' startup=' + $expectObj.startup.Count)
 
     # 8. both tasks enabled (the STOP files keep them idle until the switch-on card)
     $Step = '8-enable'
