@@ -53,6 +53,14 @@ TOOL_RAN_CODES = frozenset({"TOOL_RAN", "TOOL_STEP", "HOOK_STEP_NOT_DENIED", "PE
                             "HOOK_COUNT_OVER"})
 MODEL_WORDS = ("not found", "unknown", "invalid", "not available", "not supported")
 JOB_PLACE_OK = frozenset({"GEMINI.md", ".agents", gw.HOOK_NONCE_FILE, gw.HOOK_LOG_DIR})
+# gemini-d2hold H3: Windows notification task names that Windows recreates with a new GUID or number. Code
+# constants only (never read from expect.json or any file); fullmatch only; used only for the "tasks" list.
+NOISE_TASK_RES = (
+    re.compile(r"(?:ActionCenter|SoftLanding)(?:Deferral|RefreshForExpiration)Task-"
+               r"\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}", re.ASCII),
+    re.compile(r"(?:ActionCenter|SoftLanding)TriggerTask-[0-9]{1,30}-render-"
+               r"\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}", re.ASCII),
+)
 LOCK_NAME = "runner.lock"
 LATCH_FILE = "latches.json"
 INIT_TOOLS_FILE = "init-tools.json"
@@ -293,10 +301,15 @@ def _all_str(items):
     return isinstance(items, list) and all(isinstance(item, str) for item in items)
 
 
+def _noise_task(name):
+    return any(pattern.fullmatch(name) for pattern in NOISE_TASK_RES)
+
+
 def compare_expect(expect, seen):
     """None when the lists match. A non-string element on the expected side (or a transient_ok that is not a list
     of strings) is EXPECT_MISSING, on the observed side EXPECT_UNKNOWN: a rest, never an exception or a latch
-    (gemini-d2fix2 G3). Only EXPECT_CHANGED latches."""
+    (gemini-d2fix2 G3). Only EXPECT_CHANGED latches. In "tasks" only, names that fully match NOISE_TASK_RES
+    (Windows notification tasks) are left out on both sides after transient_ok (gemini-d2hold H3)."""
     if not isinstance(expect, dict) or expect.get("schema") != dc.EXPECT_SCHEMA:
         return "EXPECT_MISSING"
     if not isinstance(seen, dict):
@@ -318,6 +331,8 @@ def compare_expect(expect, seen):
             return "EXPECT_UNKNOWN"
         if key == "tasks":
             want, have = set(want) - transient, set(have) - transient
+            want = {name for name in want if not _noise_task(name)}
+            have = {name for name in have if not _noise_task(name)}
         if set(want) != set(have):
             return "EXPECT_CHANGED"
     return None

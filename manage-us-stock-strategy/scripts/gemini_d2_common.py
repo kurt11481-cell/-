@@ -13,7 +13,7 @@ import hashlib
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import gemini_worker as gw
@@ -81,9 +81,11 @@ CREATED_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})? KST$", re.ASCI
 # gemini-d2url U2: one http(s) web address token (scheme, a domain name whose last label is letters, an optional
 # port, a tail that starts with / ? or # and holds only A-Z a-z 0-9 - . _ ~ / ? # & = % +). Used only to blank
 # addresses in the copy that the narrow account-shape rule (P3_NARROW) looks at again.
+# gemini-d2hold H5: re.ASCII so that non-ASCII letters such as U+212A or U+017F must not count as A-Z under
+# IGNORECASE.
 WEB_URL_RE = re.compile(
     r"https?://(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?::[0-9]{1,5})?(?![A-Za-z0-9-])(?:[/?#][A-Za-z0-9\-._~/?#&=%+]*)?",
-    re.IGNORECASE)
+    re.IGNORECASE | re.ASCII)
 
 QUEUE_KEYS = frozenset({"schema", "id", "created_kst", "kind", "task", "excerpt", "files", "prev_id", "source_note",
                         "max_output_chars"})
@@ -228,6 +230,32 @@ def log_line(folder, now, code, detail=None):
 def model_family(model):
     match = MODEL_RE.fullmatch(model or "")
     return match.group(1) if match else None
+
+
+# gemini-d2hold H2: prereg 12-1, the three tool kinds are judged as one tool bundle (prereg 141 and 149), apart from
+# the model family of the text kinds.
+TOOL_KINDS = ("public_calc", "code_draft", "web_scout")
+
+
+def hold_group(kind, model):
+    """Group used for the reject and backlog counts: "tools" for TOOL_KINDS, else the model family."""
+    return "tools" if kind in TOOL_KINDS else model_family(model)
+
+
+# gemini-d2hold H1: prereg section 2, a trial lasts 14 days from switch-on.
+TRIAL_DAYS = 14
+
+
+def trial_window(limits_obj):
+    """(start, end) of the trial window from the bin limits dict: end = expires_kst, start = end - TRIAL_DAYS days.
+    None when there is no dict or expires_kst does not parse. approved_kst is never used (a rewrite with the same
+    end must not move the window) and check_limits is not called (an expired limits file still gives the window)."""
+    if not isinstance(limits_obj, dict):
+        return None
+    end = parse_kst_seconds(limits_obj.get("expires_kst"))
+    if end is None:
+        return None
+    return end - timedelta(days=TRIAL_DAYS), end
 
 
 def file_name_ok(place, name):
