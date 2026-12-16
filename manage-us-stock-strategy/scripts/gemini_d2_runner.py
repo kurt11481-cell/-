@@ -289,17 +289,33 @@ def check_app(rt):
     return None if gw.check_app(rt.cfg) is False else "D2_APP_RUNNING"
 
 
+def _all_str(items):
+    return isinstance(items, list) and all(isinstance(item, str) for item in items)
+
+
 def compare_expect(expect, seen):
+    """None when the lists match. A non-string element on the expected side (or a transient_ok that is not a list
+    of strings) is EXPECT_MISSING, on the observed side EXPECT_UNKNOWN: a rest, never an exception or a latch
+    (gemini-d2fix2 G3). Only EXPECT_CHANGED latches."""
     if not isinstance(expect, dict) or expect.get("schema") != dc.EXPECT_SCHEMA:
         return "EXPECT_MISSING"
     if not isinstance(seen, dict):
         return "EXPECT_UNKNOWN"
-    transient = set(expect.get("transient_ok") or [])
+    transient_raw = expect.get("transient_ok")
+    if transient_raw is None:
+        transient_raw = []
+    if not _all_str(transient_raw):
+        return "EXPECT_MISSING"
+    transient = set(transient_raw)
     for key in ("tasks", "run", "runonce", "startup"):
         want = expect.get(key)
         have = seen.get(key)
         if not isinstance(want, list) or not isinstance(have, list):
             return "EXPECT_MISSING" if not isinstance(want, list) else "EXPECT_UNKNOWN"
+        if not _all_str(want):
+            return "EXPECT_MISSING"
+        if not _all_str(have):
+            return "EXPECT_UNKNOWN"
         if key == "tasks":
             want, have = set(want) - transient, set(have) - transient
         if set(want) != set(have):

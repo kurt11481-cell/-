@@ -1336,6 +1336,105 @@ class D2FixFeederTests(D2Case):
 
 # ---------------------------------------------------------------- F12 source rules
 
+class D2Fix2ExpectGuardTests(D2Case):
+    """gemini-d2fix2 G3: non-string elements and an oversize expect.json are rests, never exceptions or latches."""
+
+    def expect_raw(self, **fields):
+        obj = {"schema": dc.EXPECT_SCHEMA, "tasks": ["InvestmentV2-GeminiD2Runner"], "run": [], "runonce": [],
+               "startup": [], "transient_ok": ["InvestmentV2-GeminiD2BoxTest"]}
+        obj.update(fields)
+        write_json(self.d.bin / dc.EXPECT_NAME, obj)
+
+    def assert_rest(self, state):
+        self.d.put_in("d2-20261224-01")
+        self.d.run()
+        self.assertEqual(self.d.heartbeat()["state"], state)
+        self.assertFalse((self.d.share_out / "d2-20261224-01").exists())
+        self.assertEqual(self.d.calls(), [])
+        self.assertEqual(self.d.latches(), [])
+
+    def test_dict_element_on_the_expected_side_is_missing(self):
+        decorated = {"value": "desktop.ini", "PSPath": "Microsoft.PowerShell.Core\\FileSystem::C:\\x"}
+        self.assertEqual(dr.compare_expect({"schema": dc.EXPECT_SCHEMA, "tasks": ["InvestmentV2-GeminiD2Runner"],
+                                            "run": [], "runonce": [], "startup": [decorated]}, self.d.observed),
+                         "EXPECT_MISSING")
+        self.expect_raw(startup=[decorated])
+        self.assert_rest("EXPECT_MISSING")
+
+    def test_dict_element_on_the_observed_side_is_unknown(self):
+        self.d.observed["run"] = [{"name": "Updater"}]
+        self.assertEqual(dr.compare_expect(read_json(self.d.bin / dc.EXPECT_NAME), self.d.observed),
+                         "EXPECT_UNKNOWN")
+        self.assert_rest("EXPECT_UNKNOWN")
+
+    def test_oversize_expect_file_is_missing(self):
+        pad = ["x" * 100] * 700  # well over 65536 bytes of JSON
+        self.expect_raw(startup=pad)
+        self.assertGreater((self.d.bin / dc.EXPECT_NAME).stat().st_size, dc.JOB_FILE_MAX_BYTES)
+        self.d.observed["startup"] = pad
+        self.assert_rest("EXPECT_MISSING")
+
+    def test_transient_ok_not_a_list_of_strings_is_missing(self):
+        for bad in ("InvestmentV2-GeminiD2BoxTest", [{"value": "InvestmentV2-GeminiD2BoxTest"}], 5,
+                    {"a": "b"}):
+            with self.subTest(transient_ok=bad):
+                self.expect_raw(transient_ok=bad)
+                self.d.observed["tasks"] = ["InvestmentV2-GeminiD2Runner", "InvestmentV2-GeminiD2BoxTest"]
+                self.assertEqual(dr.compare_expect(read_json(self.d.bin / dc.EXPECT_NAME), self.d.observed),
+                                 "EXPECT_MISSING")
+        self.assert_rest("EXPECT_MISSING")
+
+    def test_transient_ok_absent_or_null_is_an_empty_list(self):
+        for fields in ({"transient_ok": None}, {}):
+            with self.subTest(fields=fields):
+                obj = {"schema": dc.EXPECT_SCHEMA, "tasks": ["InvestmentV2-GeminiD2Runner"], "run": [],
+                       "runonce": [], "startup": []}
+                obj.update(fields)
+                self.assertIsNone(dr.compare_expect(obj, {"tasks": ["InvestmentV2-GeminiD2Runner"], "run": [],
+                                                          "runonce": [], "startup": []}))
+                seen = {"tasks": ["InvestmentV2-GeminiD2Runner", "InvestmentV2-GeminiD2BoxTest"], "run": [],
+                        "runonce": [], "startup": []}
+                self.assertEqual(dr.compare_expect(obj, seen), "EXPECT_CHANGED")
+
+
+class D2Fix2RegisterTextTests(unittest.TestCase):
+    """gemini-d2fix2 G1, G2: registration script text (static only; the script is never run)."""
+
+    def setUp(self):
+        self.text = REGISTER_PS1.read_text(encoding="ascii")
+        self.step7 = self.text[self.text.index("$Step = '7-expect'"):self.text.index("$Step = '8-enable'")]
+
+    def test_startup_names_are_plain_strings(self):
+        self.assertEqual(re.findall(r"Get-ChildItem[^\r\n|]*-Name\b", self.step7), [])
+        self.assertIn("Get-ChildItem -LiteralPath $startupDir -Force | ForEach-Object { [string]$_.Name } | Sort-Object",
+                      self.step7)
+
+    def test_self_check_after_write_and_before_enable(self):
+        write = self.step7.index("Write-JsonFile $expectPath")
+        size = self.step7.index("(Get-Item -LiteralPath $expectPath).Length")
+        parse = self.step7.index("| ConvertFrom-Json")
+        self.assertEqual(self.step7.count("| ConvertFrom-Json"), 1)
+        self.assertLess(write, size)
+        self.assertLess(size, parse)
+        self.assertIn("$ExpectMaxBytes = 65536", self.step7)
+        self.assertIn("JOB_FILE_MAX_BYTES", self.step7)
+        self.assertEqual(dc.JOB_FILE_MAX_BYTES, 65536)
+        self.assertIn("if ($expectBytes -gt $ExpectMaxBytes) { Stop-Install 'EXPECT_BAD' }", self.step7)
+        self.assertIn("[IO.File]::ReadAllText($expectPath, $Utf8) | ConvertFrom-Json", self.step7)
+        self.assertNotIn("Get-Content", self.step7)
+        self.assertIn("if ($expectObj.schema -ne 'gemini-d2-expect-1') { Stop-Install 'EXPECT_BAD' }", self.step7)
+        for field in ("tasks", "run", "runonce", "startup", "transient_ok"):
+            self.assertIn("if (-not ($expectObj." + field + " -is [array])) { Stop-Install 'EXPECT_BAD' }",
+                          self.step7)
+        self.assertNotIn("@($expectObj", self.step7)
+        self.assertIn("if (-not ($element -is [string])) { Stop-Install 'EXPECT_BAD' }", self.step7)
+        self.assertIn("Write-Output ('expect.json bytes=' + $expectBytes + ' tasks=' + $expectObj.tasks.Count",
+                      self.step7)
+        self.assertGreaterEqual(self.step7.count("Stop-Install 'EXPECT_BAD'"), 9)
+        self.assertLess(self.text.index("Stop-Install 'EXPECT_BAD'"),
+                        self.text.index("Enable-ScheduledTask -TaskName $RunnerTask"))
+
+
 class F12SourceTests(unittest.TestCase):
     def test_new_python_is_ascii_and_worker_not_imported_by_box(self):
         for name in ("gemini_d2_common.py", "gemini_d2_runner.py", "gemini_d2_feeder.py"):
