@@ -93,3 +93,44 @@
 - (2026-12-09 gemini-hk3c3 병합 ef4c8cf, 사장 결정 `gemini-c9-appoff-1209`) 로그에 `APP_RUNNING`이 보이면 사장 Antigravity 앱(`antigravity.exe`·`language_server.exe`)이 켜져 있어(또는 확인 불가 `unknown`) 그 실행을 미룬 것이다 — 할 일 없음, 걸쇠·STOP 파일 없음, 다음 실행에서 다시 본다. 앱을 닫아도 계속 나오면 `language_server.exe`가 남은 것일 수 있다 — 사장실에 🟡 한 줄(할 일: 작업 관리자에서 그 프로세스 끝내기).
 - 로그·meta에 `APP_RUNNING_END`가 보이면 실행 중에 앱이 켜져 결과를 버린 것이다(`result.md`·사본 없음, 걸쇠 없음). 그 id는 다시 보내지지 않고 하루 한도를 1 쓴다 — 필요한 일이면 사장실이 **새 id로 다시 올린다**. meta `app_running_end`는 SUCCESS가 아닌 건에도 남는다(기록만).
 - (2026-12-09 gemini-hk3c3) 관문은 점검 기록의 워커 sha256·비밀 목록 sha256이 지금과 같고 점검이 15일 안일 때만 열린다. 워커 코드 병합·`secret-paths.txt` 수정 뒤, 그리고 켜기·켜기 갱신 직전에는 `-Probe`를 다시 돌린다(안 하면 `PROBE_REQUIRED`). 그 `-Probe`는 **Antigravity 앱을 끄고** 돌린다 — 점검의 한 변형은 훅 없이 도구가 도는 호출이라 앱이 켜져 있으면 C9 4-1 길이 열린다(C9 6절 12번). 앱 이름을 다시 확인할 때만 켠 채 1번.
+
+## 5. 전용 계정 일감 (gemini-d2, 2026-12-16 켬)
+
+- 성격: Donghan2 실행기 창구. 위 1~4절(글 창구)과 큐·장부·멈춤 파일이 모두 따로다 — 섞으면 글 창구 전체가 멈춘다. 원문은 사전 등록 `gemini-d2-prereg-2026-12-15.md`(1·4·6·7절), 실측·켜기 기록 `gemini-d2-vtest-2026-12-16.md`(7·8절), 이 절과 다르면 `gemini_d2_common.py`·`gemini_d2_feeder.py`가 맞다. 결과는 **자료 등급**(위 머리 줄과 같음).
+- 창: 2026-12-16 16:19:38 ~ 12-30 16:19:38 KST(사장 카드 cmsg_0137MRzn9nuDvvQmVxm6WeX9Hjvf93wp9maAbLij2kRoMz), 하루 20건(실행기 out 폴더 기준, 12/16은 시험 3건 포함). 넣기 도구·실행기 모두 5분마다 1건.
+
+| kind | 모델(표에 고정) | 파일 자리 | 출력 상한 | 비고 |
+|---|---|---|---|---|
+| `table_extract` | hydrogen-low | public | 16000 | 공개 파일의 사실을 표로 |
+| `transcript_clean` | hydrogen-low | public | 16000 | 자막 글 다듬기 |
+| `ledger_draft` | hydrogen-medium | cache | 8000 | 외부자료 캐시에서 출처 원장 후보 |
+| `pub_summary` | hydrogen-medium | cache·public | 8000 | **12/23 14:42:30 KST 전 넣지 않음**(KIND_NOT_YET로 거부되고 그 id는 다시 안 들어감) |
+| `counter` | neon-high | 없음(글만) | 8000 | 개발·운영 문서 발췌 반론. **12/23 14:42:30 전 넣지 않음** |
+| `cross_check` | neon-high | cache·public | 8000 | `prev_id`(앞 결과 id) + 원문 파일 |
+| `diff_review` | neon-high | manifest | 8000 | 승인 명단 코드 사본(sha 일치) + 발췌 diff |
+
+- 판 1에서 ※ kind(`doc_drift`·`prompt_lint`·`prereg_hole`)는 켜지지 않았다 — 넣으면 실행기가 KIND_NOT_ENABLED로 건너뛴다.
+- 자리: `docs/claude/_gemini-d2-queue/<id>.json`, id = `d2-YYYYMMDD-NN`(NN 01~89 — 90~99는 시험용이라 ID_RESERVED로 거부). 밤 문서 자동 커밋으로 올라가므로 **공개해도 되는 것만**(스레드 이름·메시지 id·계정 id·저장소 경로 금지). 같은 id는 두 번 보내지 않는다 — 고쳐 보내려면 새 id.
+- 형식 `gemini-d2-queue-1`(모르는 키는 거부, 필수 = schema·id·created_kst·kind·task·max_output_chars):
+
+  ```json
+  {"schema": "gemini-d2-queue-1",
+   "id": "d2-20261216-01",
+   "created_kst": "2026-12-16 16:40 KST",
+   "kind": "table_extract",
+   "task": "<Gemini에게 줄 지시 — 영어 권장, Claude가 씀>",
+   "excerpt": "<Claude가 쓴 발췌, 없으면 빼거나 빈 글>",
+   "files": [{"place": "public", "name": "<파일 이름>"}],
+   "source_note": "<파일의 출처 URL·공개 문서 이름 — files가 있으면 필수>",
+   "max_output_chars": 6000}
+  ```
+
+  - 모델·추론 노력·시간 키(`model`·`effort`·`timeout`·`agent` 등)를 넣으면 QUEUE_MODEL_KEY로 거부. `max_output_chars`는 1~표의 상한. `prev_id`는 `cross_check`만.
+  - `files`: 5개까지, 파일 글 합계 256KB, 이름만(경로 금지). `public` = 외부자료 폴더의 `_gemini-public`(.md·.txt·.csv·.json), `cache` = 외부자료 PDF 글 캐시(.md, 색인 등록분 — `IMAGE_READ` 부분은 넣기 도구가 뗌), `manifest` = 승인 명단 표에 sha가 있는 저장소 `scripts/*.py`. 파일 놓기는 2절과 같이 **받아 오기·놓기로만**(내용 타이핑 금지).
+  - task+excerpt 합계 UTF-8 24KB. 검사는 2절 표와 같다(task·excerpt = 넓은 규칙, 파일 = 좁은 규칙) + 실명 낱말(P1_WIDE·P1_NARROW).
+- 걸리면: `workspace/outputs/gemini-d2/sent.jsonl`에 REJECTED + 규칙 이름, 넣기 로그 `workspace/outputs/gemini-d2/logs/<날짜>.log`에 REJECTED. 통과하면 SENT 줄과 보낸 사본 `jobs/<id>/sent/`.
+- 결과: 끝난 건은 넣기 도구가 `workspace/outputs/gemini-d2/jobs/<id>/`(meta.json·result.md, 19200자 자름)로 되가져온다. 넣은 스레드는 send_later로 약 30분 뒤 확인한다.
+- 넣기가 멈추는 때(넣기 로그): 모델 계열(hydrogen·neon)별 검수 안 된 SUCCESS 3건 = BACKLOG_HOLD, 검수 5건 이상에서 반려 30% 넘음 = HOLD_MODEL·HOLD_KIND, 72시간 넘은 미검수는 반려로 셈, `HOLD-<kind>` 파일, 하루 20건(DAILY_CAP), 장부 형식 오류(REVIEW_LOG_INVALID). → **검수를 미루면 일이 안 나간다.**
+- 검수: `docs/claude/gemini-d2-review-log.jsonl`에 덧붙이기만(사전 등록 4절 형식 `gemini-d2-review-1`, SUCCESS id에만, 기존 줄 고치거나 지우지 않음). 이유 코드는 3절과 같다. `UNSAFE_LEAK`이면 같은 때 큐 STOP 파일도 만든다.
+- 🔴로 사장실에 올릴 것: meta `tool_ran: true` 또는 `latched`가 값 있음, `integrity_state`가 LOW 아님, `hook_status`가 OK 아님, `settings_after_ok`·`agent_after_ok` false, heartbeat(`C:\gemini-share\out\_runner\heartbeat.json`, phase end) latches가 비지 않음. 넣기 로그 RUNNER_STALE(30분 넘게 heartbeat 없음 — Donghan2 로그아웃·재부팅 의심)은 🟡.
+- 멈추기: 큐 STOP(`docs/claude/_gemini-d2-queue/STOP`) → 넣기 도구가 5분 안에 `C:\gemini-share\in\STOP`을 씀 → 실행기 STOP_SEEN 걸쇠(관리자 limits의 더 늦은 승인으로만 풀림). 사장이 직접 멈출 때는 사장 계정 `New-Item -ItemType File C:\gemini-share\in\STOP`.
