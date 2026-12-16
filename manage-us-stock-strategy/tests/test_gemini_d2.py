@@ -276,6 +276,65 @@ class F2RecheckTests(D2Case):
         self.assertIn("INPUT_TOO_LARGE", self.check(task="t" * 20000, excerpt="e" * 4577))
         self.assertNotIn("INPUT_TOO_LARGE", self.check(task="t" * 20000, excerpt="e" * 4576))
 
+    # gemini-d2url U3: digits inside an http(s) web address do not count for the narrow account-shape rule
+
+    FM_URL = "https://www.fmkorea.com/index.php?mid=stock&document_srl=10490169180&search_keyword=x"
+
+    def narrow_rules(self, text):
+        return self.check(files=[("public", "a.md", text.encode("utf-8"))])
+
+    def test_url_digits_pass_narrow(self):
+        self.assertNotIn("P3_NARROW", self.narrow_rules("Source:\n" + self.FM_URL + "\n"))
+        self.assertEqual(self.narrow_rules("Source:\n" + self.FM_URL + "\n"), [])
+
+    def test_url_digits_pass_wrapped_and_upper(self):
+        for text in ("<" + self.FM_URL + ">\n",
+                     "[t](" + self.FM_URL + ")\n",
+                     "HTTPS://WWW.FMKOREA.COM/10490169180\n"):
+            with self.subTest(text=text):
+                self.assertNotIn("P3_NARROW", self.narrow_rules(text))
+
+    def test_url_digits_runner_sends(self):
+        self.d.put_in("d2-20261224-01", files=(("public", "a.md", PUBLIC_TEXT + self.FM_URL + "\n"),))
+        self.d.run()
+        self.assertEqual(self.d.meta("d2-20261224-01")["status"], "SUCCESS")
+        self.assertEqual(len(self.d.calls()), 1)
+
+    def test_digits_outside_url_still_refused(self):
+        for text in ("document 10490169180\n",
+                     self.FM_URL + " 123456789012\n",
+                     self.FM_URL + "\t123456789012\n",
+                     self.FM_URL + "\n123456789012\n",
+                     self.FM_URL + " 110-123-456789\n",
+                     "https://a.com/x\uacc4\uc88c12345678\n",
+                     "http://10.0.0.1/12345678901\n",
+                     "www.fmkorea.com/10490169180\n",
+                     "ftp://a.com/10490169180\n",
+                     "https://a.com/x,12345678901,abc\n",
+                     "[link](https://a.com/x)12345678901\n",
+                     "(https://a.com/x)110-123-456789\n",
+                     "https://a.com/x;acct=12345678901\n",
+                     "https://a.com12345678901\n",
+                     "https://a.com:12345678\n"):
+            with self.subTest(text=text):
+                self.assertIn("P3_NARROW", self.narrow_rules(text))
+
+    def test_url_in_task_still_wide(self):
+        self.assertIn("P3_WIDE", self.check(task=TASK + " " + self.FM_URL))
+
+    def test_realname_inside_url_still_p1(self):
+        rules = self.narrow_rules("https://a.com/Gildong/10490169180\n")
+        self.assertIn("P1_NARROW", rules)
+        self.assertNotIn("P3_NARROW", rules)
+
+    def test_key_shape_inside_url_still_p2(self):
+        url_chars = re.compile(r"^[A-Za-z0-9\-._~/?#&=%+]+$")
+        shapes = [shape for shape in gw.P2_KEY_SHAPES if url_chars.match(shape)]
+        self.assertTrue(shapes)
+        rules = self.narrow_rules("https://a.com/" + shapes[0] + "/10490169180\n")
+        self.assertIn("P2_NARROW", rules)
+        self.assertNotIn("P3_NARROW", rules)
+
     def test_missing_realname_fails_closed(self):
         ctx = dc.RecheckContext(self.d.b.cfg, (), {}, NOW)
         self.assertIn("REALNAME_MISSING", self.check(ctx=ctx))
