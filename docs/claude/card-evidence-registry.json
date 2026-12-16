@@ -1594,9 +1594,9 @@
     },
     "NET": {
       "role": "watch",
-      "card_doc": "docs/claude/watch-card-NET-2026-12-05.md",
-      "card_section": "# NET (Cloudflare, NYSE) 관심 카드 v1 (2026-12-05, Q3 2026 실적 반영, 미보유)",
-      "section_sha256": "9ceb546f8e04fd449bc4403b5ef7ee6fba58026e6b00ea7bb63d5685ece69db1",
+      "card_doc": "docs/claude/watch-card-NET-2026-12-16.md",
+      "card_section": "# NET (Cloudflare, NYSE) 관심 카드 v2 (2026-12-16, 8-K 12/14 반영, 미보유)",
+      "section_sha256": "78545cbae512fea09be9b71b2d390422f666c832cbbfb941deac68380e2524a8",
       "accepted": {
         "text": "사용자 수락 사장 직접 입력 2026-12-05 22:34 KST '선택카드를 A로 바꿔줘' → 결정 카드 'NTSK를 NET으로 어떻게 바꿀까요?'의 A '이번 주 직접 교체'(22:32에 고른 B '12/12 새 규칙에 맡기기'를 바꿈) (관심 카드 v1 수락·관심 명단 NTSK → NET 사용자 교체 — 매수 승인·상품 승인 아님)",
         "date": "2026-12-05",
@@ -1614,7 +1614,7 @@
       "c8": {
         "one_day": 0.1,
         "five_day": null,
-        "source": "docs/claude/watch-card-NET-2026-12-05.md:55"
+        "source": "docs/claude/watch-card-NET-2026-12-16.md:67"
       },
       "card_triggers": [
         {
@@ -1624,7 +1624,7 @@
           "strength": "info",
           "params": {},
           "active_when": "held_or_member",
-          "source": "docs/claude/watch-card-NET-2026-12-05.md:48"
+          "source": "docs/claude/watch-card-NET-2026-12-16.md:60"
         },
         {
           "id": "NE4",
@@ -1633,7 +1633,7 @@
           "strength": "weak",
           "params": {},
           "active_when": "held_or_member",
-          "source": "docs/claude/watch-card-NET-2026-12-05.md:51"
+          "source": "docs/claude/watch-card-NET-2026-12-16.md:63"
         },
         {
           "id": "NE5",
@@ -1642,7 +1642,7 @@
           "strength": "weak",
           "params": {},
           "active_when": "held_or_member",
-          "source": "docs/claude/watch-card-NET-2026-12-05.md:52"
+          "source": "docs/claude/watch-card-NET-2026-12-16.md:64"
         },
         {
           "id": "NE6",
@@ -1653,7 +1653,7 @@
             "band": 0.015
           },
           "active_when": "held_or_member",
-          "source": "docs/claude/watch-card-NET-2026-12-05.md:53"
+          "source": "docs/claude/watch-card-NET-2026-12-16.md:65"
         },
         {
           "id": "NE7",
@@ -1662,7 +1662,7 @@
           "strength": "weak",
           "params": {},
           "active_when": "held_or_member",
-          "source": "docs/claude/watch-card-NET-2026-12-05.md:54"
+          "source": "docs/claude/watch-card-NET-2026-12-16.md:66"
         },
         {
           "id": "NE8",
@@ -1674,7 +1674,7 @@
             "five_day": null
           },
           "active_when": "held_or_member",
-          "source": "docs/claude/watch-card-NET-2026-12-05.md:55"
+          "source": "docs/claude/watch-card-NET-2026-12-16.md:67"
         }
       ],
       "static_evidence": [
@@ -1683,37 +1683,37 @@
           "e1_kind": "thesis",
           "strength": "strong",
           "direction": "+",
-          "as_of": "2026-12-05",
-          "source": "docs/claude/watch-card-NET-2026-12-05.md:25",
-          "quote": "매출 $782.5M(+39% YoY, 전년 $562.0M; 직전 분기 +36%), 현재 RPO +37% YoY"
+          "as_of": "2026-12-16",
+          "source": "docs/claude/watch-card-NET-2026-12-16.md:37",
+          "quote": "Q3 2026 매출 $782.5M +39%, 현재 RPO +37%"
         },
         {
           "id": "NET-SE2",
           "e1_kind": "valuation",
           "strength": "weak",
           "direction": "-",
-          "as_of": "2026-12-05",
-          "source": "docs/claude/watch-card-NET-2026-12-05.md:26",
-          "quote": "FY26 매출 가이던스 중간값 대비 약 46.4배(기본 주식)"
+          "as_of": "2026-12-16",
+          "source": "docs/claude/watch-card-NET-2026-12-16.md:38",
+          "quote": "FY26 새 전망 중간값 $2,993.5M 대비 약 41.1배(기본 주식)"
         },
         {
           "id": "NET-SE3",
           "e1_kind": "event_reaction",
           "strength": "weak",
           "direction": "+",
-          "as_of": "2026-12-05",
-          "source": "docs/claude/watch-card-NET-2026-12-05.md:27",
-          "quote": "첫 세션 11/06 +9.9%, 10세션 뒤(11/20) 발표 직전 종가 244.51 대비 +12.5% — 확정"
+          "as_of": "2026-12-16",
+          "source": "docs/claude/watch-card-NET-2026-12-16.md:39",
+          "quote": "첫 세션 11/06 +9.9%, 10세션 뒤 11/20 +12.5% — 확정"
         }
       ],
       "kill_refs": [
         {
           "id": "NE3",
-          "source": "docs/claude/watch-card-NET-2026-12-05.md:50"
+          "source": "docs/claude/watch-card-NET-2026-12-16.md:62"
         },
         {
           "id": "NET-KILL",
-          "source": "docs/claude/watch-card-NET-2026-12-05.md:39"
+          "source": "docs/claude/watch-card-NET-2026-12-16.md:51"
         }
       ],
       "known_events": []
