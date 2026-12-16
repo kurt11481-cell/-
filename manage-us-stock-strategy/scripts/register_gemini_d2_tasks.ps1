@@ -5,7 +5,9 @@
 # Order (2nd edition item 12): 1 elevated window, Python copy and the Gemini account checked -> 2 the two STOP files
 # -> 3 the Gemini account signed in (else D2_NOT_SIGNED_IN, nothing else changed) -> 4 runner task registered
 # disabled (else REGISTER_FAILED, nothing else changed) -> 5 batch logon right taken back from the Gemini account SID
-# only -> 6 group, bin (add only), dedicated home, state, share folders, runner --setup-low -> 7 expect.json ->
+# only -> 6 group, bin (add only), dedicated home, state, share folders, runner --setup-low -> 6-projects (the
+# projects file home\.gemini\config\projects\default-cli-project.json made when missing, never overwritten,
+# gemini-d2hold H4) -> 7 expect.json ->
 # 8 both tasks enabled. The runner task runs as the Gemini account, Interactive (only while that account is signed in,
 # in its own session), Limited; the scheduler stores no credential and this script asks for, types or keeps none.
 # limits.json is not made here (the switch-on card writes it). No other task, right or account is changed.
@@ -244,6 +246,7 @@ if ($PlanOnly) {
     Write-Output ('PLAN 4 ' + $RunnerTask + ' user=' + $Account + ' logon=Interactive runlevel=Limited disabled first')
     Write-Output 'PLAN 5 SeBatchLogonRight: the Gemini account SID only is taken back (read the holders first)'
     Write-Output ('PLAN 6 group ' + $Group + ', bin add only, home, state, share, runner --setup-low')
+    Write-Output 'PLAN 6-projects home\.gemini\config\projects\default-cli-project.json made when missing (84 bytes, never overwritten)'
     Write-Output 'PLAN 7 expect.json (tasks, Run, RunOnce, startup names of the Gemini account)'
     Write-Output ('PLAN 8 enable ' + $RunnerTask + ' and ' + $FeederTask + ' (user=owner logon=Interactive runlevel=Limited)')
     Write-Output 'PLAN nothing changed (PlanOnly)'
@@ -432,6 +435,35 @@ try {
     $Step = '6-setup-low'
     & $PyExe -I -S $RunnerPath --setup-low
     if ($LASTEXITCODE -ne 0) { throw ('runner --setup-low exit ' + $LASTEXITCODE) }
+
+    # 6-projects (gemini-d2hold H4): without this file the Low child cannot make it and every job ends AGY_ERROR.
+    # Made only when missing, opened with CreateNew (no path that writes through a link); inherited ACL, no label.
+    $Step = '6-projects'
+    $projectsDir = Join-Path $HomeRoot 'home\.gemini\config\projects'
+    Assert-PlainDir $projectsDir
+    $projectsFile = Join-Path $projectsDir 'default-cli-project.json'
+    $projectsSha = '66C15B284796CA599D42B844C2870FA40ABD8D41BE2422B30B372B198C8D135D'
+    # Get-Item, not Test-Path: Test-Path reports a broken link as missing
+    $projectsItem = Get-Item -LiteralPath $projectsFile -Force -ErrorAction SilentlyContinue
+    if ($projectsItem) {
+        if ($projectsItem.PSIsContainer -or ($projectsItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Stop-Install 'PROJECTS_FILE_BAD'
+        }
+        if ((Get-FileHash -LiteralPath $projectsFile -Algorithm SHA256).Hash -eq $projectsSha) {
+            Write-Output 'PROJECTS_FILE OK'
+        } else {
+            Write-Output 'PROJECTS_FILE_KEPT'
+        }
+    } else {
+        $projectsText = "{`n  `"id`": `"default-cli-project`",`n  `"name`": `"CLI Project`",`n  `"projectResources`": {}`n}"
+        $projectsBytes = $Utf8.GetBytes($projectsText)
+        $stream = [IO.File]::Open($projectsFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        try { $stream.Write($projectsBytes, 0, $projectsBytes.Length) } finally { $stream.Dispose() }
+        if ((Get-FileHash -LiteralPath $projectsFile -Algorithm SHA256).Hash -ne $projectsSha) {
+            Stop-Install 'PROJECTS_FILE_BAD'
+        }
+        Write-Output 'PROJECTS_FILE OK'
+    }
 
     # 7. expect.json: what the Gemini account has now (tasks, Run, RunOnce, startup names)
     $Step = '7-expect'

@@ -765,11 +765,13 @@ class FeederBench:
             lines += raw.decode("ascii").splitlines()
         return lines
 
-    def result(self, job_id, kind, status="SUCCESS", ended=None, model=None):
+    def result(self, job_id, kind, status="SUCCESS", ended=None, model=None, started=None):
         folder = self.fd.out / "jobs" / job_id
-        write_json(folder / dc.META_NAME, {"schema": dc.META_SCHEMA, "id": job_id, "kind": kind,
-                                           "model": model or KINDS[kind]["model"], "status": status,
-                                           "ended_kst": dc.kst_stamp(ended or self.d2.now)})
+        meta = {"schema": dc.META_SCHEMA, "id": job_id, "kind": kind, "model": model or KINDS[kind]["model"],
+                "status": status, "ended_kst": dc.kst_stamp(ended or self.d2.now)}
+        if started is not None:  # gemini-d2hold: no started_kst unless given (counted in every window)
+            meta["started_kst"] = started
+        write_json(folder / dc.META_NAME, meta)
 
     def reviews(self, rows):
         path = self.repo / dc.REVIEW_LOG_REL
@@ -1492,6 +1494,314 @@ class D2Fix2RegisterTextTests(unittest.TestCase):
         self.assertGreaterEqual(self.step7.count("Stop-Install 'EXPECT_BAD'"), 9)
         self.assertLess(self.text.index("Stop-Install 'EXPECT_BAD'"),
                         self.text.index("Enable-ScheduledTask -TaskName $RunnerTask"))
+
+
+# ---------------------------------------------------------------- gemini-d2hold H1, H2: trial window, tool bundle
+
+TOOL_KINDS_TABLE = dict(KINDS)
+TOOL_KINDS_TABLE["web_scout"] = dict(KINDS["counter"], kind="web_scout", model="gemini-4-neon-high")
+TRIAL_EXPIRES = "2026-12-30 16:19:38 KST"
+TRIAL_APPROVED = "2026-12-16 18:26:59 KST"
+TRIAL_STARTS = ["2026-12-16 16:40:01 KST", "2026-12-16 16:45:01 KST", "2026-12-16 16:50:01 KST",
+                "2026-12-16 16:55:01 KST", "2026-12-16 17:00:01 KST"]
+NEXT_EXPIRES = "2027-01-13 16:19:38 KST"
+HYDROGEN_KINDS = ("pub_summary", "ledger_draft", "table_extract", "transcript_clean", "doc_drift")
+NEON_TEXT_KINDS = ("cross_check", "counter", "diff_review")
+
+
+class D2HoldWindowTests(D2Case):
+    """gemini-d2hold H1: reject counts per trial window (start = expires_kst - 14 days, no upper end)."""
+
+    def setUp(self):
+        super().setUp()
+        self.f = FeederBench(self.d)
+
+    def hydrogen_five(self, starts=TRIAL_STARTS):
+        rows = []
+        for number, started in enumerate(starts):
+            job = "d2-20261216-%02d" % (number + 2)
+            self.f.result(job, "ledger_draft", started=started)
+            rows.append(self.f.review(job, "ledger_draft", "REJECT" if number < 2 else "ADOPT"))
+        self.f.reviews(rows)
+        return rows
+
+    def held(self, kinds=KINDS, now=NOW):
+        window = dc.trial_window(dc.read_json_file(self.d.bin / dc.LIMITS_NAME))
+        ok, rows, _leak = df.read_review_log(self.f.fd, df.local_metas(self.f.fd))
+        self.assertTrue(ok)
+        return df.holds(self.f.fd, now, df.local_metas(self.f.fd), rows, kinds, window=window)
+
+    def run_feeder_held(self):
+        self.f.add("d2-20261224-01", kind="table_extract")
+        self.f.run()
+        return not (self.d.share_in / "d2-20261224-01").exists()
+
+    def assert_hydrogen_held(self, held):
+        for kind in HYDROGEN_KINDS:
+            self.assertEqual(held.get(kind), "HOLD_MODEL", kind)
+        self.assertNotIn("cross_check", held)
+
+    def test_a_this_window_counts_stay(self):
+        self.d.limits(approved=TRIAL_APPROVED, expires=TRIAL_EXPIRES)
+        self.hydrogen_five()
+        self.assert_hydrogen_held(self.held())
+        self.assertTrue(self.run_feeder_held())
+        self.assertTrue(any("HOLD_MODEL" in line for line in self.f.codes()))
+
+    def test_b_approved_time_is_not_the_window(self):
+        self.d.limits(approved="2026-12-29 00:00:00 KST", expires=TRIAL_EXPIRES)
+        self.hydrogen_five()
+        self.assert_hydrogen_held(self.held())
+
+    def test_c_earlier_window_results_left_out(self):
+        self.d.limits(approved="2026-12-30 17:00:00 KST", expires=NEXT_EXPIRES)
+        self.hydrogen_five()
+        held = self.held()
+        for kind in HYDROGEN_KINDS:
+            self.assertNotIn(kind, held)
+        self.assertFalse(self.run_feeder_held())
+
+    def test_d_missing_broken_or_unreadable_limits_count_everything(self):
+        self.hydrogen_five()
+        cases = (("missing", None), ("broken", b"{not json"), ("expires", "soon"))
+        for name, value in cases:
+            with self.subTest(case=name):
+                path = self.d.bin / dc.LIMITS_NAME
+                if value is None:
+                    path.unlink(missing_ok=True)
+                elif isinstance(value, bytes):
+                    path.write_bytes(value)
+                else:
+                    self.d.limits(expires=value)
+                self.assertIsNone(dc.trial_window(dc.read_json_file(path)))
+                self.assert_hydrogen_held(self.held())
+        (self.d.bin / dc.LIMITS_NAME).unlink()
+        self.assertTrue(self.run_feeder_held())
+        self.assertTrue(any("HOLD_MODEL" in line for line in self.f.codes()))
+
+    def test_d2_window_start_edge_and_after_the_end(self):
+        self.d.limits(expires=NEXT_EXPIRES)
+        start = dc.parse_kst_seconds(NEXT_EXPIRES) - timedelta(days=14)
+        self.assertEqual(dc.trial_window(dc.read_json_file(self.d.bin / dc.LIMITS_NAME))[0], start)
+        for started, counted in ((start, False), (start + timedelta(seconds=1), True),
+                                 (dc.parse_kst_seconds(NEXT_EXPIRES) + timedelta(days=1), True)):
+            with self.subTest(started=started):
+                self.hydrogen_five([dc.kst_stamp(started)] * 5)
+                held = self.held()
+                if counted:
+                    self.assertEqual(held.get("ledger_draft"), "HOLD_MODEL")
+                else:
+                    self.assertNotIn("ledger_draft", held)
+
+    def test_e_missing_started_is_counted(self):
+        self.d.limits(expires=NEXT_EXPIRES)
+        self.hydrogen_five([None] * 5)
+        self.assert_hydrogen_held(self.held())
+        self.hydrogen_five(["not a time"] * 5)
+        self.assert_hydrogen_held(self.held())
+
+    def test_f_unreviewed_after_72_hours_per_window_backlog_always(self):
+        self.d.limits(expires="2027-01-01 00:00:00 KST")  # start 2026-12-18 00:00:00
+        for number in range(5):
+            self.f.result("d2-20261219-%02d" % number, "table_extract", ended=NOW - timedelta(hours=73),
+                          started="2026-12-10 09:00:00 KST")
+        held = self.held()
+        self.assertEqual(held["table_extract"], "BACKLOG_HOLD")
+        for number in range(5):
+            self.f.result("d2-20261219-%02d" % number, "table_extract", ended=NOW - timedelta(hours=73),
+                          started="2026-12-20 09:00:00 KST")
+        self.assertEqual(self.held()["table_extract"], "HOLD_MODEL")
+
+    def test_g_backlog_counts_earlier_window(self):
+        self.d.limits(expires=NEXT_EXPIRES)
+        for number in range(3):
+            self.f.result("d2-20261216-%02d" % number, "table_extract", started=TRIAL_STARTS[number])
+        held = self.held()
+        self.assertEqual(held["table_extract"], "BACKLOG_HOLD")
+        self.assertNotIn("cross_check", held)
+
+
+class D2HoldToolBundleTests(D2Case):
+    """gemini-d2hold H2: the three tool kinds are one hold group apart from the Neon text kinds."""
+
+    def setUp(self):
+        super().setUp()
+        self.f = FeederBench(self.d)
+
+    def five(self, kind, rejects=2):
+        rows = []
+        for number in range(5):
+            job = "d2-20261222-%02d" % number
+            self.f.result(job, kind, model=TOOL_KINDS_TABLE[kind]["model"])
+            rows.append(self.f.review(job, kind, "REJECT" if number < rejects else "ADOPT"))
+        return rows
+
+    def held(self, rows):
+        return df.holds(self.f.fd, NOW, df.local_metas(self.f.fd), rows, TOOL_KINDS_TABLE)
+
+    def test_h_tool_rejects_hold_tools_only(self):
+        held = self.held(self.five("web_scout"))
+        self.assertEqual(held["web_scout"], "HOLD_MODEL")
+        for kind in NEON_TEXT_KINDS:
+            self.assertNotIn(kind, held)
+
+    def test_i_neon_text_rejects_do_not_hold_tools(self):
+        held = self.held(self.five("cross_check"))
+        for kind in NEON_TEXT_KINDS:
+            self.assertEqual(held[kind], "HOLD_MODEL", kind)
+        self.assertNotIn("web_scout", held)
+
+    def test_j_tool_backlog_holds_tools_only(self):
+        for number in range(3):
+            self.f.result("d2-20261223-%02d" % number, "web_scout", model="gemini-4-neon-high")
+        held = self.held([])
+        self.assertEqual(held, {"web_scout": "BACKLOG_HOLD"})
+
+    def test_k_hold_group(self):
+        for kind in ("public_calc", "code_draft", "web_scout"):
+            self.assertEqual(dc.hold_group(kind, "gemini-4-neon-high"), "tools")
+            self.assertEqual(dc.hold_group(kind, "gemini-4-hydrogen-low"), "tools")
+        self.assertEqual(dc.TOOL_KINDS, ("public_calc", "code_draft", "web_scout"))
+        for kind, model in (("cross_check", "gemini-4-neon-high"), ("table_extract", "gemini-4-hydrogen-low"),
+                            ("x", "bad")):
+            self.assertEqual(dc.hold_group(kind, model), dc.model_family(model))
+
+
+# ---------------------------------------------------------------- gemini-d2hold H3: Windows notification tasks
+
+REAL_TASKS = [
+    "ActionCenterDeferralTask-{8166b52a-bacc-4cc9-8629-e67d2243dcee}",
+    "ActionCenterRefreshForExpirationTask-{34462cbb-5332-464d-a8dc-a4192e098826}",
+    "ActionCenterTriggerTask-128000000001627409-render-{d2ee4326-5983-4ee2-bdf3-17f5fd9a0536}",
+    "InvestmentV2-GeminiD2Runner",
+    "OneDrive Reporting Task-S-1-5-21-0-0-0-1003",
+    "OneDrive Standalone Update Task-S-1-5-21-0-0-0-1003",
+    "OneDrive Startup Task-S-1-5-21-0-0-0-1003",
+    "SoftLandingCreativeManagementTask",
+    "SoftLandingDeferralTask-{2e95c1a1-01e9-4a2e-9eb4-47ee2ac986b9}",
+    "SoftLandingRefreshForExpirationTask-{c3a2912e-ed52-4cf8-b47e-2d0c47b56e7a}",
+    "SoftLandingTriggerTask-128000000001615609-render-{931a9deb-d94a-4b96-a6d5-0d79f90cc65e}",
+]
+GUID = "{0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0}"
+
+
+class D2HoldNoiseTaskTests(unittest.TestCase):
+    """gemini-d2hold H3: names that fully match the two notification task forms are left out of "tasks" only."""
+
+    def expect(self, tasks=REAL_TASKS):
+        return {"schema": dc.EXPECT_SCHEMA, "tasks": list(tasks), "run": [], "runonce": [], "startup": [],
+                "transient_ok": ["InvestmentV2-GeminiD2BoxTest"]}
+
+    @staticmethod
+    def seen(tasks, run=()):
+        return {"tasks": list(tasks), "run": list(run), "runonce": [], "startup": []}
+
+    def test_l_renamed_notification_tasks_match(self):
+        have = [
+            "ActionCenterDeferralTask-{11111111-2222-3333-4444-555555555555}",
+            "ActionCenterRefreshForExpirationTask-{AAAAAAAA-bbbb-CCCC-dddd-EEEEEEEEEEEE}",
+            "ActionCenterTriggerTask-1-render-{99999999-8888-7777-6666-555555555555}",
+            "InvestmentV2-GeminiD2Runner",
+            "OneDrive Reporting Task-S-1-5-21-0-0-0-1003",
+            "OneDrive Standalone Update Task-S-1-5-21-0-0-0-1003",
+            "OneDrive Startup Task-S-1-5-21-0-0-0-1003",
+            "SoftLandingCreativeManagementTask",
+            "SoftLandingDeferralTask-{12345678-abcd-ef01-2345-6789abcdef01}",
+            "SoftLandingRefreshForExpirationTask-{fedcba98-7654-3210-fedc-ba9876543210}",
+            "SoftLandingTriggerTask-999999999999999999999999999999-render-" + GUID,
+            "SoftLandingDeferralTask-" + GUID,
+            "ActionCenterTriggerTask-42-render-" + GUID,
+            "InvestmentV2-GeminiD2BoxTest",
+        ]
+        self.assertIsNone(dr.compare_expect(self.expect(), self.seen(have)))
+        self.assertIsNone(dr.compare_expect(self.expect(), self.seen(REAL_TASKS)))
+
+    def test_m_other_changes_still_latch(self):
+        cases = {
+            "creative added": REAL_TASKS + ["SoftLandingCreativeManagementTask2"],
+            "creative removed": [name for name in REAL_TASKS if name != "SoftLandingCreativeManagementTask"],
+            "not a guid": REAL_TASKS + ["ActionCenterDeferralTask-{not-a-guid}"],
+            "tail": REAL_TASKS + ["ActionCenterDeferralTask-" + GUID + "x"],
+            "head": REAL_TASKS + ["XActionCenterDeferralTask-" + GUID],
+            "no number": REAL_TASKS + ["ActionCenterTriggerTask--render-" + GUID],
+            "other name": REAL_TASKS + ["EvilTask-" + GUID],
+            "onedrive removed": [name for name in REAL_TASKS if not name.startswith("OneDrive Startup")],
+            "runner removed": [name for name in REAL_TASKS if name != "InvestmentV2-GeminiD2Runner"],
+            "non-ascii digit": REAL_TASKS + ["ActionCenterTriggerTask-\u0661-render-" + GUID],
+        }
+        for name, have in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(dr.compare_expect(self.expect(), self.seen(have)), "EXPECT_CHANGED")
+        with self.subTest(case="creative missing on the expected side"):
+            want = [name for name in REAL_TASKS if name != "SoftLandingCreativeManagementTask"]
+            self.assertEqual(dr.compare_expect(self.expect(want), self.seen(REAL_TASKS)), "EXPECT_CHANGED")
+        with self.subTest(case="same form under run"):
+            self.assertEqual(dr.compare_expect(self.expect(), self.seen(REAL_TASKS, run=["SoftLandingDeferralTask-"
+                                                                                        + GUID])),
+                             "EXPECT_CHANGED")
+
+    def test_patterns_are_code_constants(self):
+        source = (SCRIPTS / "gemini_d2_runner.py").read_text(encoding="ascii")
+        self.assertEqual(len(dr.NOISE_TASK_RES), 2)
+        for pattern in dr.NOISE_TASK_RES:
+            self.assertTrue(pattern.flags & re.ASCII)
+        self.assertIn("pattern.fullmatch(name)", source)
+        self.assertNotIn(".search(name)", source)
+
+
+# ---------------------------------------------------------------- gemini-d2hold H4: projects file at install
+
+PROJECTS_BYTES = b'{\n  "id": "default-cli-project",\n  "name": "CLI Project",\n  "projectResources": {}\n}'
+
+
+class D2HoldRegisterTextTests(unittest.TestCase):
+    """gemini-d2hold H4: registration script text (static only; the script is never run)."""
+
+    def setUp(self):
+        self.text = REGISTER_PS1.read_text(encoding="ascii")
+        self.step = self.text[self.text.index("$Step = '6-projects'"):self.text.index("$Step = '7-expect'")]
+
+    def test_o_projects_step_after_setup_low(self):
+        self.assertLess(self.text.index("& $PyExe -I -S $RunnerPath --setup-low"),
+                        self.text.index("$Step = '6-projects'"))
+        self.assertEqual(len(PROJECTS_BYTES), 84)
+        self.assertEqual(dc.sha256_bytes(PROJECTS_BYTES).upper(),
+                         "66C15B284796CA599D42B844C2870FA40ABD8D41BE2422B30B372B198C8D135D")
+        self.assertIn("'66C15B284796CA599D42B844C2870FA40ABD8D41BE2422B30B372B198C8D135D'", self.step)
+        literal = re.search(r'\$projectsText = "(.*)"\r?\n', self.step).group(1)
+        rebuilt = literal.replace("`n", "\n").replace('`"', '"').encode("ascii")
+        self.assertEqual(rebuilt, PROJECTS_BYTES)
+        self.assertIn("$Utf8.GetBytes($projectsText)", self.step)
+        self.assertIn("$Utf8 = New-Object Text.UTF8Encoding($false)", self.text)
+        self.assertIn("[IO.File]::Open($projectsFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)", self.step)
+        for word in ("PROJECTS_FILE_KEPT", "PROJECTS_FILE_BAD", "PROJECTS_FILE OK", "Get-Item", "ReparsePoint",
+                     "-ErrorAction SilentlyContinue", "home\\.gemini\\config\\projects", "default-cli-project.json"):
+            self.assertIn(word, self.step)
+        for word in ("icacls", "Set-Content", "WriteAllBytes", "WriteAllText", "Test-Path -LiteralPath", "setintegritylevel"):
+            self.assertNotIn(word, self.step)
+        self.assertIn("6-projects", self.text[:self.text.index("param(")])
+        self.assertIn("PLAN 6-projects", self.text)
+
+
+# ---------------------------------------------------------------- gemini-d2hold H5: web address regex is ASCII
+
+class D2HoldUrlAsciiTests(D2Case):
+    def setUp(self):
+        super().setUp()
+        self.ctx = dc.RecheckContext(self.d.b.cfg, WORDS, {}, NOW)
+
+    def narrow_rules(self, text):
+        job = {"kind": "table_extract", "task": TASK, "excerpt": ""}
+        return dc.recheck(job, [("public", "a.md", text.encode("utf-8"))], self.ctx, KINDS)
+
+    def test_p_non_ascii_letters_do_not_make_an_address(self):
+        self.assertTrue(dc.WEB_URL_RE.flags & re.ASCII)
+        for text in ("https://a.\u212aom/12345678901\n", "https://a.co\u017f/10490169180\n"):
+            with self.subTest(text=text):
+                self.assertIn("P3_NARROW", self.narrow_rules(text))
+        self.assertIsNone(dc.WEB_URL_RE.fullmatch("https://a.\u212aom/1"))
+        self.assertEqual(dc.WEB_URL_RE.match("https://a.co\u017f/10490169180").group(0), "https://a.co")
+        self.assertNotIn("P3_NARROW", self.narrow_rules("https://A.COM/10490169180\n"))
 
 
 class F12SourceTests(unittest.TestCase):

@@ -5,9 +5,9 @@ Gemini account and writes only under C:\\gemini-share\\in and this repository's 
 One run, in this order (any stop: one ASCII log line, exit code 0):
 runner heartbeat (RUNNER_STALE, RUNNER_RESTING; the run goes on) -> queue STOP (in\\STOP written) -> review log
 form (REVIEW_LOG_INVALID; an UNSAFE_LEAK line writes in\\STOP) -> bring back finished results (char caps) ->
-backlog, reject rates and HOLD files -> daily cap -> the oldest queue packet -> check, copy files, mask real-name
-words -> in\\<id>\\job.json, files, READY last; a copy under workspace/outputs/gemini-d2/jobs/<id>/sent and one
-sent.jsonl line.
+backlog, reject rates (per trial window and hold group: tool bundle or model family) and HOLD files -> daily cap ->
+the oldest queue packet -> check, copy files, mask real-name words -> in\\<id>\\job.json, files, READY last; a copy under
+workspace/outputs/gemini-d2/jobs/<id>/sent and one sent.jsonl line.
 
 Results are data grade (prereg 7): nothing here feeds the daily core, the research record, cards or ledgers.
 """
@@ -186,10 +186,14 @@ def read_review_log(fd, metas):
     return True, rows, leak
 
 
-def holds(fd, now, metas, rows, kinds):
-    """{kind: reason} of the kinds not fed now: BACKLOG_HOLD (3 SUCCESS without a review line, per model family),
-    HOLD_KIND / HOLD_MODEL (5+ judged, more than 30% rejected, UNREVIEWED after 72 hours counted), HOLD-<kind>
-    files in the queue."""
+def holds(fd, now, metas, rows, kinds, window=None):
+    """{kind: reason} of the kinds not fed now: BACKLOG_HOLD (3 SUCCESS without a review line, per hold group),
+    HOLD_KIND / HOLD_MODEL (5+ judged, more than 30% rejected, UNREVIEWED after 72 hours counted; HOLD_MODEL is per
+    hold group = the tool bundle for dc.TOOL_KINDS, else the model family), HOLD-<kind> files in the queue.
+    window = dc.trial_window(...) or None: with a window, results whose started_kst parses and is at or before the
+    window start are left out of the judged and rejected counts (no upper end; a missing or unreadable started_kst
+    is counted). The backlog always counts every result. None = every result counted."""
+    start = window[0] if window else None
     reviewed = {row["id"]: row for row in rows}
     backlog = {}
     judged_kind, rejected_kind, judged_family, rejected_family = {}, {}, {}, {}
@@ -197,11 +201,16 @@ def holds(fd, now, metas, rows, kinds):
         if not dc.ID_RE.fullmatch(job_id) or meta.get("status") != "SUCCESS":
             continue
         kind = meta.get("kind")
-        family = dc.model_family(meta.get("model"))
+        family = dc.hold_group(kind, meta.get("model"))
         row = reviewed.get(job_id)
         ended = dc.parse_kst_seconds(meta.get("ended_kst"))
         if row is None:
             backlog[family] = backlog.get(family, 0) + 1
+        if start is not None:
+            started = dc.parse_kst_seconds(meta.get("started_kst"))
+            if started is not None and started <= start:
+                continue  # an earlier trial window
+        if row is None:
             if ended is None or now - ended <= timedelta(hours=dc.UNREVIEWED_HOURS):
                 continue
             rejected = True  # UNREVIEWED
@@ -212,7 +221,7 @@ def holds(fd, now, metas, rows, kinds):
             rejects[key] = rejects.get(key, 0) + (1 if rejected else 0)
     held = {}
     for kind, entry in kinds.items():
-        family = dc.model_family(entry["model"])
+        family = dc.hold_group(kind, entry["model"])
         if (fd.queue / ("HOLD-" + kind)).exists():
             held[kind] = "HOLD_FILE"
         elif _over(judged_family.get(family, 0), rejected_family.get(family, 0)):
@@ -369,7 +378,8 @@ def run_once(fd):
         fd.log(now, "REVIEW_LOG_INVALID")
         return 0
     bring_back(fd, now, kinds)
-    held = holds(fd, now, local_metas(fd), rows, kinds)
+    window = dc.trial_window(dc.read_json_file(fd.bin_dir / dc.LIMITS_NAME))  # None when missing or unreadable
+    held = holds(fd, now, local_metas(fd), rows, kinds, window=window)
     sent = sent_rows(fd)
     today = now.strftime("%Y-%m-%d")
     if sum(1 for row in sent if row.get("status") == "SENT" and str(row.get("kst", "")).startswith(today)) \
