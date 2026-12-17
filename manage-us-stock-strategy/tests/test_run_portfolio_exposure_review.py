@@ -364,6 +364,138 @@ class EndToEndTests(RunnerCase):
             self.assertEqual(runner.expected_completed_session(calendar, datetime.fromisoformat(now)), expected)
 
 
+# s7-calgap: the 2027 calendar artifact (same 2026 sessions as SESSION_2026, tracked in the repository).
+SESSION_RENEWED = "9ae0810f4f7cac7be4afbd93fe69d3a77474cb1f721252e32b75122547c3f0c2"
+# The renewed artifact was generated on 2026-12-14, so its activation and every load happen after that.
+RENEWAL_ACTIVATED_AT = "2026-12-15T00:00:00+00:00"
+RENEWAL_NOW = datetime(2026, 12, 16, 12, 0, 0, tzinfo=timezone.utc)
+
+
+class CalendarRenewalTests(RunnerCase):
+    """A history built under the previous calendar is reproduced from its pages with this run's calendar."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        load_snapshot = rsch.load_production_snapshot
+        patcher = mock.patch.object(rsch, "load_production_snapshot", lambda now: load_snapshot(RENEWAL_NOW))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def next_now(self) -> str:
+        self.runs += 1
+        return f"2026-12-16T12:00:{self.runs:02d}+00:00"
+
+    def activate_calendar(self, session_hash: str, other: str) -> Path:
+        """Rebuild the trusted root so that session_hash is the active calendar; returns that calendar copy."""
+        shutil.rmtree(self.trusted)
+        return build_authority_root(self.trusted, session_hash=session_hash, extra_calendars=(other,),
+                                    activated_at=RENEWAL_ACTIVATED_AT)
+
+    def renewed_calendar(self) -> Path:
+        return self.calendar.parents[1] / SESSION_RENEWED / self.calendar.name
+
+    def history_bytes(self) -> dict[str, bytes]:
+        return {str(path): path.read_bytes() for path in sorted(self.closes_root.rglob("*.json"))}
+
+    def direct_load(self, calendar_path: Path, symbols: tuple[str, ...] = ("SOXL", "SOXX")) -> tuple:
+        snapshot, _ = rsch.load_production_snapshot(datetime(2026, 10, 1, tzinfo=timezone.utc))
+        return runner.load_close_histories(list(symbols), self.closes_root, rsch.load_calendar(calendar_path, snapshot))
+
+    def price_reasons(self, review: dict) -> list[str]:
+        return next(item for item in review["fail_closed"]["triggers"] if item["id"] == "required_price_missing")["reasons"]
+
+    def prepare_renewal(self) -> Path:
+        """Histories built while SESSION_2026 is active, then the renewed calendar becomes active."""
+        self.write_state({"SOXL": 30}, 7000.0)
+        self.write_default_histories()
+        return self.activate_calendar(SESSION_RENEWED, SESSION_2026)
+
+    def test_a_history_from_the_previous_calendar_is_reproduced_with_the_renewed_calendar(self) -> None:
+        self.write_state({"SOXL": 30}, 7000.0)
+        self.write_default_histories()
+        closes_before, _, _ = self.direct_load(self.calendar)
+        renewed = self.activate_calendar(SESSION_RENEWED, SESSION_2026)
+        before = self.history_bytes()
+        _, _, review = self.run_review("--calendar", str(renewed))
+        self.assertEqual(review["inputs"]["calendar"]["authority_status"], "ACTIVE")
+        for symbol in ("SOXL", "SOXX"):
+            report = review["inputs"]["close_histories"][symbol]
+            self.assertEqual(report["status"], "OK")
+            self.assertTrue(report["reproduced_from_pages"])
+            stored = json.loads((self.closes_root / f"history/{symbol}.close-history.json").read_text(encoding="utf-8"))
+            self.assertNotEqual(stored["calendar"]["calendar_sha256"], SESSION_RENEWED)
+        self.assertEqual(self.price_reasons(review), [])
+        closes_after, unverified, report = self.direct_load(renewed)
+        self.assertEqual(closes_after, closes_before)
+        self.assertEqual(unverified, {"SOXL": {}, "SOXX": {}})
+        self.assertEqual(sorted(report["SOXL"]), sorted(["status", "history_hash", "first_session", "last_session",
+                                                         "session_count", "reproduced_from_pages"]))
+        # (e) Nothing is written back: history files and pages keep their bytes.
+        self.assertEqual(self.history_bytes(), before)
+
+    def test_calendar_mismatch_without_pages_stays_invalid(self) -> None:
+        renewed = self.prepare_renewal()
+        shutil.rmtree(self.closes_root / "pages/SOXL")
+        _, _, review = self.run_review("--calendar", str(renewed))
+        self.assertEqual(review["inputs"]["close_histories"]["SOXL"],
+                         {"status": "INVALID", "errors": ["CLOSE_HISTORY_CALENDAR_MISMATCH"]})
+        self.assertEqual(review["inputs"]["close_histories"]["SOXX"]["status"], "OK")
+
+    def test_calendar_mismatch_with_an_edited_history_is_invalid(self) -> None:
+        renewed = self.prepare_renewal()
+        path = self.closes_root / "history/SOXL.close-history.json"
+        history = json.loads(path.read_text(encoding="utf-8"))
+        history["sessions"][-1]["close"] = "150"
+        history["history_hash"] = rsch.history_content_hash(history)
+        self.assertEqual(rsch.history_errors(history, pages_dir=self.closes_root / "pages/SOXL"), [])
+        path.write_text(json.dumps(history), encoding="utf-8")
+        _, _, review = self.run_review("--calendar", str(renewed))
+        self.assertEqual(review["inputs"]["close_histories"]["SOXL"],
+                         {"status": "INVALID", "errors": ["CLOSE_HISTORY_CALENDAR_MISMATCH",
+                                                          "CLOSE_HISTORY_NOT_REPRODUCIBLE_FROM_PAGES"]})
+
+    def test_calendar_mismatch_with_an_extra_page_is_invalid(self) -> None:
+        renewed = self.prepare_renewal()
+        extra = self.closes_root / "pages/SOXX/p0.json"
+        extra.write_text(json.dumps({"result": {"return_code": 0, "result_list": [
+            {"cur_prc": "1", "trde_qty": "1", "open_pric": "1", "high_pric": "1", "low_pric": "1",
+             "cntr_tm": "20261001040000", "bus_dt": "20261001", "upd_stkpc_tp": "1f", "upd_rt": ""}]}}),
+            encoding="utf-8")
+        _, _, review = self.run_review("--calendar", str(renewed))
+        self.assertEqual(review["inputs"]["close_histories"]["SOXX"],
+                         {"status": "INVALID", "errors": ["CLOSE_HISTORY_CALENDAR_MISMATCH",
+                                                          "CLOSE_HISTORY_NOT_REPRODUCIBLE_FROM_PAGES"]})
+
+    def test_renewed_calendar_that_is_not_active_leaves_closes_unverified(self) -> None:
+        self.write_state({"SOXL": 30}, 7000.0)
+        self.write_default_histories()
+        self.activate_calendar(SESSION_2026, SESSION_RENEWED)  # the previous calendar stays the active one
+        _, _, review = self.run_review("--calendar", str(self.renewed_calendar()))
+        self.assertEqual(review["inputs"]["calendar"]["authority_status"], "EXPLICIT_ARTIFACT_NOT_ACTIVE")
+        self.assertEqual(review["inputs"]["close_histories"]["SOXL"]["status"], "OK")
+        self.assertEqual(self.price_reasons(review), ["CLOSE_UNVERIFIED:SOXL:SESSION_CALENDAR_NOT_ACTIVE",
+                                                      "CLOSE_UNVERIFIED:SOXX:SESSION_CALENDAR_NOT_ACTIVE"])
+
+    def test_a_calendar_with_other_sessions_cannot_reproduce_the_history(self) -> None:
+        self.write_state({"SOXL": 30}, 7000.0)
+        self.write_default_histories()  # SESSION_2026, sessions through 2026-09-30
+        _, _, report = self.direct_load(self.calendar_0829, ("SOXL",))
+        self.assertEqual(report["SOXL"], {"status": "INVALID", "errors": ["CLOSE_HISTORY_CALENDAR_MISMATCH",
+                                                                         "CLOSE_HISTORY_NOT_REPRODUCIBLE_FROM_PAGES"]})
+
+    def test_rebuilt_history_is_the_source_when_the_calendar_hash_differs(self) -> None:
+        self.write_state({"SOXL": 30}, 7000.0)
+        renewed = self.activate_calendar(SESSION_RENEWED, SESSION_2026)
+        self.write_default_histories()  # built with SESSION_2026 while it is not the active calendar
+        stored = json.loads((self.closes_root / "history/SOXL.close-history.json").read_text(encoding="utf-8"))
+        self.assertTrue(all("SESSION_CALENDAR_NOT_ACTIVE" in item["unverified_reasons"] for item in stored["sessions"]))
+        _, _, review = self.run_review("--calendar", str(renewed))
+        self.assertEqual(review["inputs"]["close_histories"]["SOXL"]["status"], "OK")
+        self.assertEqual(self.price_reasons(review), [])
+        _, unverified, _ = self.direct_load(renewed)
+        self.assertEqual(unverified, {"SOXL": {}, "SOXX": {}})
+
+
 class LedgerReplayTests(RunnerCase):
     def states(self) -> list[dict]:
         base = {"schema_version": "1.3", "state_revision": 14, "holdings": {"SOXL": 30, "MVLL": 10},

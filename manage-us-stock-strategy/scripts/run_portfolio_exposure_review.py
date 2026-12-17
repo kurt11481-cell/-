@@ -317,7 +317,9 @@ def load_close_histories(symbols: list[str], closes_root: Path, calendar: dict[s
     """Load history/<SYMBOL>.close-history.json for each symbol; an invalid history is treated as absent.
 
     Verification status is decided here, not taken from the file: the calendar authority is this
-    run's, and closes count as verified only when they were reproduced from the saved pages.
+    run's, and closes count as verified only when they were reproduced from the saved pages. A
+    calendar-hash mismatch is resolved only by reproducing the history from the saved pages with this
+    run's calendar; without pages, or when the rebuilt history differs, the history stays invalid.
     """
     closes: dict[str, dict[str, str]] = {}
     unverified: dict[str, dict[str, list[str]]] = {}
@@ -337,12 +339,16 @@ def load_close_histories(symbols: list[str], closes_root: Path, calendar: dict[s
         errors = history_errors(history, pages_dir=pages_dir if pages_dir.is_dir() else None)
         if not errors and history["symbol"] != symbol:
             errors.append("CLOSE_HISTORY_SYMBOL_MISMATCH")
-        if not errors and history["calendar"]["calendar_sha256"] != calendar["identity"]["calendar_sha256"]:
-            errors.append("CLOSE_HISTORY_CALENDAR_MISMATCH")
+        calendar_mismatch = (not errors
+                             and history["calendar"]["calendar_sha256"] != calendar["identity"]["calendar_sha256"])
         source = history
         if not errors and pages_dir.is_dir():
+            # Same check whether or not the calendar hash matches: the stored history must equal the one
+            # rebuilt from the pages with this run's calendar, and only the rebuilt history is used.
             rebuilt, errors = reproduce_history(history, pages_dir, calendar)
             source = rebuilt if rebuilt is not None else history
+        if calendar_mismatch and (errors or not pages_dir.is_dir()):
+            errors = ["CLOSE_HISTORY_CALENDAR_MISMATCH"] + errors
         if errors:
             report[symbol] = {"status": "INVALID", "errors": errors}
             continue
