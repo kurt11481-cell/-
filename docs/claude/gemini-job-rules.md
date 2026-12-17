@@ -127,6 +127,7 @@
 
   - 모델·추론 노력·시간 키(`model`·`effort`·`timeout`·`agent` 등)를 넣으면 QUEUE_MODEL_KEY로 거부. `max_output_chars`는 1~표의 상한. `prev_id`는 `cross_check`만.
   - `files`: 5개까지, 파일 글 합계 256KB, 이름만(경로 금지). `public` = 외부자료 폴더의 `_gemini-public`(.md·.txt·.csv·.json), `cache` = 외부자료 PDF 글 캐시(.md, 색인 등록분 — `IMAGE_READ` 부분은 넣기 도구가 뗌), `manifest` = 승인 명단 표에 sha가 있는 저장소 `scripts/*.py`. 파일 놓기는 2절과 같이 **받아 오기·놓기로만**(내용 타이핑 금지).
+  - **넣기 전 입력 점검(2026-12-17)**: 캐시·공개 파일을 붙일 때는 `gemini-input-rules-2026-12-17.md` 2절 G1~G5로 보낼 글(IMAGE_READ 뗀 뒤)을 먼저 잰다 — 첫 반려 2건은 그림 글이라 보낸 글이 제목 한 줄뿐이었다. `ledger_draft`는 본문 3,000자 이상(제안값), 지시 틀 `gemini-templates/ledger_draft-v1.md`.
   - task+excerpt 합계 UTF-8 24KB. 검사는 2절 표와 같다(task·excerpt = 넓은 규칙, 파일 = 좁은 규칙) + 실명 낱말(P1_WIDE·P1_NARROW).
 - 걸리면: `workspace/outputs/gemini-d2/sent.jsonl`에 REJECTED + 규칙 이름, 넣기 로그 `workspace/outputs/gemini-d2/logs/<날짜>.log`에 REJECTED. 통과하면 SENT 줄과 보낸 사본 `jobs/<id>/sent/`.
 - 결과: 끝난 건은 넣기 도구가 `workspace/outputs/gemini-d2/jobs/<id>/`(meta.json·result.md, 19200자 자름)로 되가져온다. 넣은 스레드는 send_later로 약 30분 뒤 확인한다.
