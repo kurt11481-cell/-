@@ -1,0 +1,103 @@
+{
+ "started": "2026-12-19 14:05:29 KST",
+ "started_utc": "2026-12-19T05:05:29Z",
+ "weekday_kst": "Sat",
+ "asof": "2026-12-18",
+ "attention": [
+  "past days of extra/_VIX.json differ from the kept file of the last run: {\"missing\": 3, \"added\": 0, \"changed\": 0, \"max_rel_change\": 0.0, \"fetches\": 3, \"worst_missing\": 3, \"worst_prev\": \"2026-12-11\"}"
+ ],
+ "steps": [
+  {
+   "step": "verify",
+   "exit": 0,
+   "seconds": 0
+  },
+  {
+   "step": "fetch",
+   "exit": 0,
+   "seconds": 69
+  },
+  {
+   "step": "fm2_weekly_v3",
+   "exit": 0,
+   "seconds": 111
+  },
+  {
+   "step": "fm3_run",
+   "exit": 0,
+   "seconds": 128
+  },
+  {
+   "step": "verify",
+   "exit": 0,
+   "seconds": 0
+  }
+ ],
+ "fetched_at": "2026-12-19 14:05:33 KST",
+ "kept_inputs": "scripts/inputs/weekly/2026-12-18",
+ "new_forecasts": 9,
+ "new_scores": 3,
+ "ledger_lines": 81,
+ "ledger_sha256": "af7fc514c3403cfe146d5e4c2d602c41629421d86fa650616a8d952d40009604",
+ "ledger_bytes": 408686,
+ "fm2_result": "scripts/runs/fm2_weekly_2026-12-18.json",
+ "shadow_result": "layer3/runs/shadow_2026-12-18.json",
+ "fm3": {
+  "report": [
+   "c01_vixr: 99 issued forecasts differ when recomputed (a data revision?); the scores use them as issued"
+  ],
+  "held": [],
+  "awaiting_judge": [],
+  "skipped": {},
+  "events": [],
+  "next_menu": null
+ },
+ "history_changes": {
+  "pool/_N225.json": {
+   "missing": 0,
+   "added": 0,
+   "changed": 1,
+   "max_rel_change": 0.0018310958735727745,
+   "fetches": 1,
+   "worst_missing": 0,
+   "worst_prev": "2026-12-11"
+  },
+  "pool/_HSI.json": {
+   "missing": 0,
+   "added": 0,
+   "changed": 1,
+   "max_rel_change": 0.0005456802920771331,
+   "fetches": 1,
+   "worst_missing": 0,
+   "worst_prev": "2026-12-11"
+  },
+  "pool/_KS11.json": {
+   "missing": 0,
+   "added": 0,
+   "changed": 1,
+   "max_rel_change": 0.0015566503286789102,
+   "fetches": 1,
+   "worst_missing": 0,
+   "worst_prev": "2026-12-11"
+  },
+  "extra/_VIX.json": {
+   "missing": 3,
+   "added": 0,
+   "changed": 0,
+   "max_rel_change": 0.0,
+   "fetches": 3,
+   "worst_missing": 3,
+   "worst_prev": "2026-12-11"
+  }
+ },
+ "non_us_null_days": {},
+ "issued": [
+  "layer3/challengers/c01_vixr.issued/2026-12-18_005.npz"
+ ],
+ "status": "done",
+ "finished": "2026-12-19 14:10:42 KST",
+ "seconds": 313,
+ "log": "scripts/runs/weekly_2026-12-18.log.txt",
+ "hashes": "scripts/runs/weekly_2026-12-18.sha256",
+ "summary": "scripts/runs/weekly_2026-12-18.summary.json"
+}

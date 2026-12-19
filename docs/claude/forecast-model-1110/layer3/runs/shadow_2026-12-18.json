@@ -1,0 +1,145 @@
+{
+ "asof": "2026-12-18",
+ "run_at": "2026-12-19 14:08:34 KST",
+ "rule": "forecast-layer3-rule-2026-11-10.md",
+ "code": {
+  "fm3_shadow": "da12b05575e5af89",
+  "fm3_weekly": "88a63c7e16a34f79",
+  "fm2": "5b098dd5dba6428c",
+  "fm1": "2ceee559c43c5f4c"
+ },
+ "menu_sha256": "d3268329302812bf076d55fade6d86bccb03c27f6fd1562a3a4a2656655b3690",
+ "display": {
+  "20": "FM2",
+  "60": "FM2"
+ },
+ "interval_check": null,
+ "slots_used": 1,
+ "skipped": {},
+ "challengers": {
+  "c01_vixr": {
+   "20": {
+    "forward": {
+     "FM2": {
+      "n_issued": 100,
+      "n_issued_by_challenger": 100,
+      "n_scored": 20,
+      "n_scored_by_challenger": 20,
+      "weeks": 1,
+      "indep_periods": 0.25,
+      "gain": -0.02463141407769709,
+      "cov80_plus": 0.95,
+      "cov80_base": 0.95,
+      "gain_where_issued": -0.02463141407769709,
+      "first_start": "2026-11-16",
+      "last_start": "2026-11-19"
+     },
+     "F0": {
+      "n_issued": 100,
+      "n_issued_by_challenger": 100,
+      "n_scored": 20,
+      "n_scored_by_challenger": 20,
+      "weeks": 1,
+      "indep_periods": 0.25,
+      "gain": -0.03178102852263209,
+      "cov80_plus": 0.95,
+      "cov80_base": 0.95,
+      "gain_where_issued": -0.03178102852263209,
+      "first_start": "2026-11-16",
+      "last_start": "2026-11-19"
+     }
+    },
+    "state": "not shown for a history-backed challenger (rule section 4)"
+   },
+   "60": {
+    "forward": {
+     "FM2": {
+      "n_issued": 100,
+      "n_issued_by_challenger": 100,
+      "n_scored": 0,
+      "n_scored_by_challenger": 0,
+      "weeks": 0
+     },
+     "F0": {
+      "n_issued": 100,
+      "n_issued_by_challenger": 100,
+      "n_scored": 0,
+      "n_scored_by_challenger": 0,
+      "weeks": 0
+     }
+    },
+    "state": "not shown for a history-backed challenger (rule section 4)"
+   },
+   "250": {
+    "forward": {
+     "FM2": {
+      "n_issued": 100,
+      "n_issued_by_challenger": 100,
+      "n_scored": 0,
+      "n_scored_by_challenger": 0,
+      "weeks": 0
+     },
+     "F0": {
+      "n_issued": 100,
+      "n_issued_by_challenger": 100,
+      "n_scored": 0,
+      "n_scored_by_challenger": 0,
+      "weeks": 0
+     }
+    },
+    "state": "not shown for a history-backed challenger (rule section 4)"
+   },
+   "issued": {
+    "rows": 300,
+    "kept": 240,
+    "changed": 99,
+    "none_kept": 0,
+    "max_abs_diff": 0.07595968246459961,
+    "new": 60,
+    "new_no_forecast": 0,
+    "late": 0,
+    "orphans": 0,
+    "file": "challengers/c01_vixr.issued/2026-12-18_005.npz",
+    "sha256": "1625f29958f2840e9f53f48004bdadabab83b4ffdc1806e09ab3b8feeba48be5"
+   }
+  }
+ },
+ "forward_check": {
+  "20": {
+   "weeks": 2,
+   "n": 35,
+   "cov80": 0.8285714285714286,
+   "above_q90": 0.0,
+   "below_q10": 0.17142857142857143
+  },
+  "60": {
+   "weeks": 0
+  }
+ },
+ "events": [],
+ "held": [],
+ "skip_streak": {},
+ "report": [
+  "c01_vixr: 99 issued forecasts differ when recomputed (a data revision?); the scores use them as issued"
+ ],
+ "findings_run": false,
+ "judged_now": [],
+ "slots_used_after": 1,
+ "awaiting_judge": [],
+ "next_menu": null,
+ "next_menu_note": "no eligible menu entry (menu used up, or its findings are closed or at the challenge limit)",
+ "registry": [
+  {
+   "id": "c01_vixr",
+   "finding": "D1",
+   "status": "shadow",
+   "h_status": {
+    "20": "shadow"
+   },
+   "judged_pair": {
+    "20": "FM2"
+   },
+   "t0": "2026-11-13"
+  }
+ ]
+}
