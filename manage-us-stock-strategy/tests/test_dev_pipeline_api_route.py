@@ -1890,13 +1890,15 @@ class DevRunBuilderStaticTests(unittest.TestCase):
         self.assertIn(expected, sub)
         self.assertIn("Invoke-Captured -CommandLine $command -WorkingDirectory $WorkingDirectory -TimeoutSeconds "
                       "($TimeoutMinutes * 60)", sub)
+        self.assertIn("$worktreeArgument = Get-WorktreeArgument $NewWorktree", sub)
+        self.assertEqual(self.text.count("' --worktree ' + $Id"), 1)
 
     def test_api_command_has_the_same_values(self):
         api = self.function("Start-BuilderApi")
         for word in ("--role builder --cli \"' + $script:claude", "--cwd \"' + $WorkingDirectory",
                      "--prompt-file-line \"' + $PromptText", "--max-turns ' + $MaxTurns", "--budget ' + $Budget",
                      "' --model ' + $script:builderModel + ' --effort ' + $script:builderEffort + $worktreeArgument",
-                     "if ($NewWorktree) { $worktreeArgument = ' --worktree ' + $Id }",
+                     "$worktreeArgument = Get-WorktreeArgument $NewWorktree",
                      "-WorkingDirectory $repo -ExtraEnv $keyEnv", "-TimeoutSeconds ($TimeoutMinutes * 60)",
                      "('builder-' + $Attempt + '.json')"):
             self.assertIn(word, api)

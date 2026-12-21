@@ -352,6 +352,12 @@ function Get-QuotedList([string[]]$Items) {
 # api run devpipe builder-after says what follows: ok (as before), fallback (the subscription once for the same
 # attempt), continue (the subscription once in the same worktree with the continue-N.md prompt and the turns and
 # minutes left) or a stop (STOP_NO_WORKTREE, STOP_KEY_PATTERN). A stop is returned as the Stop property.
+# The Builder's --worktree flag (attempt 1 only), one place for the subscription and the API command.
+function Get-WorktreeArgument([bool]$NewWorktree) {
+    if ($NewWorktree) { return (' --worktree ' + $Id) }
+    return ''
+}
+
 function Start-Builder([int]$Attempt, [string]$PromptText, [string]$WorkingDirectory, [bool]$NewWorktree, [int]$MaxTurns, [int]$TimeoutMinutes) {
     $keyPresent = 'no'
     if (-not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('INVESTV2_DEVQ_API_KEY', 'User'))) { $keyPresent = 'yes' }
@@ -414,8 +420,7 @@ function Start-Builder([int]$Attempt, [string]$PromptText, [string]$WorkingDirec
 function Start-BuilderSubscription([int]$Attempt, [string]$PromptText, [string]$WorkingDirectory, [bool]$NewWorktree, [int]$MaxTurns, [int]$TimeoutMinutes) {
     $out = Join-Path $script:runDir ('builder-' + $Attempt + '.json')
     $err = Join-Path $script:runDir ('builder-' + $Attempt + '.err')
-    $worktreeArgument = ''
-    if ($NewWorktree) { $worktreeArgument = ' --worktree ' + $Id }
+    $worktreeArgument = Get-WorktreeArgument $NewWorktree
     $command = '"' + $script:claude + '" -p "' + $PromptText + '"' + $worktreeArgument +
         ' --model ' + $script:builderModel + ' --effort ' + $script:builderEffort +
         ' --permission-mode acceptEdits --permission-prompts none --max-turns ' + $MaxTurns +
@@ -438,8 +443,7 @@ function Start-BuilderApi([int]$Attempt, [string]$PromptText, [string]$WorkingDi
     $out = Join-Path $script:runDir ('builder-' + $Attempt + '.json')
     $stdout = Join-Path $script:runDir ('builder-' + $Attempt + '.api.out')
     $err = Join-Path $script:runDir ('builder-' + $Attempt + '.api.err')
-    $worktreeArgument = ''
-    if ($NewWorktree) { $worktreeArgument = ' --worktree ' + $Id }
+    $worktreeArgument = Get-WorktreeArgument $NewWorktree
     $command = '"' + $python + '" "' + $sdkAgent + '" --role builder --cli "' + $script:claude + '" --cwd "' + $WorkingDirectory +
         '" --prompt-file-line "' + $PromptText + '" --max-turns ' + $MaxTurns + ' --budget ' + $Budget +
         ' --model ' + $script:builderModel + ' --effort ' + $script:builderEffort + $worktreeArgument +

@@ -27,12 +27,12 @@
 `python -m unittest discover -s manage-us-stock-strategy/tests -p "test_dev_pipeline_api_route.py"`
 
 ```
-Ran 109 tests in 119.167s
+Ran 109 tests in 119.663s
 
 FAILED (failures=1)
 ```
 
-실패 1건은 `PickRouteTests.test_repository_switch_is_off`(기존 시험, 이 작업 전 기준선에서도 실패 — 47개 중 1 실패). HEAD의 `docs/claude/devq-api-route.json`이 2026-11-25 사장 승인으로 `judge_enabled: true`라서 "꺼져 있어야 함" 단언이 맞지 않는다. 이 작업 범위(Judge 파일·Judge 시험 판정 불변) 밖이라 고치지 않았다. 새로 넣은 시험은 모두 통과.
+실패 1건은 `PickRouteTests.test_repository_switch_is_off`(기존 시험). 이 세션에서 고치기 전에 같은 명령으로 돌린 기준선(47개)에서도 이 1건이 실패했다. 3048497의 깨끗한 별도 worktree에서는 따로 돌려 보지 않았다 — 기존 실패, Judge 확인 필요. HEAD의 `docs/claude/devq-api-route.json`이 2026-11-25 사장 승인으로 `judge_enabled: true`라서 "꺼져 있어야 함" 단언이 맞지 않는다. 이 작업 범위(Judge 파일·Judge 시험 판정 불변) 밖이라 고치지 않았다. 새로 넣은 시험은 모두 통과.
 
 `python -m unittest discover -s manage-us-stock-strategy/tests -p "test_dev_pipeline_key_absent.py"`
 
@@ -47,12 +47,12 @@ OK (skipped=1)
 `python -m unittest discover -s manage-us-stock-strategy/tests -p "test_dev_pipeline.py"`
 
 ```
-Ran 174 tests in 222.448s
+Ran 174 tests in 221.141s
 
-FAILED (failures=1)
+OK
 ```
 
-실패 1건은 `StaticScriptTests.test_builder_command_constants`(test_dev_pipeline.py:1934) — **이 작업이 만든 실패**다. 그 시험은 dev-run.ps1 안에 `' --worktree ' + $Id` 글자가 1번만 있기를 단언하는데, Start-BuilderApi가 Start-BuilderSubscription과 같은 줄을 하나 더 가졌다(2번). 기준선에서는 174개 OK였다. 고치는 안: 두 함수가 함께 쓰는 작은 함수 `Get-WorktreeArgument`로 그 줄을 한 곳에 두기(명령 글자는 그대로). test_dev_pipeline.py는 허용 파일이 아니라 dev-run.ps1 쪽에서만 고칠 수 있다. 이 수정은 이 세션의 자동 안전 검사가 막아 넣지 못했다(사장 허락 대기). 수정 전까지 이 브랜치는 병합 조건(시험 통과)을 채우지 못한다.
+1차 커밋(7d972dc)에서는 `StaticScriptTests.test_builder_command_constants`(test_dev_pipeline.py:1934)가 실패했다(`' --worktree ' + $Id` 글자가 dev-run.ps1에 2번 — Start-BuilderApi가 같은 줄을 하나 더 가짐). 2차 커밋에서 두 함수가 함께 쓰는 `Get-WorktreeArgument`(dev-run.ps1:356)로 그 줄을 한 곳에 두어 고쳤다(구독 명령의 글자는 그대로). 이 수정은 자동 안전 검사가 막았다가 사장이 그 명령 한 번을 직접 허락해 넣었다.
 
 ## (c) 구현 요구 1~14 위치 (worktree 커밋 기준 파일:행)
 
@@ -62,7 +62,7 @@ FAILED (failures=1)
 4. pick-route --role builder: devpipe.py:1582 `pick_route`(빌더 켜기 파일 → 공통 문 → 바닥 3 → 12+8+3 미만 `builder_reserve` → api 12.00). 출력 줄 devpipe.py:2327.
 5. api-spend-record role: devpipe.py:2336 `cmd_api_spend_record`(role 키, builder는 builder-N.api.json 먼저 devpipe.py:1696, probe는 `--repo --id devq-api-probe --attempt 0 --envelope`) · 인자 등록 devpipe.py:2926~2931 · 짝 (id, attempt, role) devpipe.py:1537.
 6. sdk_agent.py: role sdk_agent.py:49 · 예산 상한 sdk_agent.py:65~67 · Builder 도구 목록 sdk_agent.py:71~84 · env 함수 sdk_agent.py:213 `cli_env` · 옵션 함수 sdk_agent.py:222 `agent_options`(builder 250, probe 259) · settings env 검사 sdk_agent.py:274 · worktree 찾기 sdk_agent.py:311 · 키 값 찾기 sdk_agent.py:334 `tree_targets`, 360 `scan_for_key` · 탐침 판정 sdk_agent.py:427 `tool_result_state`, 440 `probe_judgement` · 실행 sdk_agent.py:472 `run_builder_like` · 탐침 결과 파일 sdk_agent.py:516 · 인자 sdk_agent.py:583 · 출력 sdk_agent.py:611 `main`. judge 경로(build_options·build_envelope·출력 줄)는 그대로.
-7. dev-run.ps1: Start-Builder dev-run.ps1:355(pick-route → reserve → Start-BuilderApi → actual → builder-after → ok/fallback/continue/stop_worktree/stop_key/그 밖) · 구독 명령 그대로 dev-run.ps1:414 `Start-BuilderSubscription` · API 시작 dev-run.ps1:437 `Start-BuilderApi`(키는 그 한 ProcessStartInfo에만) · 멈춤 전달 dev-run.ps1:562(수정 회차), 634(1회차).
+7. dev-run.ps1: Start-Builder dev-run.ps1:361(pick-route → reserve → Start-BuilderApi → actual → builder-after → ok/fallback/continue/stop_worktree/stop_key/그 밖) · 구독 명령 그대로 dev-run.ps1:420 `Start-BuilderSubscription` · API 시작 dev-run.ps1:442 `Start-BuilderApi`(키는 그 한 ProcessStartInfo에만) · `--worktree` 줄 한 곳 dev-run.ps1:356 `Get-WorktreeArgument` · 멈춤 전달 dev-run.ps1:566(수정 회차), 638(1회차).
 8. builder-after: 판정 devpipe.py:1803 `builder_after_decision` · 남은 턴·분 devpipe.py:1793 `continue_limits` · 실행 devpipe.py:2406 `cmd_builder_after` · 이어 돌기 문구 devpipe.py:139 · 등록 devpipe.py:2935.
 9. 키 값 찾기 시험: test_dev_pipeline_api_route.py:1569 `SdkAgentBuilderTests`(envelope 글·diff `+`줄·새 파일·ignored 파일 각각 1건, 문맥 줄 0건, 가짜 꼴은 pattern만).
 10. result.json `builder_routes`: devpipe.py:1716 `builder_routes`, devpipe.py:2635.
@@ -85,6 +85,7 @@ FAILED (failures=1)
   - 시작 전 검사: API만 `.claude/settings.json`의 env 블록이 있으면 시작하지 않음(SDK env를 덮을 수 있음).
   - 끝난 뒤: API만 키 값 찾기와 builder-after(이어 돌기·구독 1번 다시·멈춤).
   - python 프로세스는 본 checkout에서, CLI는 `--cwd`(Judge API와 같은 방식).
+  - `--worktree <id>` 글자는 두 명령이 함께 쓰는 `Get-WorktreeArgument` 한 곳에서 만든다(test_dev_pipeline.py가 1번만 있기를 확인). 구독 명령의 글자는 전과 같다.
 
 ## (e) 확인 필요 (SDK 0.2.188에서 실제 실행으로 보지 못한 것 — 탐침으로 확인)
 
@@ -103,6 +104,6 @@ FAILED (failures=1)
 - 1회차 worktree가 없을 때 "본 checkout이 바뀌었나"는 Builder 직전 스냅샷(main-before.json, docs/claude 밖 추적 파일 상태 + 감시 폴더)과 비교한다. 본 checkout에 새 untracked 파일만 생긴 경우는 잡지 못한다(기존 STOP_MAIN_TOUCHED 검사와 같은 범위).
 - 탐침이 만든 worktree(devq-probe-<시각>)는 사장이 지운다.
 - 시험 중 발견해 고친 결함: sdk_agent builder role이 오류 envelope을 파일에 쓰지 않던 문제(쓰지 않으면 builder-after가 envelope 없음 → stop_key로 경로를 꺼 버림). 이제 오류여도 쓴다(sdk_agent.py:637).
-- 기존 실패 시험 1건(위 (b))은 그대로.
-- test_dev_pipeline.py 실패 1건(위 (b), 이 작업이 만듦)은 아직 고치지 못함 — 수정안은 (b)에 적음.
+- 기존 실패 시험 1건(위 (b), test_repository_switch_is_off)은 그대로.
+- `Get-WorktreeArgument`가 Start-Builder 앞 설명 주석과 Start-Builder 사이에 들어가 그 주석이 이 함수 위에 놓였다(동작 무관, 자리만 어긋남).
 - 수량·금액 표지·키 값 없음. 권한 표지 4종 줄 변경 없음.
