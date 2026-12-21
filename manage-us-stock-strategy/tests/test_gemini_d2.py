@@ -253,7 +253,8 @@ class F2RecheckTests(D2Case):
         self.assertIn("P1_NARROW", self.check(files=[("public", "a.md", b"Written by Hong Gildong.\n")]))
         self.assertIn("P2_WIDE", self.check(excerpt="key AIzaXXXX"))
         self.assertIn("P2_NARROW", self.check(files=[("public", "a.md", b"-----BEGIN PRIVATE KEY\n")]))
-        self.assertIn("P3_WIDE", self.check(task=TASK + " portfolio_state"))
+        self.assertNotIn("P3_WIDE", self.check(task=TASK + " portfolio_state"))  # gemini-d2share: word allowed
+        self.assertIn("P3_WIDE", self.check(task=TASK + " LATEST_DECISION"))
         self.assertIn("P3_NARROW", self.check(files=[("public", "a.md", b"number 123456789012\n")]))
         self.assertIn("P4_WIDE", self.check(excerpt="see cmsg_ABC"))
 
@@ -340,7 +341,7 @@ class F2RecheckTests(D2Case):
         self.assertIn("REALNAME_MISSING", self.check(ctx=ctx))
 
     def test_runner_rechecks_and_sends_nothing(self):
-        self.d.put_in("d2-20261224-01", task=TASK + " broker")
+        self.d.put_in("d2-20261224-01", task=TASK + " fc_ord")
         self.d.run()
         meta = self.d.meta("d2-20261224-01")
         self.assertEqual(meta["status"], "REJECTED_PRECHECK")
@@ -357,6 +358,193 @@ class F2RecheckTests(D2Case):
         self.d.run()
         self.assertEqual(self.d.meta("d2-20261224-01")["precheck_rules"], ["FILE_SHA"])
         self.assertEqual(self.d.calls(), [])
+
+
+# ---------------------------------------------------------------- gemini-d2share: P3 for the dedicated account
+
+class F2ShareP3Tests(D2Case):
+    """Builder prompt gemini-d2share S1-S6, tests (a) to (j)."""
+
+    FM_URL = F2RecheckTests.FM_URL
+    FREED = ("portfolio_state", "broker", "reconcile", "\ud3c9\ub2e8", "\ubcf4\uc720", "\uc608\uc218\uae08",
+             "\ud604\uae08", "\ub300\uc870", "\uacc4\uc88c")
+    OLD_WORDS = ("fc_ord", "decision_journal", "LATEST_DECISION", "\uc8fc\ubb38\ud45c")
+
+    def setUp(self):
+        super().setUp()
+        self.ctx = dc.RecheckContext(self.d.b.cfg, WORDS, {}, NOW)
+
+    def check(self, task=TASK, excerpt="", source_note=None,
+              files=(("public", "a.md", PUBLIC_TEXT.encode("utf-8")),)):
+        job = {"kind": "table_extract", "task": task, "excerpt": excerpt}
+        if source_note is not None:
+            job["source_note"] = source_note
+        return dc.recheck(job, list(files), self.ctx, KINDS)
+
+    def narrow(self, text):
+        return self.check(files=[("public", "a.md", text.encode("utf-8"))])
+
+    def wide_each(self, text):
+        """Rules with text in task, in excerpt and in source_note, one at a time."""
+        return {"task": self.check(task=TASK + " " + text), "excerpt": self.check(excerpt=text),
+                "source_note": self.check(source_note=text)}
+
+    # (a) holdings words are allowed
+    def test_a_freed_words_pass(self):
+        for word in self.FREED:
+            with self.subTest(word=word):
+                self.assertNotIn("P3_WIDE", self.check(task=TASK + " " + word))
+        line = "QQQ 40% \u00b7 \ud604\uae08 12% \u00b7 \ub178\ucd9c E 0.85 \u00b7 \ubcf4\uc720 6\uc885\ubaa9"
+        self.assertEqual(self.check(task=line), [])
+
+    # (b) order-ticket and account-number marks are refused in task, excerpt and source_note
+    MARKS = ("fc_ord", "FC-ORDS", "fcord", "latest_decision", "latestDecisions", "decision_journal",
+             "decision-journals", "order_ticket", "orderTickets", "quantity_authority", "quantityauthority",
+             "execution_quantity", "execution-quantity", "ticket_id", "ticketid", "ord_no", "ORD-NO", "acnt_no",
+             "acntno", "account_number", "account-numbers", "account_no", "accountno", "acc_no", "acct_no",
+             "acctno", "cano",
+             "quantity_authority: ORDER_TICKET_HUMAN_ENTRY, ticket_id", "ORDER-TICKET", "decisionJournal",
+             "ticket_ids", "LATEST_DECISION.json",
+             "\uff2c\uff21\uff34\uff25\uff33\uff34\uff3f\uff24\uff25\uff23\uff29\uff33\uff29\uff2f\uff2e",
+             "\uc8fc\ubb38\ud45c", "\uacc4\uc88c\ubc88\ud638", "\uacc4\uc88c \ubc88\ud638", "\uacc4\uc88c  \ubc88\ud638",
+             "account number", "order ticket", "acct_no", "CANO", "fc_orders", "LATEST_DECISION2",
+             "xLATEST_DECISION")
+
+    def test_b_marks_refused_everywhere(self):
+        for text in self.MARKS:
+            for place, rules in self.wide_each(text).items():
+                with self.subTest(text=text, place=place):
+                    self.assertIn("P3_WIDE", rules)
+
+    # (c) ordinary words that look like marks
+    def test_c_not_marks_pass(self):
+        for text in ("latest decision", "record no", "word not", "account now", "ordinal", "reorder tickets",
+                     "\uc8fc\ubb38 \ud45c"):
+            for place, rules in self.wide_each(text).items():
+                with self.subTest(text=text, place=place):
+                    self.assertNotIn("P3_WIDE", rules)
+
+    # (d) job id tokens
+    def test_d_job_ids(self):
+        for token in ("d2-20261221-05", "gq-20261209-01"):
+            with self.subTest(token=token):
+                self.assertNotIn("P3_WIDE", self.check(task=TASK + " " + token))
+                self.assertNotIn("P3_NARROW", self.narrow("Job " + token + " done.\n"))
+        for token in ("xd2-20261221-05", "d2-20261221-051", "d2-20261221-05-11", "d2-12345678-05",
+                      "d2-20261232-05", "D2-20261221-05"):
+            with self.subTest(token=token):
+                self.assertIn("P3_WIDE", self.check(task=TASK + " " + token))
+                self.assertIn("P3_NARROW", self.narrow("Job " + token + " done.\n"))
+
+    # (e) wide digit shapes
+    def test_e_wide_digits(self):
+        for text in ("1234 5678 12", "1234.5678.12", "1234/5678/12",
+                     "\uff15\uff10\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18", "5012-34-56", "12/21/2026",
+                     "20261221", "2026 12-34-56-78", "1234\u20105678", "1234\u20135678", "1234\u22125678",
+                     "1234\u30005678 12", "5012\t3456\t11", "5012  3456 11", "5012 - 3456 - 11"):
+            with self.subTest(refused=text):
+                self.assertIn("P3_WIDE", self.check(task=TASK + " " + text))
+        for text in ("2026-12-21", "2026.12.21", "2026/12/21", "2026-12-21 14:27:39 KST", "2026-12-21 2027-01-04",
+                     "v1.2.3", "RSI 14 50 70", "12,345,678\uc6d0", "Max 2 3",
+                     "\uacc4\uc88c \ub05d\uc790\ub9ac 5678"):  # last one: the remaining gap (4 digits)
+            with self.subTest(passed=text):
+                self.assertNotIn("P3_WIDE", self.check(task=TASK + " " + text))
+
+    # (f) masked shapes
+    def test_f_masked(self):
+        for text in ("5012****11", "5012-**-3411", "5012 **** 11", "5012 XXXX 11", "5012.xx.3411", "5012XX3411",
+                     "5012xx3411", "acct5012****11"):
+            with self.subTest(wide=text):
+                self.assertIn("P3_WIDE", self.check(task=TASK + " " + text))
+        for text in ("5012****11", "5012-**-3411", "5012XX3411", "5012xx3411", "acct5012****11"):
+            with self.subTest(narrow=text):
+                self.assertIn("P3_NARROW", self.narrow("x " + text + "\n"))
+        for text in ("**2025**", "1920x1080", "0x1234ABCD", "2**32", "10**18"):
+            with self.subTest(passed=text):
+                self.assertNotIn("P3_WIDE", self.check(task=TASK + " " + text))
+                self.assertNotIn("P3_NARROW", self.narrow("x " + text + "\n"))
+
+    # (g) narrow side: hyphen is the only group separator, web address digits do not count
+    def test_g_narrow(self):
+        for text in ("1234 5678 12", "150.25 152.30", "12/21/2026", "2020\u20132025", "0001193125-26-123456",
+                     "Source:\n" + self.FM_URL):
+            with self.subTest(passed=text):
+                self.assertNotIn("P3_NARROW", self.narrow(text + "\n"))
+        for text in ("\uff15\uff10\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18", "5012****11", "5012-34-56",
+                     "20261221", "number 123456789012", self.FM_URL + " 123456789012"):
+            with self.subTest(refused=text):
+                self.assertIn("P3_NARROW", self.narrow(text + "\n"))
+
+    # (h) source_note gets the wide check
+    def test_h_source_note_wide(self):
+        self.assertIn("P2_WIDE", self.check(source_note="key AIzaXXXX"))
+        self.assertIn("P1_WIDE", self.check(source_note="by Hong Gildong"))
+        self.assertIn("P4_WIDE", self.check(source_note="see cmsg_ABC"))
+        self.assertIn("P3_WIDE", self.check(source_note="see LATEST_DECISION"))
+        self.assertIn("P3_WIDE", self.check(source_note="acct 1234 5678 12"))
+        self.assertNotIn("P3_WIDE", self.check(source_note=self.FM_URL))
+        self.assertEqual(self.check(source_note=self.FM_URL), [])
+        self.assertEqual(self.check(), [])  # no source_note: as before
+
+    # (i) old refusals stay refused
+    def test_i_old_refusals_kept(self):
+        texts = ["document 10490169180\n",
+                 self.FM_URL + " 123456789012\n",
+                 self.FM_URL + "\t123456789012\n",
+                 self.FM_URL + "\n123456789012\n",
+                 self.FM_URL + " 110-123-456789\n",
+                 "https://a.com/x\uacc4\uc88c12345678\n",
+                 "http://10.0.0.1/12345678901\n",
+                 "www.fmkorea.com/10490169180\n",
+                 "ftp://a.com/10490169180\n",
+                 "https://a.com/x,12345678901,abc\n",
+                 "[link](https://a.com/x)12345678901\n",
+                 "(https://a.com/x)110-123-456789\n",
+                 "https://a.com/x;acct=12345678901\n",
+                 "https://a.com12345678901\n",
+                 "https://a.com:12345678\n",
+                 "2026 12-34-56-78", "12-34-56-78", "1234-5678"]
+        texts += list(self.OLD_WORDS) + ["x" + word + "y" for word in self.OLD_WORDS] + \
+            [word.upper() for word in self.OLD_WORDS]
+        checked = 0
+        for text in texts:
+            old_wide = gw.has_account_shape(text, False) or \
+                any(word.casefold() in text.casefold() for word in self.OLD_WORDS)
+            narrow = "a.md\n" + gw.narrow_check_text(text)
+            old_narrow = gw.has_account_shape(narrow, True) and gw.has_account_shape(dc.strip_web_urls(narrow), True)
+            if old_wide:
+                checked += 1
+                with self.subTest(wide=text):
+                    self.assertIn("P3_WIDE", self.check(excerpt=text))
+            if old_narrow:
+                checked += 1
+                with self.subTest(narrow=text):
+                    self.assertIn("P3_NARROW", self.narrow(text))
+        self.assertGreater(checked, 30)
+
+    # (j) runner and feeder paths
+    def test_j_runner_sends_holdings_words(self):
+        self.d.put_in("d2-20261224-01", task=TASK + " broker \ubcf4\uc720 40%")
+        self.d.run()
+        self.assertEqual(self.d.meta("d2-20261224-01")["status"], "SUCCESS")
+        self.assertEqual(len(self.d.calls()), 1)
+
+    def test_j_runner_refuses_mark(self):
+        self.d.put_in("d2-20261224-01", task=TASK + " LATEST_DECISION")
+        self.d.run()
+        meta = self.d.meta("d2-20261224-01")
+        self.assertEqual(meta["status"], "REJECTED_PRECHECK")
+        self.assertIn("P3_WIDE", meta["precheck_rules"])
+        self.assertEqual(self.d.calls(), [])
+
+    def test_j_feeder_refuses_mark_in_source_note(self):
+        f = FeederBench(self.d)
+        f.add("d2-20261224-01", source_note="see quantity_authority")
+        self.assertEqual(f.run(), 0)
+        self.assertFalse((self.d.share_in / "d2-20261224-01").exists())
+        rows = f.sent()
+        self.assertEqual([row["status"] for row in rows], ["REJECTED"])
+        self.assertIn("P3_WIDE", rows[0]["precheck"])
 
 
 # ---------------------------------------------------------------- F3 KIND_NOT_YET

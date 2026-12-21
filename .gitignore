@@ -159,3 +159,6 @@ workspace/outputs/dev-runs/
 docs/claude/_dev-queue/
 workspace/outputs/lmt-instrument-registry-candidate-prep/
 workspace/outputs/manual-portfolio-analysis/
+# gemini-d2 queue and sent copies stay local (gemini-d2share)
+docs/claude/_gemini-d2-queue/
+workspace/outputs/gemini-d2/

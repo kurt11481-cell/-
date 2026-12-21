@@ -3,8 +3,10 @@ limits file, the recheck and the size caps. Used by gemini_d2_feeder.py (the own
 (the Gemini account, from the administrator bin copy).
 
 Fixed values only: no argument or environment value changes a place; tests pass their own values in.
-Rule names are returned, never the matched text. The text checks call gemini_worker.precheck_text as it is; a
-P3_NARROW hit alone is looked at again with http(s) web address tokens blanked (WEB_URL_RE, gemini-d2url).
+Rule names are returned, never the matched text. The text checks call gemini_worker.precheck_text as it is for
+every rule except the account rules P3_WIDE and P3_NARROW, which this module sets again for the dedicated account
+(gemini-d2share): order-ticket and account-number marks always refused, wider digit and masked shapes, holdings
+words allowed. P3_NARROW still drops digits that sit only inside http(s) web addresses (WEB_URL_RE, gemini-d2url).
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import unicodedata
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -499,16 +502,140 @@ def strip_web_urls(text):
     return WEB_URL_RE.sub(" ", text)
 
 
+# ---------------------------------------------------------------- account rules P3 (gemini-d2share)
+# S2: dashes, hyphens and minus signs that NFKC leaves as they are; turned into "-" in the wide copies only.
+DASH_RE = re.compile("[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
+# S2: a job id token (d2- or gq-, an 8-digit date, 2 digits); blanked only when the 8 digits are a real date.
+JOB_ID_TOKEN_RE = re.compile(r"(?<![0-9A-Za-z-])(?:d2|gq)-([0-9]{8})-[0-9]{2}(?![0-9-])", re.ASCII)
+# S3: hyphen-joined digit groups, as gemini_worker._DIGIT_RUN.
+DIGIT_GROUPS_RE = re.compile(r"[0-9]+(?:-[0-9]+)*", re.ASCII)
+# S3: wide copies only: space, tab, hyphen, dot or slash between digits (or mask letters) joins the groups.
+WIDE_GROUP_SEP_RE = re.compile(r"(?<=[0-9*Xx])[ \t]*[-./ \t][ \t]*(?=[0-9*Xx])", re.ASCII)
+# S4: a digit token that may hold mask letters (* X x), with no letter boundary (acct5012****11 is caught).
+MASK_TOKEN_RE = re.compile(r"[0-9*Xx]+(?:-[0-9*Xx]+)*", re.ASCII)
+# S4: two or more mask letters between digits.
+MASK_INSIDE_RE = re.compile(r"[0-9][0-9*Xx]*[*Xx]{2}[0-9*Xx]*[0-9]", re.ASCII)
+# S5: order-ticket and account-number key names (wide copies only, always looked at).
+P3_MARK_RES = tuple(re.compile(pattern, re.IGNORECASE | re.ASCII) for pattern in (
+    r"(?<![A-Za-z0-9])fc[_-]?ords?(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])latest[_-]?decisions?(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])decision[_-]?journals?(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])order[ _-]?tickets?(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])quantity[_-]?authority(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])execution[_-]?quantity(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])ticket[_-]?ids?(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])ord[_-]?no(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])acnt[_-]?no(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])account[ _-]?numbers?(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])account[_-]?no(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])acct?[_-]?no(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])cano(?![A-Za-z0-9])",
+)) + (re.compile("\uacc4\uc88c[ \t_-]{0,2}\ubc88\ud638"),)  # 'gyejwa beonho' with up to two gap characters
+# S5: the old wide words kept as casefold substrings (old refusals stay refused): fc_ord, decision_journal,
+# latest_decision, 'jumunpyo'.
+P3_OLD_WORDS = ("fc_ord", "decision_journal", "latest_decision", "\uc8fc\ubb38\ud45c")
+
+
+def _real_date(digits):
+    """True when 8 digits YYYYMMDD name a real calendar day."""
+    try:
+        datetime(int(digits[:4]), int(digits[4:6]), int(digits[6:8]))
+    except ValueError:
+        return False
+    return True
+
+
+def blank_job_ids(text):
+    """Copy of text with each job id token whose 8 digits are a real date replaced by one space."""
+    return JOB_ID_TOKEN_RE.sub(lambda match: " " if _real_date(match.group(1)) else match.group(0), text)
+
+
+def p3_copies(text, wide):
+    """The copies the account rules look at: the text and its NFKC form (ids blanked), plus for the wide side the
+    NFKC form with other dashes turned into "-". A hit in any copy is a hit."""
+    normal = unicodedata.normalize("NFKC", text)
+    copies = [blank_job_ids(text), blank_job_ids(normal)]
+    if wide:
+        copies.append(blank_job_ids(DASH_RE.sub("-", normal)))
+    return copies
+
+
+def digit_shape(text, narrow):
+    """gemini_worker.has_account_shape count, except a (4, 2, 2) window is skipped only when it is a real date."""
+    for match in DIGIT_GROUPS_RE.finditer(text):
+        groups = match.group(0).split("-")
+        if len(groups) == 1:
+            if len(groups[0]) >= 8:
+                return True
+            continue
+        digits = 0
+        index = 0
+        while index < len(groups):
+            window = groups[index:index + 3]
+            lengths = tuple(len(group) for group in window)
+            if lengths == (4, 2, 2) and _real_date("".join(window)):
+                index += 3  # date YYYY-MM-DD
+                continue
+            if narrow and lengths == (10, 2, 6):
+                index += 3  # SEC accession number
+                continue
+            digits += len(groups[index])
+            index += 1
+        if digits >= 8:
+            return True
+    return False
+
+
+def mask_shape(text):
+    """A token of 8+ characters with 4+ digits and two or more mask letters between digits."""
+    for match in MASK_TOKEN_RE.finditer(text):
+        token = match.group(0).replace("-", "")
+        if len(token) >= 8 and sum(char in "0123456789" for char in token) >= 4 and MASK_INSIDE_RE.search(token):
+            return True
+    return False
+
+
+def p3_mark(copy):
+    """An order-ticket or account-number mark in one copy (S5 key names or an old wide word)."""
+    folded = copy.casefold()
+    return any(word in folded for word in P3_OLD_WORDS) or any(regex.search(copy) for regex in P3_MARK_RES)
+
+
+def p3_mark_hit(text):
+    return any(p3_mark(copy) for copy in p3_copies(text, True))
+
+
+def p3_wide_hit(text):
+    """Wide account rule: any copy has a digit shape (groups joined by WIDE_GROUP_SEP_RE), a masked shape or a mark."""
+    for copy in p3_copies(text, True):
+        joined = WIDE_GROUP_SEP_RE.sub("-", copy)
+        if gw.has_account_shape(copy, False) or digit_shape(joined, False) or mask_shape(joined) or p3_mark(copy):
+            return True
+    return False
+
+
+def _narrow_shape(copy):
+    return gw.has_account_shape(copy, True) or digit_shape(copy, True) or mask_shape(copy)
+
+
+def p3_narrow_hit(text):
+    """Narrow account rule (hyphen is the only group separator): a shape in some copy and still a shape in some copy
+    with web address tokens blanked (gemini-d2url U1 kept)."""
+    copies = p3_copies(text, False)
+    return any(_narrow_shape(copy) for copy in copies) and \
+        any(_narrow_shape(strip_web_urls(copy)) for copy in copies)
+
+
 def recheck(job, files, ctx, kinds):
     """Sorted rule names of one job (empty = pass). files: (place, name, raw bytes) as read for this job.
 
-    1 text files only (strict UTF-8, no NUL; .py for manifest copies only) 2 task and excerpt get the wide rules,
-    file text the narrow rules (gemini_worker.precheck_text) 3 a manifest file matches the approved sha256
-    4 real-name words in either 5 size: 5 files, 262144 bytes of file text, 24576 bytes of task + excerpt
-    6 pub_summary and counter wait for 2026-12-23 14:42:30 KST (KIND_NOT_YET).
-    gemini_worker.precheck_text runs as it is; only its P3_NARROW is looked at again on a copy of the file text
-    with web address tokens blanked (strip_web_urls) and dropped when that copy has no account shape. Every
-    other rule, and the wide check of task and excerpt, uses the original text."""
+    1 text files only (strict UTF-8, no NUL; .py for manifest copies only) 2 task, excerpt and source_note get the
+    wide rules, file text the narrow rules 3 a manifest file matches the approved sha256 4 real-name words in either
+    5 size: 5 files, 262144 bytes of file text, 24576 bytes of task + excerpt 6 pub_summary and counter wait for
+    2026-12-23 14:42:30 KST (KIND_NOT_YET).
+    gemini_worker.precheck_text runs as it is for P1, P2 and P4; its P3_WIDE and P3_NARROW are dropped and set
+    again here (gemini-d2share): P3_WIDE from p3_wide_hit of task + excerpt, p3_wide_hit of source_note with web
+    address tokens blanked, or a mark in source_note as it is; P3_NARROW from p3_narrow_hit of the file text."""
     rules = set()
     kind = job.get("kind")
     if kind not in kinds:
@@ -537,11 +664,15 @@ def recheck(job, files, ctx, kinds):
         narrow_parts.append(name + "\n" + gw.narrow_check_text(text))
     if total > FILES_MAX_BYTES:
         rules.add("FILES_TOO_LARGE")
-    wide = task + "\n" + excerpt
+    source_note = job.get("source_note") or ""
+    wide = task + "\n" + excerpt + "\n" + source_note
     narrow = "\n".join(narrow_parts)
-    rules.update(gw.precheck_text(ctx.worker_cfg, wide, narrow))
-    if "P3_NARROW" in rules and not gw.has_account_shape(strip_web_urls(narrow), True):
-        rules.discard("P3_NARROW")  # gemini-d2url U1: the digits were only inside web addresses
+    rules.update(rule for rule in gw.precheck_text(ctx.worker_cfg, wide, narrow)
+                 if rule not in ("P3_WIDE", "P3_NARROW"))
+    if p3_wide_hit(task + "\n" + excerpt) or p3_wide_hit(strip_web_urls(source_note)) or p3_mark_hit(source_note):
+        rules.add("P3_WIDE")
+    if p3_narrow_hit(narrow):
+        rules.add("P3_NARROW")  # gemini-d2url U1 inside: digits only inside web addresses do not count
     if not ctx.words:
         rules.add("REALNAME_MISSING")  # fail closed: the P1 words were not installed
     if word_hits(wide, ctx.words):
