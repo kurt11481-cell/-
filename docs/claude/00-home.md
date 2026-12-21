@@ -28,6 +28,7 @@ source_decision: "duet-1022 Q1 a (2026-10-22 18:41) = obs-1022b Q1 a ③ (지식
 - 볼트는 **읽기 보기**로 쓴다. 고칠 일은 사장실(옛 Cowork)에 말로 한다.
 - Obsidian은 저장할 때 Windows 줄바꿈(CRLF)을 LF로 바꾼다(2026-10-22 22:11 시험: CRLF 4줄 → LF 4줄). 이 저장소의 CRLF 파일이나 해시로 고정된 파일을 Obsidian에서 고치면 해시가 깨진다 — 편집은 ceo-inbox/ 새 노트만.
 - **계좌·주문 화면 캡처, 보유 종목·수량·금액은 여기 두지 않는다** — 이 폴더는 GitHub로 올라간다.
+  - Gemini 전용 계정 큐(`_gemini-d2-queue/`)와 보낸 사본(`workspace/outputs/gemini-d2/`)은 `_pending`에 올리지 않는다(gemini-d2share 병합 때 `.gitignore`에 넣음). 큐에도 계좌 현황은 비율·E만, 금액·수량은 넣지 않는다(2026-12-21 사장 카드, gemini-job-rules.md 5절).
 - 사장 메모·아이디어는 ceo-inbox/ 에(.md만). 개인 메모(일기·좋은 글)는 개인 볼트(E:\사업\##금동한\Obsidian\Obsidian)에.
 
 ## 지금 상태 보기 (휴대폰에서도 열림)
