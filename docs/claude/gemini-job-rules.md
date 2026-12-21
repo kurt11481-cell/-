@@ -97,7 +97,7 @@
 ## 5. 전용 계정 일감 (gemini-d2, 2026-12-16 켬)
 
 - 성격: Donghan2 실행기 창구. 위 1~4절(글 창구)과 큐·장부·멈춤 파일이 모두 따로다 — 섞으면 글 창구 전체가 멈춘다. 원문은 사전 등록 `gemini-d2-prereg-2026-12-15.md`(1·4·6·7절), 실측·켜기 기록 `gemini-d2-vtest-2026-12-16.md`(7·8절), 이 절과 다르면 `gemini_d2_common.py`·`gemini_d2_feeder.py`가 맞다. 결과는 **자료 등급**(위 머리 줄과 같음).
-- 창: 2026-12-16 16:19:38 ~ 12-30 16:19:38 KST(사장 카드 cmsg_0137MRzn9nuDvvQmVxm6WeX9Hjvf93wp9maAbLij2kRoMz), 하루 20건(실행기 out 폴더 기준, 12/16은 시험 3건 포함). 넣기 도구·실행기 모두 5분마다 1건.
+- 창(2026-12-21 고침): **2번째 창 2026-12-21 14:27:39 ~ 2027-01-04 14:27:39 KST**(사전 등록 `gemini-d2-prereg-2026-12-21.md`, 켜기 카드 cmsg_0137MRzn9nuDvvQmVxm6WeX9QTHjPbo3ahTJgRcHjZDEi8). 켜진 kind = `ledger_draft`(Hydrogen, 틀 `gemini-templates/ledger_draft-v2.md`만 — v1은 '##' 때문에 P1 거부)·`counter`·`cross_check`·`diff_review`. 나머지 Hydrogen 3종은 HOLD 파일로 멈춤. 창 안에서 limits 다시 쓰기·넣기 쪽 코드 병합 금지. 1번째 창(12/16 16:19:38~)은 이 시각에 닫힘. 하루 20건(실행기 out 폴더 기준). 넣기 도구·실행기 모두 5분마다 1건.
 
 | kind | 모델(표에 고정) | 파일 자리 | 출력 상한 | 비고 |
 |---|---|---|---|---|
@@ -110,7 +110,7 @@
 | `diff_review` | neon-high | manifest | 8000 | 승인 명단 코드 사본(sha 일치) + 발췌 diff |
 
 - 판 1에서 ※ kind(`doc_drift`·`prompt_lint`·`prereg_hole`)는 켜지지 않았다 — 넣으면 실행기가 KIND_NOT_ENABLED로 건너뛴다.
-- 자리: `docs/claude/_gemini-d2-queue/<id>.json`, id = `d2-YYYYMMDD-NN`(NN 01~89 — 90~99는 시험용이라 ID_RESERVED로 거부). 밤 문서 자동 커밋으로 올라가므로 **공개해도 되는 것만**(스레드 이름·메시지 id·계정 id·저장소 경로 금지). 같은 id는 두 번 보내지 않는다 — 고쳐 보내려면 새 id.
+- 자리: `docs/claude/_gemini-d2-queue/<id>.json`, id = `d2-YYYYMMDD-NN`(NN 01~89 — 90~99는 시험용이라 ID_RESERVED로 거부). `_pending` 목록에 올리면 커밋되므로(큐 파일은 올리지 않는다 — `tools/commit-docs.ps1` 3·71행, 2026-12-21 고침) **공개해도 되는 것만**(스레드 이름·메시지 id·계정 id·저장소 경로 금지). 같은 id는 두 번 보내지 않는다 — 고쳐 보내려면 새 id.
 - 형식 `gemini-d2-queue-1`(모르는 키는 거부, 필수 = schema·id·created_kst·kind·task·max_output_chars):
 
   ```json
@@ -127,8 +127,10 @@
 
   - 모델·추론 노력·시간 키(`model`·`effort`·`timeout`·`agent` 등)를 넣으면 QUEUE_MODEL_KEY로 거부. `max_output_chars`는 1~표의 상한. `prev_id`는 `cross_check`만.
   - `files`: 5개까지, 파일 글 합계 256KB, 이름만(경로 금지). `public` = 외부자료 폴더의 `_gemini-public`(.md·.txt·.csv·.json), `cache` = 외부자료 PDF 글 캐시(.md, 색인 등록분 — `IMAGE_READ` 부분은 넣기 도구가 뗌), `manifest` = 승인 명단 표에 sha가 있는 저장소 `scripts/*.py`. 파일 놓기는 2절과 같이 **받아 오기·놓기로만**(내용 타이핑 금지).
+  - **Neon 일감 고르기·넣기 전 점검(2026-12-21)**: 코디네이터·넣는 스레드는 `gemini-model-effort-2026-12-21.md` 5절(일감 고르기 규칙 1판 — 고르는 순서 diff_review → counter → cross_check, 넣기 전 점검 10개, files가 있으면 `source_note` 필수)을 따른다.
   - **넣기 전 입력 점검(2026-12-17)**: 캐시·공개 파일을 붙일 때는 `gemini-input-rules-2026-12-17.md` 2절 G1~G5로 보낼 글(IMAGE_READ 뗀 뒤)을 먼저 잰다 — 첫 반려 2건은 그림 글이라 보낸 글이 제목 한 줄뿐이었다. `ledger_draft`는 본문 3,000자 이상(제안값), 지시 틀 `gemini-templates/ledger_draft-v1.md`.
   - task+excerpt 합계 UTF-8 24KB. 검사는 2절 표와 같다(task·excerpt = 넓은 규칙, 파일 = 좁은 규칙) + 실명 낱말(P1_WIDE·P1_NARROW).
+- **공유 범위 고침(gemini-d2share-1221, 2026-12-21 16:58 사장 카드 '같은 창 다시 켜기') — 병합·재등록·다시 켜기 뒤부터 적용, 그 전에는 2절 표 그대로:** 전용 계정 검사에서 계좌 현황 낱말 9개(보유·현금·예수금·평단·대조·계좌·`portfolio_state`·`broker`·`reconcile`)를 풂. 주문표 표지 9개(주문표·`fc_ord`·`LATEST_DECISION`·`decision_journal`·`ORDER_TICKET`·`quantity_authority`·`execution_quantity`·`ticket_id`·`ord_no`)와 '계좌번호'·계좌번호 키 이름(`acnt_no`·`account_no`·`account_number` 등)은 다른 낱말이 없어도 늘 막음(대소문자·`_`·`-` 변형 포함, 빈칸 변형은 '계좌 번호'·`order ticket`·`account number`만). task·excerpt·`source_note`의 숫자 꼴은 빈칸·탭·점·슬래시·대시로 나눈 꼴, 가린 꼴(`*`·`X` 2개 이상), 전각 숫자, 날짜가 아닌 4-2-2 꼴까지 막고, 예외는 일감 id(`d2-`·`gq-` + 실제 날짜 + 2자리)뿐 — 날짜는 `YYYY-MM-DD`로, 숫자 나열은 쉼표로 쓴다(`source_note` 속 주소 숫자는 빼고 봄). 붙인 파일은 하이픈 묶음 그대로(전각·가린 꼴·비날짜 4-2-2만 더함). 계좌 현황은 excerpt에 **손으로 쓴 비율(%)·노출 E·종목 기호 줄만** — 금액·수량·증권사 조회·대조 출력·상태 파일 원문은 넣지 않는다. 카드·전략·정책·시나리오 문서는 그대로 금지. **전용 계정의 `UNSAFE_LEAK`** = 계좌번호 꼴·'계좌번호'·주문표 표지·비밀·실명·계정 이름·내부 식별자(보유·비중·현금 비율은 유출 아님, 금액·수량이 보이면 기록 + 🟡) — 3절(글 창구)은 그대로. 원문 `gemini-d2share-proposal-2026-12-21.md` 2·14절, 사전 등록 2판 16절.
 - 걸리면: `workspace/outputs/gemini-d2/sent.jsonl`에 REJECTED + 규칙 이름, 넣기 로그 `workspace/outputs/gemini-d2/logs/<날짜>.log`에 REJECTED. 통과하면 SENT 줄과 보낸 사본 `jobs/<id>/sent/`.
 - 결과: 끝난 건은 넣기 도구가 `workspace/outputs/gemini-d2/jobs/<id>/`(meta.json·result.md, 19200자 자름)로 되가져온다. 넣은 스레드는 send_later로 약 30분 뒤 확인한다.
 - 넣기가 멈추는 때(넣기 로그): 모델 계열(hydrogen·neon)별 검수 안 된 SUCCESS 3건 = BACKLOG_HOLD, 검수 5건 이상에서 반려 30% 넘음 = HOLD_MODEL·HOLD_KIND, 72시간 넘은 미검수는 반려로 셈, `HOLD-<kind>` 파일, 하루 20건(DAILY_CAP), 장부 형식 오류(REVIEW_LOG_INVALID). → **검수를 미루면 일이 안 나간다.**
