@@ -7,6 +7,8 @@ Rule names are returned, never the matched text. The text checks call gemini_wor
 every rule except the account rules P3_WIDE and P3_NARROW, which this module sets again for the dedicated account
 (gemini-d2share): order-ticket and account-number marks always refused, wider digit and masked shapes, holdings
 words allowed. P3_NARROW still drops digits that sit only inside http(s) web addresses (WEB_URL_RE, gemini-d2url).
+The wide side also looks at a fold copy (fold_text: invisible characters dropped, all dashes, other-script digits,
+mask glyphs and look-alike letters folded) and at front masks such as ****-5678-12 (gemini-d2share2).
 """
 
 from __future__ import annotations
@@ -517,23 +519,88 @@ MASK_TOKEN_RE = re.compile(r"[0-9*Xx]+(?:-[0-9*Xx]+)*", re.ASCII)
 MASK_INSIDE_RE = re.compile(r"[0-9][0-9*Xx]*[*Xx]{2}[0-9*Xx]*[0-9]", re.ASCII)
 # S5: order-ticket and account-number key names (wide copies only, always looked at).
 P3_MARK_RES = tuple(re.compile(pattern, re.IGNORECASE | re.ASCII) for pattern in (
-    r"(?<![A-Za-z0-9])fc[_-]?ords?(?![A-Za-z0-9])",
-    r"(?<![A-Za-z0-9])latest[_-]?decisions?(?![A-Za-z0-9])",
-    r"(?<![A-Za-z0-9])decision[_-]?journals?(?![A-Za-z0-9])",
-    r"(?<![A-Za-z0-9])order[ _-]?tickets?(?![A-Za-z0-9])",
-    r"(?<![A-Za-z0-9])quantity[_-]?authority(?![A-Za-z0-9])",
-    r"(?<![A-Za-z0-9])execution[_-]?quantity(?![A-Za-z0-9])",
-    r"(?<![A-Za-z0-9])ticket[_-]?ids?(?![A-Za-z0-9])",
-    r"(?<![A-Za-z0-9])ord[_-]?no(?![A-Za-z0-9])",
-    r"(?<![A-Za-z0-9])acnt[_-]?no(?![A-Za-z0-9])",
-    r"(?<![A-Za-z0-9])account[ _-]?numbers?(?![A-Za-z0-9])",
-    r"(?<![A-Za-z0-9])account[_-]?no(?![A-Za-z0-9])",
-    r"(?<![A-Za-z0-9])acct?[_-]?no(?![A-Za-z0-9])",
-    r"(?<![A-Za-z0-9])cano(?![A-Za-z0-9])",
-)) + (re.compile("\uacc4\uc88c[ \t_-]{0,2}\ubc88\ud638"),)  # 'gyejwa beonho' with up to two gap characters
+    r"(?<![A-Za-z0-9])fc[_-]?ords?(?![A-Za-z])",
+    r"(?<![A-Za-z0-9])latest[_-]?decisions?(?![A-Za-z])",
+    r"(?<![A-Za-z0-9])decision[_-]?journals?(?![A-Za-z])",
+    r"(?<![A-Za-z0-9])order[ \t_-]{0,3}tickets?(?![A-Za-z])",
+    r"(?<![A-Za-z0-9])quantity[_-]?authority(?![A-Za-z])",
+    r"(?<![A-Za-z0-9])execution[_-]?quantity(?![A-Za-z])",
+    r"(?<![A-Za-z0-9])ticket[_-]?ids?(?![A-Za-z])",
+    r"(?<![A-Za-z0-9])ord[_-]?no(?![A-Za-z])",
+    r"(?<![A-Za-z0-9])acnt[_-]?no(?![A-Za-z])",
+    r"(?<![A-Za-z0-9])account[ \t_-]{0,3}numbers?(?![A-Za-z])",
+    r"(?<![A-Za-z0-9])account[_-]?no(?![A-Za-z])",
+    r"(?<![A-Za-z0-9])acct?[_-]?no(?![A-Za-z])",
+    r"(?<![A-Za-z0-9])cano(?![A-Za-z])",
+    r"(?<![A-Za-z0-9])(?:account|acct|a/c)\.?[ \t]{0,3}no(?=\.|[ \t]*[:#]|[ \t]*[0-9*])",
+    r"(?<![A-Za-z0-9])(?:account|acct|acnt)[_-]?nums?(?![A-Za-z])",
+    r"(?<![A-Za-z0-9])account[_-]?ids?(?![A-Za-z])",
+    r"(?<![A-Za-z0-9])raw[_-]?broker[_-]?responses?(?![A-Za-z])",
+)) + (re.compile("\uacc4\uc88c[ \t\r\n\v\f_\u00b7-]{0,3}\ubc88\ud638"),)  # 'gyejwa beonho' with up to three gap characters
 # S5: the old wide words kept as casefold substrings (old refusals stay refused): fc_ord, decision_journal,
 # latest_decision, 'jumunpyo'.
 P3_OLD_WORDS = ("fc_ord", "decision_journal", "latest_decision", "\uc8fc\ubb38\ud45c")
+
+
+# S8 (gemini-d2share2): wide-only fold copy.
+FOLD_DASHES = "\u2212\u02d7\u2043\u2796\u30fc"  # minus and hyphen look-alikes outside category Pd
+FOLD_TILDES = "\u301c\u3030"  # wave dashes (category Pd) stay: they write ranges like "~"
+FOLD_MASKS = "#\u00b7\u00d7\u2022\u2027\u2217\u2219\u22c5\u2605\u2606\u2731\u2732\u2733\u204e"
+FOLD_MASK_RANGES = (("\u2580", "\u25ff"), ("\u2b1b", "\u2b24"))  # block elements, geometric shapes, large squares
+FOLD_DROPS = "\u115f\u1160\u3164\uffa0\u2800"  # Hangul fillers and the blank Braille cell
+FOLD_SPACES = "\v\f"  # category Zs is a space too
+FOLD_LOOKALIKES = {
+    "\u0430": "a", "\u0441": "c", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0445": "x", "\u0443": "y",
+    "\u0456": "i", "\u0458": "j", "\u0455": "s", "\u0501": "d", "\u0131": "i",
+    "\u0410": "A", "\u0412": "B", "\u0421": "C", "\u0415": "E", "\u041d": "H", "\u0406": "I", "\u0408": "J",
+    "\u041a": "K", "\u041c": "M", "\u041e": "O", "\u0420": "P", "\u0405": "S", "\u0422": "T", "\u0425": "X",
+    "\u0391": "A", "\u0392": "B", "\u0395": "E", "\u0396": "Z", "\u0397": "H", "\u0399": "I", "\u039a": "K",
+    "\u039c": "M", "\u039d": "N", "\u039f": "O", "\u03a1": "P", "\u03a4": "T", "\u03a5": "Y", "\u03a7": "X",
+    "\u03bf": "o", "\u03b9": "i",
+}
+# S8: two or more mask letters at the front of a hyphen-joined token (****-5678-12, ***-**-5678, XXXX-XXXX-5678).
+MASK_FRONT_RE = re.compile(r"(?<![0-9*Xx])[*Xx]{2,}(?:-[0-9*Xx]+)+", re.ASCII)
+# S8: camelCase seam for the marks (orderTicketId -> order_Ticket_Id).
+CAMEL_SEAM_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])", re.ASCII)
+
+
+def fold_text(normal):
+    """Wide-only copy of an NFKC text: combining marks dropped (Mn after NFKD, and Me), format characters (Cf),
+    control characters other than TAB, LF and CR (Cc) and FOLD_DROPS dropped, VT, FF and space separators (Zs) as
+    spaces, dashes (category Pd except wave dashes, and FOLD_DASHES) as "-", decimal digits of any script as ASCII,
+    mask glyphs (FOLD_MASKS, FOLD_MASK_RANGES) as "*", Cyrillic and Greek look-alike letters as ASCII."""
+    stripped = unicodedata.normalize(
+        "NFC", "".join(ch for ch in unicodedata.normalize("NFKD", normal) if unicodedata.category(ch) != "Mn"))
+    out = []
+    for ch in stripped:
+        category = unicodedata.category(ch)
+        if ch in FOLD_SPACES or category == "Zs":
+            out.append(" ")
+        elif category in ("Cf", "Me") or (category == "Cc" and ch not in "\t\n\r") or ch in FOLD_DROPS:
+            continue
+        elif ch in FOLD_TILDES:
+            out.append(ch)
+        elif category == "Pd" or ch in FOLD_DASHES:
+            out.append("-")
+        elif category == "Nd" and not ("0" <= ch <= "9"):
+            out.append(str(unicodedata.decimal(ch)))
+        elif ch in FOLD_MASKS or any(low <= ch <= high for low, high in FOLD_MASK_RANGES):
+            out.append("*")
+        else:
+            out.append(FOLD_LOOKALIKES.get(ch, ch))
+    return "".join(out)
+
+
+def mask_front_shape(text):
+    """Wide only, on a copy before WIDE_GROUP_SEP_RE (written hyphens only, so '#### 2025' headings pass): a
+    hyphen-joined token that starts with two or more mask letters, with 4+ mask letters, 4+ digits and 8+ characters
+    (hyphens not counted)."""
+    for match in MASK_FRONT_RE.finditer(text):
+        token = match.group(0).replace("-", "")
+        digits = sum(char in "0123456789" for char in token)
+        if len(token) >= 8 and digits >= 4 and len(token) - digits >= 4:
+            return True
+    return False
 
 
 def _real_date(digits):
@@ -552,11 +619,13 @@ def blank_job_ids(text):
 
 def p3_copies(text, wide):
     """The copies the account rules look at: the text and its NFKC form (ids blanked), plus for the wide side the
-    NFKC form with other dashes turned into "-". A hit in any copy is a hit."""
+    NFKC form with other dashes turned into "-" and the fold copy of the NFKC form (fold_text, gemini-d2share2).
+    A hit in any copy is a hit."""
     normal = unicodedata.normalize("NFKC", text)
     copies = [blank_job_ids(text), blank_job_ids(normal)]
     if wide:
         copies.append(blank_job_ids(DASH_RE.sub("-", normal)))
+        copies.append(blank_job_ids(fold_text(normal)))
     return copies
 
 
@@ -598,7 +667,9 @@ def mask_shape(text):
 def p3_mark(copy):
     """An order-ticket or account-number mark in one copy (S5 key names or an old wide word)."""
     folded = copy.casefold()
-    return any(word in folded for word in P3_OLD_WORDS) or any(regex.search(copy) for regex in P3_MARK_RES)
+    seamed = CAMEL_SEAM_RE.sub("_", copy)
+    return any(word in folded for word in P3_OLD_WORDS) or \
+        any(regex.search(copy) or regex.search(seamed) for regex in P3_MARK_RES)
 
 
 def p3_mark_hit(text):
@@ -606,10 +677,12 @@ def p3_mark_hit(text):
 
 
 def p3_wide_hit(text):
-    """Wide account rule: any copy has a digit shape (groups joined by WIDE_GROUP_SEP_RE), a masked shape or a mark."""
+    """Wide account rule: any copy (the fold copy included) has a digit shape (groups joined by WIDE_GROUP_SEP_RE), a
+    masked shape, a front mask in the copy before joining (mask_front_shape, gemini-d2share2) or a mark."""
     for copy in p3_copies(text, True):
         joined = WIDE_GROUP_SEP_RE.sub("-", copy)
-        if gw.has_account_shape(copy, False) or digit_shape(joined, False) or mask_shape(joined) or p3_mark(copy):
+        if gw.has_account_shape(copy, False) or digit_shape(joined, False) or mask_shape(joined) or \
+                mask_front_shape(copy) or p3_mark(copy):
             return True
     return False
 
@@ -635,7 +708,8 @@ def recheck(job, files, ctx, kinds):
     2026-12-23 14:42:30 KST (KIND_NOT_YET).
     gemini_worker.precheck_text runs as it is for P1, P2 and P4; its P3_WIDE and P3_NARROW are dropped and set
     again here (gemini-d2share): P3_WIDE from p3_wide_hit of task + excerpt, p3_wide_hit of source_note with web
-    address tokens blanked, or a mark in source_note as it is; P3_NARROW from p3_narrow_hit of the file text."""
+    address tokens blanked, or a mark in source_note as it is; P3_NARROW from p3_narrow_hit of the file text.
+    The wide copies include the fold copy and front masks (gemini-d2share2); the narrow side is unchanged."""
     rules = set()
     kind = job.get("kind")
     if kind not in kinds:

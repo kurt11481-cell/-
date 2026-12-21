@@ -547,6 +547,94 @@ class F2ShareP3Tests(D2Case):
         self.assertIn("P3_WIDE", rows[0]["precheck"])
 
 
+class F2ShareFoldTests(D2Case):
+    """Builder prompt gemini-d2share2 S8-S10 (wide fold copy, front masks, mark variants), tests (k) to (p).
+    Borrows the F2ShareP3Tests helpers without subclassing it (its tests do not run twice)."""
+
+    check = F2ShareP3Tests.check
+    narrow = F2ShareP3Tests.narrow
+    wide_each = F2ShareP3Tests.wide_each
+
+    def setUp(self):
+        super().setUp()
+        self.ctx = dc.RecheckContext(self.d.b.cfg, WORDS, {}, NOW)
+
+    def assert_refused_everywhere(self, text):
+        for place, rules in self.wide_each(text).items():
+            with self.subTest(text=text, place=place):
+                self.assertIn("P3_WIDE", rules)
+
+    # (k) separators: invisible characters, other dashes, VT and FF, Hangul fillers, controls, Ogham space, keycap
+    SEPARATORS = ("\u200b", "\u200c", "\u2060", "\ufeff", "\u00ad", "\u02d7", "\u2043", "\u2e3a", "\u30fc", "\u2796",
+                  "\u058a", "\v", "\f", "\u3164", "\u1160", "\u115f", "\u2800", "\x01", "\x7f", "\x85", "\u1680",
+                  "\u20e3")
+
+    def test_k_separators_refused(self):
+        for sep in self.SEPARATORS:
+            self.assert_refused_everywhere("5012{0}3456{0}11".format(sep))
+
+    # (l) decimal digits of other scripts
+    def test_l_other_script_digits_refused(self):
+        def digits(base, text):
+            return "".join(chr(base + int(char)) if char.isdigit() else char for char in text)
+        for base in (0x0660, 0x0966, 0x0E50):
+            self.assert_refused_everywhere(digits(base, "5012345611"))
+        self.assert_refused_everywhere(digits(0x0660, "5012-3456-11"))
+
+    # (m) mask glyphs between digits and front masks
+    MASK_GLYPHS = ("\u25cf", "\u2217", "\u00d7", "#", "\u2022", "\u00b7", "\u2606", "\u2588", "\u2593", "\u2b24",
+                   "\u25fc")
+    FRONT_MASKS = ("****-5678-12", "***-**-5678", "XXXX-XXXX-5678", "\u25cf\u25cf\u25cf\u25cf-5678-12",
+                   "acct****-5678-12", "no. ****-5678-12", "****\u20135678\u201312")
+
+    def test_m_masks_refused(self):
+        for glyph in self.MASK_GLYPHS:
+            self.assert_refused_everywhere("5012{0}{0}{0}{0}11".format(glyph))
+        for text in self.FRONT_MASKS:
+            self.assert_refused_everywhere(text)
+
+    # (n) mark variants
+    MARK_VARIANTS = ("acct_no1", "ticket_id2", "orderTicketId", "accountNumber", "account  number",
+                     "account\tnumber", "order   ticket", "Acct. No.", "account no. 5678", "A/C No. 5678",
+                     "Account No: 5012", "acct no #12", "account_num", "acct_num", "\uacc4\uc88c   \ubc88\ud638",
+                     "\uacc4\uc88c\n\ubc88\ud638", "\uacc4\uc88c\u00b7\ubc88\ud638", "\u043erder_ticket",
+                     "LATEST_DEC\u0130SION", "\u039fRDER_TICKET", "account_id", "raw_broker_response",
+                     "order\u200b_ticket", "acnt\u00ad_no")
+
+    def test_n_mark_variants_refused(self):
+        for text in self.MARK_VARIANTS:
+            self.assert_refused_everywhere(text)
+
+    # (o) false-positive guard: ordinary text stays clear of P3_WIDE in task, excerpt and source_note
+    ORDINARY = ("1920\u00d71080 screen", "**2025** results", "the Fed's latest decision", "take into account now",
+                "record no change", "keep a decision journal", "A/C no longer works",
+                "take into account no fewer than 3", "account no more than 5", "acct no longer needed", "6000~6100",
+                "6000\u301c6100", "2024\u00b72025", "| 150 | 152 | 30 |", "09:30:00 to 16:00:00", "## 2025 outlook",
+                "#### 2025 outlook", "#### 2025\ub144 \uc804\ub9dd", "#### 1234", "#1234 and #5678",
+                "\u2605\u2605\u2605\u2605 2024", "\u25cb\u25cb\u25cb\u25cb 2025\ub144",
+                "\ub9e4\ucd9c \u00b7\u00b7\u00b7\u00b7 2024", "XXXX 2025", "\u2022 2024 \u2022 2025",
+                "\u25b21,234 \u25bc567", "\u25b2 150 \u25bc 200 \u25b2 30", "\u25a0 2024 \uc2e4\uc801",
+                "\u30c7\u30fc\u30bf 2025", "\u2605 4.5 rating", "\u0391\u03b8\u03ae\u03bd\u03b1 2025",
+                "\u041c\u043e\u0441\u043a\u0432\u0430 2025", "\u0661\u0662\u0663 item", "150.25, 152.30, 149.80",
+                "\uacc4\uc88c. \ubc88\ud638\ub294", "account names", "orderly tickets", "ticketing ids",
+                "iPhone 15 Pro", "FY XX-25-26", "acctg notes", "account ideas")
+
+    def test_o_ordinary_text_passes(self):
+        for text in self.ORDINARY:
+            for place, rules in self.wide_each(text).items():
+                with self.subTest(text=text, place=place):
+                    self.assertNotIn("P3_WIDE", rules)
+
+    # (p) runner path: an invisible separator is refused before agy
+    def test_p_runner_refuses_invisible_separator(self):
+        self.d.put_in("d2-20261224-01", task=TASK + " " + "5012\u200b3456\u200b11")
+        self.d.run()
+        meta = self.d.meta("d2-20261224-01")
+        self.assertEqual(meta["status"], "REJECTED_PRECHECK")
+        self.assertIn("P3_WIDE", meta["precheck_rules"])
+        self.assertEqual(self.d.calls(), [])
+
+
 # ---------------------------------------------------------------- F3 KIND_NOT_YET
 
 class F3KindNotYetTests(unittest.TestCase):
