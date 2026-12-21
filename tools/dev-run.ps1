@@ -24,7 +24,8 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # devq-api: no API key stays in this process, so nothing it starts (Builder, tests, devpipe, the subscription
-# Judge) inherits one. Only the Agent SDK Judge gets the dev-queue key, in its own ProcessStartInfo (Start-JudgeApi).
+# Judge) inherits one. Only the Agent SDK Judge and Builder get the dev-queue key, each in its own ProcessStartInfo
+# (Start-JudgeApi, Start-BuilderApi; devq-bapi).
 foreach ($keyName in @('INVESTV2_DEVQ_API_KEY', 'INVESTV2_ANTHROPIC_API_KEY', 'ANTHROPIC_API_KEY')) {
     [Environment]::SetEnvironmentVariable($keyName, $null, 'Process')
 }
@@ -345,10 +346,72 @@ function Get-QuotedList([string[]]$Items) {
     return (($Items | ForEach-Object { '"' + $_ + '"' }) -join ' ')
 }
 
-# Headless Builder. Permission flags and allowed tools are constants; only model, effort, turns and
-# time come from the validated dev-run block. acceptEdits + --permission-prompts none: anything that
-# would ask is refused.
+# devq-bapi: devpipe pick-route --role builder decides the Builder route the same way as the Judge's (this script
+# only starts processes). api = the same Builder through the Agent SDK on API credits (Start-BuilderApi); anything
+# else, including any devpipe failure, = the subscription command (Start-BuilderSubscription, unchanged). After an
+# api run devpipe builder-after says what follows: ok (as before), fallback (the subscription once for the same
+# attempt), continue (the subscription once in the same worktree with the continue-N.md prompt and the turns and
+# minutes left) or a stop (STOP_NO_WORKTREE, STOP_KEY_PATTERN). A stop is returned as the Stop property.
 function Start-Builder([int]$Attempt, [string]$PromptText, [string]$WorkingDirectory, [bool]$NewWorktree, [int]$MaxTurns, [int]$TimeoutMinutes) {
+    $keyPresent = 'no'
+    if (-not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('INVESTV2_DEVQ_API_KEY', 'User'))) { $keyPresent = 'yes' }
+    $route = Invoke-Devpipe -Tag ('pick-route-builder-' + $Attempt) -Arguments @('pick-route', '--run-dir', $script:runDir, '--role', 'builder', '--key-present', $keyPresent)
+    if (-not ($route.Code -eq 0 -and $route.Line -cmatch '^ROUTE api reason=ok budget=([0-9]{1,3}\.[0-9]{2})$')) {
+        $reason = Get-LineReason $route.Line
+        if ($route.Code -ne 0 -or [string]::IsNullOrWhiteSpace($reason) -or $reason -eq 'ok') { $reason = 'pick_route_failed' }
+        Write-Log ('ROUTE builder-' + $Attempt + ' subscription reason=' + $reason)
+        return (Start-BuilderSubscription -Attempt $Attempt -PromptText $PromptText -WorkingDirectory $WorkingDirectory -NewWorktree $NewWorktree -MaxTurns $MaxTurns -TimeoutMinutes $TimeoutMinutes)
+    }
+    $budget = $Matches[1]
+    Write-Log ('ROUTE builder-' + $Attempt + ' api reason=ok budget=' + $budget)
+    $reserve = Invoke-Devpipe -Tag ('api-reserve-builder-' + $Attempt) -Arguments @('api-spend-record', '--run-dir', $script:runDir, '--attempt', [string]$Attempt, '--kind', 'reserve', '--usd', $budget, '--role', 'builder')
+    if ($reserve.Code -ne 0) {
+        Write-Log ('ROUTE builder-' + $Attempt + ' subscription reason=spend_record_failed')
+        return (Start-BuilderSubscription -Attempt $Attempt -PromptText $PromptText -WorkingDirectory $WorkingDirectory -NewWorktree $NewWorktree -MaxTurns $MaxTurns -TimeoutMinutes $TimeoutMinutes)
+    }
+    $started = [DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(9)).ToString('yyyy-MM-ddTHH:mm:sszzz', [System.Globalization.CultureInfo]::InvariantCulture)
+    $api = Start-BuilderApi -Attempt $Attempt -PromptText $PromptText -WorkingDirectory $WorkingDirectory -NewWorktree $NewWorktree -MaxTurns $MaxTurns -TimeoutMinutes $TimeoutMinutes -Budget $budget
+    if ($api.TimedOut) { return $api }
+    # No envelope or no cost -> nothing is written and the reserve keeps counting.
+    [void](Invoke-Devpipe -Tag ('api-actual-builder-' + $Attempt) -Arguments @('api-spend-record', '--run-dir', $script:runDir, '--attempt', [string]$Attempt, '--kind', 'actual', '--role', 'builder'))
+    $after = Invoke-Devpipe -Tag ('builder-after-' + $Attempt) -Arguments @('builder-after', '--run-dir', $script:runDir, '--attempt', [string]$Attempt, '--turns', [string]$MaxTurns, '--timeout-min', [string]$TimeoutMinutes, '--started', $started)
+    $afterReason = Get-LineReason $after.Line
+    if ($after.Line -cmatch '^BUILDER_AFTER ok( |$)') {
+        Write-Log ('BUILDER_AFTER builder-' + $Attempt + ' ok reason=' + $afterReason)
+        return $api
+    }
+    if ($after.Line -cmatch '^BUILDER_AFTER fallback( |$)') {
+        Write-Log ('BUILDER_AFTER builder-' + $Attempt + ' fallback reason=' + $afterReason)
+        if (Test-Path -LiteralPath $worktree -PathType Container) {
+            return (Start-BuilderSubscription -Attempt $Attempt -PromptText $PromptText -WorkingDirectory $worktree -NewWorktree $false -MaxTurns $MaxTurns -TimeoutMinutes $TimeoutMinutes)
+        }
+        return (Start-BuilderSubscription -Attempt $Attempt -PromptText $PromptText -WorkingDirectory $WorkingDirectory -NewWorktree $NewWorktree -MaxTurns $MaxTurns -TimeoutMinutes $TimeoutMinutes)
+    }
+    if ($after.Line -cmatch '^BUILDER_AFTER continue turns=([0-9]{1,3}) timeout=([0-9]{1,3})( |$)') {
+        $continueTurns = [int]$Matches[1]
+        $continueMinutes = [int]$Matches[2]
+        Write-Log ('BUILDER_AFTER builder-' + $Attempt + ' continue reason=' + $afterReason + ' turns=' + $continueTurns + ' timeout_min=' + $continueMinutes)
+        $continuePrompt = 'Read workspace/outputs/dev-runs/' + $Id + '/continue-' + $Attempt + '.md and follow it exactly.'
+        return (Start-BuilderSubscription -Attempt $Attempt -PromptText $continuePrompt -WorkingDirectory $worktree -NewWorktree $false -MaxTurns $continueTurns -TimeoutMinutes $continueMinutes)
+    }
+    if ($after.Line -cmatch '^BUILDER_AFTER stop_worktree( |$)') {
+        Write-Log ('BUILDER_AFTER builder-' + $Attempt + ' stop_worktree reason=' + $afterReason)
+        return [pscustomobject]@{ Code = $api.Code; TimedOut = $false; Stop = 'STOP_NO_WORKTREE'; Reason = 'builder_api' }
+    }
+    if ($after.Line -cmatch '^BUILDER_AFTER stop_key( |$)') {
+        Write-Log ('BUILDER_AFTER builder-' + $Attempt + ' stop_key reason=' + $afterReason)
+        Send-Toast 'dev-run stopped: the dev-queue API key value was found in Builder output. API route is off.'
+        return [pscustomobject]@{ Code = $api.Code; TimedOut = $false; Stop = 'STOP_KEY_PATTERN'; Reason = 'builder_api' }
+    }
+    # builder-after failed or printed something else: stop (the key search result is unknown).
+    Write-Log ('BUILDER_AFTER builder-' + $Attempt + ' unreadable exit=' + $after.Code)
+    return [pscustomobject]@{ Code = $api.Code; TimedOut = $false; Stop = 'STOP_BUILDER_AFTER'; Reason = 'builder_after_failed' }
+}
+
+# Headless Builder on the subscription (claude -p), the same command as before devq-bapi. Permission flags and
+# allowed tools are constants; only model, effort, turns and time come from the validated dev-run block.
+# acceptEdits + --permission-prompts none: anything that would ask is refused.
+function Start-BuilderSubscription([int]$Attempt, [string]$PromptText, [string]$WorkingDirectory, [bool]$NewWorktree, [int]$MaxTurns, [int]$TimeoutMinutes) {
     $out = Join-Path $script:runDir ('builder-' + $Attempt + '.json')
     $err = Join-Path $script:runDir ('builder-' + $Attempt + '.err')
     $worktreeArgument = ''
@@ -363,6 +426,34 @@ function Start-Builder([int]$Attempt, [string]$PromptText, [string]$WorkingDirec
     Write-Log ('BUILDER start attempt=' + $Attempt + ' turns=' + $MaxTurns + ' timeout_min=' + $TimeoutMinutes)
     $result = Invoke-Captured -CommandLine $command -WorkingDirectory $WorkingDirectory -TimeoutSeconds ($TimeoutMinutes * 60)
     Write-Log ('BUILDER end attempt=' + $Attempt + ' exit=' + $result.Code + ' timeout=' + $result.TimedOut)
+    return $result
+}
+
+# devq-bapi: the same Builder (same claude.exe, prompt, model, effort, tools, allowed and disallowed tools, turns and
+# time limit) through tools\dev_pipeline\sdk_agent.py on API credits. The python process runs in the main checkout
+# like devpipe; the CLI runs in WorkingDirectory (--cwd) and, for attempt 1, makes worktree <id> (--worktree). The
+# dev-queue key is read from the user scope here only, goes into this one child's ProcessStartInfo (never $env: or a
+# cmd set line) and is dropped right after the start (the same way as Start-JudgeApi).
+function Start-BuilderApi([int]$Attempt, [string]$PromptText, [string]$WorkingDirectory, [bool]$NewWorktree, [int]$MaxTurns, [int]$TimeoutMinutes, [string]$Budget) {
+    $out = Join-Path $script:runDir ('builder-' + $Attempt + '.json')
+    $stdout = Join-Path $script:runDir ('builder-' + $Attempt + '.api.out')
+    $err = Join-Path $script:runDir ('builder-' + $Attempt + '.api.err')
+    $worktreeArgument = ''
+    if ($NewWorktree) { $worktreeArgument = ' --worktree ' + $Id }
+    $command = '"' + $python + '" "' + $sdkAgent + '" --role builder --cli "' + $script:claude + '" --cwd "' + $WorkingDirectory +
+        '" --prompt-file-line "' + $PromptText + '" --max-turns ' + $MaxTurns + ' --budget ' + $Budget +
+        ' --model ' + $script:builderModel + ' --effort ' + $script:builderEffort + $worktreeArgument +
+        ' --out "' + $out + '" < NUL > "' + $stdout + '" 2> "' + $err + '"'
+    Write-Log ('BUILDER start attempt=' + $Attempt + ' route=api turns=' + $MaxTurns + ' timeout_min=' + $TimeoutMinutes)
+    $keyEnv = @{ 'INVESTV2_DEVQ_API_KEY' = [Environment]::GetEnvironmentVariable('INVESTV2_DEVQ_API_KEY', 'User') }
+    try {
+        $proc = Start-Captured -CommandLine $command -WorkingDirectory $repo -ExtraEnv $keyEnv
+    } finally {
+        $keyEnv.Clear()
+        $keyEnv = $null
+    }
+    $result = Wait-Captured -Process $proc -TimeoutSeconds ($TimeoutMinutes * 60)
+    Write-Log ('BUILDER end attempt=' + $Attempt + ' route=api exit=' + $result.Code + ' timeout=' + $result.TimedOut)
     return $result
 }
 
@@ -468,6 +559,7 @@ function Invoke-FixPass([int]$Turns, [int]$TimeoutMinutes) {
     if ($changed -ne '') { return (Stop-RecordChanged $changed) }
     $fix = Start-Builder -Attempt 2 -PromptText $promptText -WorkingDirectory $worktree -NewWorktree $false -MaxTurns $fixTurns -TimeoutMinutes $fixTimeout
     if ($fix.TimedOut) { return (Complete-Run 'TIMEOUT' 1 'fix_pass') }
+    if (-not [string]::IsNullOrEmpty([string]$fix.Stop)) { return (Complete-Run ([string]$fix.Stop) 1 ([string]$fix.Reason)) }
     return $null
 }
 
@@ -539,6 +631,7 @@ function Invoke-Pipeline {
     $promptText = 'Read tools/dev_pipeline/builder-rules.md and docs/claude/' + $Id + '-builder-prompt.md, then follow them exactly.'
     $builder = Start-Builder -Attempt 1 -PromptText $promptText -WorkingDirectory $repo -NewWorktree $true -MaxTurns $turns -TimeoutMinutes $timeout
     if ($builder.TimedOut) { return (Complete-Run 'TIMEOUT' 0 'builder') }
+    if (-not [string]::IsNullOrEmpty([string]$builder.Stop)) { return (Complete-Run ([string]$builder.Stop) 0 ([string]$builder.Reason)) }
 
     # The Builder has ended: wait for the baseline (same base, python and branch condition; its own limits),
     # then remove its temporary worktree and branch before any check runs.
