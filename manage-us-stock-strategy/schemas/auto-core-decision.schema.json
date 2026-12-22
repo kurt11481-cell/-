@@ -92,7 +92,7 @@
     "open_tickets": {"type": "array", "items": {"type": "object"}},
     "keys": {"type": "object"},
     "attributed_orders": {
-      "description": "r4 R4-1: the re-issue ledger's broker order rows (KST order day ord_dt + ord_no) already counted for a ticket (outcome filled, partial, unfilled or changed); the next classification leaves them out, so an order row counts for one ticket only. Updated only in recording mode by a run whose F6 stood (an outcome that disagrees with T1's fills adds nothing); otherwise the ledger source's list is carried (a record before F6 or failed, a no-new-session record, compare mode). Only order days of the last 30 calendar days (run day included) are kept.",
+      "description": "r4 R4-1: the re-issue ledger's broker order rows (U.S. order day ord_dt + ord_no) already counted for a ticket (outcome filled, partial, unfilled or changed); the next classification leaves them out, so an order row counts for one ticket only. Updated only in recording mode by a run whose F6 stood (an outcome that disagrees with T1's fills or is held as ORDER_DATE_UNRESOLVED adds nothing); otherwise the ledger source's list is carried (a record before F6 or failed, a no-new-session record, compare mode). Only order days of the last 30 calendar days (run day included) are kept.",
       "type": "array",
       "items": {
         "type": "object",
@@ -106,7 +106,7 @@
       }
     },
     "f6_ran": {
-      "description": "True when this run's F6 classification ran and stood (status OK or HOLD after F6; also a no-new-session record, which keeps its source's ledger). The next run takes keys, open_tickets and the unclassified tickets from the latest record with f6_ran true. A ticket is classified only after its session ended, from its issue KST day to the KST day of its session's close (r3 R3-1, R3-2).",
+      "description": "True when this run's F6 classification ran and stood (status OK or HOLD after F6; also a no-new-session record, which keeps its source's ledger). The next run takes keys, open_tickets and the unclassified tickets from the latest record with f6_ran true. A ticket is classified only after its session ended, from the order rows of its U.S. order days (ord_dt): the day before its issue KST day to its session (r3 R3-1, R3-2, recon-dt2).",
       "type": "boolean"
     },
     "carried_from": {

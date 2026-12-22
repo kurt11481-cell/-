@@ -110,7 +110,7 @@ class DuplicateOrderNumberTests(unittest.TestCase):
                      ("2026-10-02", _row(ord_qty="000000000002", cntr_qty="000000000002", ord_time="00:30:00"))],
             set(), close_at=_close())
         self.assertIsNone(chosen["note"])
-        self.assertEqual(len(chosen["orders"]), 2)
+        self.assertEqual(len(chosen["orders"]), 1)  # recon-dt2: the next order day is the next session's
 
     def test_f3_no_duplicate_classifies_as_before(self):
         ticket = _ticket()
