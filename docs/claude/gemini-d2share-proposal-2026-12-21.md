@@ -218,6 +218,7 @@ d2share 단독 병합 → 1/4 판정·헬륨 이름 실측 → d2he 1·2단계�
 - 카드 3 병합(20:13:33) 뜻: 오늘(2026-12-21 KST, 23:20 전) 사장 PowerShell 한 줄로 `docs/claude/gemini-d2share-merge-2026-12-21.ps1` 실행 — 브랜치 worktree-gemini-d2share2(3020bbc·7f7f159 + Judge 보고서 2개 커밋)를 --no-ff 병합, 그 뒤 6절 ⑦-1~⑦-5(옛 expect 사본 → 재등록 → 대조). 하지 않음: 이 카드로 limits 쓰기·STOP·HOLD 지우기·켜기(카드 4 + 사장 손).
 - 카드 3 결과: 병합 `3af0947074d4eea0e41b5c3a1dd6c729ba65eb12` 21:48:06(첫 실행은 test_gemini_worker 끝 줄이 gemini-probe라 스크립트가 거짓 멈춤 → 결과 줄 찾기로 고쳐 다시, 시험 6묶음 OK). 재등록 21:58 — ⑦-3 옛·새 expect 차이 알림 작업 GUID뿐, ⑦-4 agy sha = 켜기 값, ⑦-5 AppFiles 8개 = 3af0947(사전 등록 16절 병합 기록 줄). `--login` NEXT 줄은 하지 않음(전용 홈 그대로).
 - 카드 4(22:12:27) 뜻: 6절 ⑧ 그대로 — 멈춤 풀기(큐 STOP → in\STOP, 12/16 시험 폴더 out\_archive로) → V1 → 걸쇠 [STOP_SEEN]뿐 확인 → 점검용 limits(`trial_ids` 3건·kinds 없음, `expires_kst` 그대로, approved 지금) → 고정 공개 시험 글 3건 전송(V2·V3·V4·V8·V11) → 통과면 최종 limits(멈춤 전 사본과 kinds·daily_max·agy_sha256·expires_kst 글자 같음, approved 지금) → 스레드 대조. 하나라도 어긋나면 켜지 않고 새 사전 등록(사전 등록 16절). 하지 않음: HOLD 파일 손대기, kinds·daily_max·expires 바꾸기.
+- 카드 4 결과: V1 거부 4줄 맞음 → 멈춤 파일 2개 지움 22:26 → 점검용 limits 2026-12-21 22:32:13 → 시험 3건 SUCCESS(V2·V3·V4·V8 통과, V11 도구 안 돎·훅 거부는 12/16처럼 미실측) → 최종 limits 2026-12-22 00:22:02(멈춤 전 사본과 kinds·daily_max·agy_sha256·expires_kst 글자 같음, sha256 a057e94a…). 자세히는 사전 등록 16절 '다시 켜기 기록' 줄.
 - (참고) 고르기 전 사장 질문 16:55 '1번과 2번 비교', 16:57 '운영 측면 어느 쪽', 16:59 '처음부터 하면 기준·판정이 바뀌나'에 스레드가 답함(판정일·반려 셈·준비 시간 차이, 처음부터 하면 지난 반려 2건이 빠져 판정이 유리하게 바뀔 수 있음).
 
 ## 14. 지시문 단계 고침 (2026-12-21 17시대 KST, Builder 지시문 쓰며 — 교차 검토 뒤)
