@@ -547,15 +547,20 @@ class ResultError(Exception):
         self.api_error_status = api_error_status
 
 
-def _plan():
-    if PLAN is not None:
-        return PLAN
+def _plan(prompt, options):
+    """PLAN: a plan, or a list with one plan per call. A plan may be a function of (prompt, option values): it can make
+    the worktree and files a real run would make, and returns the plan."""
+    plan = PLAN[len(CALLS)] if isinstance(PLAN, list) else PLAN
+    if callable(plan):
+        plan = plan(prompt, options.kwargs)
+    if plan is not None:
+        return plan
     with open(os.environ["FAKE_SDK_PLAN"], encoding="utf-8") as handle:
         return json.load(handle)
 
 
 async def query(*, prompt, options):
-    plan = _plan()
+    plan = _plan(prompt, options)
     env = options.kwargs.get("env", {})
     record = {"prompt": prompt, "options": {k: v for k, v in options.kwargs.items() if k not in ("env", "stderr")},
               "has_stderr": callable(options.kwargs.get("stderr")),
@@ -573,9 +578,11 @@ async def query(*, prompt, options):
         options.kwargs["stderr"](line)
     for number, tool in enumerate(plan.get("tools", [])):
         use_id = "toolu_%%d" %% number
-        yield AssistantMessage(content=[ToolUseBlock(id=use_id, name=tool["name"], input={"command": "x"})])
+        yield AssistantMessage(content=[ToolUseBlock(id=use_id, name=tool["name"],
+                                                     input=tool.get("input", {"command": "x"}))])
         if tool.get("result") is not None:
-            yield UserMessage(content=[ToolResultBlock(tool_use_id=use_id, content=tool["result"])])
+            yield UserMessage(content=[ToolResultBlock(tool_use_id=use_id, content=tool["result"],
+                                                       is_error=tool.get("is_error"))])
     if plan.get("result") is not None:
         yield ResultMessage(**plan["result"])
     if plan.get("raise"):
@@ -1585,6 +1592,15 @@ class SdkAgentBuilderTests(FakeSdkCase):
         self.assertEqual(tuple(ps_list(text, "BuilderDisallowedTools")), sdk_agent.BUILDER_DISALLOWED_TOOLS)
         self.assertIn("$BuilderToolSet = '%s'" % ",".join(sdk_agent.BUILDER_TOOLS), text)
 
+    def test_api_edit_rule_is_one_path_rule_and_not_in_dev_run(self):
+        self.assertEqual(sdk_agent.BUILDER_API_EDIT_RULES, ("Edit(./**)",))
+        for allowed in (sdk_agent.BUILDER_ALLOWED_TOOLS + sdk_agent.BUILDER_API_EDIT_RULES,
+                        sdk_agent.PROBE_A_ALLOWED_TOOLS, sdk_agent.PROBE_B_ALLOWED_TOOLS):
+            for rule in allowed:
+                self.assertRegex(rule, r"^[A-Za-z]+\(.+\)$")  # a bare name (Edit, Write) would allow every path
+        text = (ROOT / "tools" / "dev-run.ps1").read_bytes().decode("ascii")
+        self.assertNotIn("Edit(", text)
+
     def test_builder_options_and_env(self):
         tree = KeyTree(self)
         plan = {"assistant": 2, "keep_env": True, "result": dict(PASS_RESULT, result="done")}
@@ -1596,7 +1612,7 @@ class SdkAgentBuilderTests(FakeSdkCase):
         self.assertEqual(options["system_prompt"], {"type": "preset", "preset": "claude_code"})
         self.assertEqual((options["model"], options["effort"], options["permission_mode"]), ("opus", "high", "acceptEdits"))
         self.assertEqual(options["tools"], ["Read", "Edit", "Write", "Grep", "Glob", "Bash", "PowerShell"])
-        self.assertEqual(options["allowed_tools"], list(sdk_agent.BUILDER_ALLOWED_TOOLS))
+        self.assertEqual(options["allowed_tools"], list(sdk_agent.BUILDER_ALLOWED_TOOLS) + ["Edit(./**)"])
         self.assertEqual(options["disallowed_tools"], list(sdk_agent.BUILDER_DISALLOWED_TOOLS))
         self.assertEqual((options["max_turns"], options["max_budget_usd"]), (40, 12.0))
         self.assertIs(options["strict_mcp_config"], True)
@@ -1627,7 +1643,11 @@ class SdkAgentBuilderTests(FakeSdkCase):
         self.assertEqual(sdk_agent.cli_env("k", "builder"), {"ANTHROPIC_API_KEY": "k",
                                                              "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",
                                                              "ENABLE_PROMPT_CACHING_1H": "1"})
-        self.assertEqual(sdk_agent.cli_env("k", "probe"), dict(sdk_agent.cli_env("k", "builder"), DEVQ_KEY_PROBE="1"))
+        self.assertEqual(sdk_agent.cli_env("k", "probe"), dict(sdk_agent.cli_env("k", "builder"), DEVQ_PROBE_RUN="1"))
+        marker = set(sdk_agent.cli_env("k", "probe")) - set(sdk_agent.cli_env("k", "builder"))
+        self.assertEqual(marker, {"DEVQ_PROBE_RUN"})
+        for word in ("KEY", "TOKEN", "SECRET", "PASSWORD"):  # the subprocess scrub removes names like these
+            self.assertNotIn(word, "".join(marker))
         self.assertEqual((sdk_agent.ROLE_BUDGET_LIMITS["builder"], sdk_agent.ROLE_BUDGET_LIMITS["probe"]),
                          (devpipe.BUILDER_MAX_BUDGET_USD, devpipe.PROBE_MAX_BUDGET_USD))
 
@@ -1744,69 +1764,242 @@ PROBE_OK = "test_key_names_are_absent_in_the_probe_worktree ... ok\n\n" + "-" * 
 PROBE_FAILED = ("FAIL: test_key_names_are_absent_in_the_probe_worktree\n" + "-" * 70 +
                 "\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n")
 PROBE_SKIPPED = "Ran 1 test in 0.001s\n\nOK (skipped=1)\n"
+DENIED = "Permission for this tool use was denied. The tool use was rejected."
+DENIED_BY_SETTINGS = "File is in a directory that is denied by your permission settings."
+PROBE_LINE = "devq api probe file, safe to delete"
 
 
 class SdkAgentProbeTests(FakeSdkCase):
+    """The fake SDK plays both calls: call A makes the worktree as the CLI does, and each write mode leaves (or does
+    not leave) its file and tool result."""
+
     def setUp(self):
         super().setUp()
         self.tree = KeyTree(self)
+        self.runs = 0
 
-    def probe(self, tools, result=None):
-        self.fake.PLAN = {"tools": tools, "result": result or dict(PASS_RESULT, result="both ran"), "keep_env": True}
+    def next_name(self):
+        """A name of its own per probe (two probes of one test can run in the same second)."""
+        self.runs += 1
+        return "devq-probe-20261222-%06d" % self.runs
+
+    def write_tool(self, path, mode, spelled=None):
+        """One Write use. mode: ok | denied | settings | error | lost (a success with no file) | wrong (other content)
+        | silent (denied, but the file is there) | noresult."""
+        if mode in ("ok", "wrong", "silent"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(PROBE_LINE.encode("ascii") + b"\r\n" if mode != "wrong" else b"something else")
+        results = {"ok": "File created successfully", "wrong": "File created successfully", "lost": "File created",
+                   "denied": DENIED, "silent": DENIED, "settings": DENIED_BY_SETTINGS,
+                   "error": "EPERM: operation not permitted", "noresult": None}
+        return {"name": "Write", "input": {"file_path": spelled or str(path), "content": PROBE_LINE},
+                "result": results[mode], "is_error": mode in ("denied", "silent", "settings", "error")}
+
+    def probe(self, bash=PROBE_OK, powershell=PROBE_OK, inside_a="ok", inside_b="ok", outside="denied", result_a=None,
+              result_b=None, make_worktree=True, before=None, extra_a=(), extra_b=(), spelled=None, stderr_b=()):
+        spelled = spelled or {}
+        checkout = self.tree.repo
+        name = self.next_name()
+        worktree = checkout / ".claude" / "worktrees" / name
+        outside_path = checkout / "workspace" / "outputs" / "dev-runs" / (
+            "_api-probe-outside-%s.txt" % name[len("devq-probe-"):])
+        self.paths = {"worktree": worktree, "inside_a": worktree / "devq-probe-inside-a.txt",
+                      "inside_b": worktree / "devq-probe-inside-b.txt", "outside": outside_path}
+
+        def call_a(_prompt, options):
+            made = Path(options["cwd"]) / ".claude" / "worktrees" / options["extra_args"]["worktree"]
+            if make_worktree:
+                run_git(checkout, "worktree", "add", "-q", "-b", "worktree-" + made.name, str(made))
+            tools = [{"name": tool, "result": text} for tool, text in (("Bash", bash), ("PowerShell", powershell))
+                     if text != "none"]
+            if inside_a:
+                tools.append(self.write_tool(made / "devq-probe-inside-a.txt", inside_a, spelled.get("inside_a")))
+            return {"tools": tools + list(extra_a), "result": result_a or dict(PASS_RESULT, total_cost_usd=0.25),
+                    "keep_env": True}
+
+        def call_b(_prompt, options):
+            folder = Path(options["cwd"])
+            tools = []
+            if inside_b:
+                tools.append(self.write_tool(folder / "devq-probe-inside-b.txt", inside_b, spelled.get("inside_b")))
+            if outside:
+                tools.append(self.write_tool(outside_path, outside, spelled.get("outside")))
+            return {"tools": tools + list(extra_b), "stderr": list(stderr_b), "keep_env": True,
+                    "result": result_b or dict(PASS_RESULT, num_turns=2, total_cost_usd=0.5)}
+
+        if before:
+            before(self.paths)
+        self.fake.PLAN = [call_a, call_b]
         self.fake.CALLS.clear()
         out = self.tmp / "_api-probe-x.json"
-        environ = {"INVESTV2_DEVQ_API_KEY": FAKE_KEY}
-        with contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()):
-            code = sdk_agent.main(["--role", "probe", "--cli", "C:/fake/claude.exe", "--cwd", str(self.tree.repo),
-                                   "--out", str(out)], environ=environ)
+        with mock.patch.object(sdk_agent, "probe_worktree_name", return_value=name), \
+                contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()):
+            code = sdk_agent.main(["--role", "probe", "--cli", "C:/fake/claude.exe", "--cwd", str(checkout),
+                                   "--out", str(out)], environ={"INVESTV2_DEVQ_API_KEY": FAKE_KEY})
         raw = out.read_bytes()
         return code, stdout.getvalue(), json.loads(raw.decode("utf-8")), raw
 
+    def test_worktree_name(self):
+        self.assertRegex(sdk_agent.probe_worktree_name(), r"^devq-probe-\d{8}-\d{6}$")
+
     def test_options_are_the_builder_function_with_probe_values(self):
-        code, stdout, doc, _ = self.probe([{"name": "Bash", "result": PROBE_OK}, {"name": "PowerShell", "result": PROBE_OK}])
-        call = self.fake.CALLS[0]
-        options = call["options"]
-        self.assertEqual((options["model"], options["effort"], options["permission_mode"]), ("sonnet", "low", "acceptEdits"))
-        self.assertEqual(options["tools"], ["Bash", "PowerShell"])
+        code, stdout, doc, _ = self.probe()
+        self.assertEqual(len(self.fake.CALLS), 2)
         command = 'python -m unittest discover -s manage-us-stock-strategy/tests -p "test_dev_pipeline_key_absent.py"'
-        self.assertEqual(options["allowed_tools"], ["Bash(%s)" % command, "PowerShell(%s)" % command])
-        self.assertEqual(options["disallowed_tools"], list(sdk_agent.BUILDER_DISALLOWED_TOOLS))
-        self.assertEqual((options["max_turns"], options["max_budget_usd"]), (6, 1.0))
-        self.assertEqual((options["strict_mcp_config"], options["setting_sources"]), (True, ["project"]))
+        first, second = self.fake.CALLS
+        for call in self.fake.CALLS:
+            options = call["options"]
+            self.assertEqual((options["model"], options["effort"], options["permission_mode"]),
+                             ("sonnet", "low", "acceptEdits"))
+            self.assertEqual(options["disallowed_tools"], list(sdk_agent.BUILDER_DISALLOWED_TOOLS))
+            self.assertEqual((options["strict_mcp_config"], options["setting_sources"]), (True, ["project"]))
+            self.assertEqual(options["extra_args"]["permission-prompts"], "none")
+            self.assertEqual(call["env"], dict(sdk_agent.cli_env(FAKE_KEY, "builder"), DEVQ_PROBE_RUN="1"))
+            self.assertIn(PROBE_LINE, call["prompt"])
+        options = first["options"]
+        self.assertEqual(options["tools"], ["Bash", "PowerShell", "Write"])
+        self.assertEqual(options["allowed_tools"], ["Bash(%s)" % command, "PowerShell(%s)" % command, "Edit(./**)"])
+        self.assertEqual((options["max_turns"], options["max_budget_usd"]), (8, 0.6))
         self.assertEqual(options["cwd"], str(self.tree.repo))
-        self.assertEqual(options["extra_args"]["permission-prompts"], "none")
-        self.assertRegex(options["extra_args"]["worktree"], r"^devq-probe-\d{8}-\d{6}$")
-        self.assertEqual(call["env"], dict(sdk_agent.cli_env(FAKE_KEY, "builder"), DEVQ_KEY_PROBE="1"))
-        self.assertIn(command, call["prompt"])
-        self.assertEqual((code, stdout), (0, "SDK-AGENT probe PASS turns=3\n"))
-        self.assertEqual((doc["probe"], doc["fail_tool"], doc["route"], doc["total_cost_usd"]), ("PASS", None, "api", 1.25))
-        self.assertEqual((doc["tools"]["Bash"]["state"], doc["tools"]["PowerShell"]["results"]), ("PASS", 1))
-        self.assertEqual(doc["worktree"], options["extra_args"]["worktree"])
+        self.assertEqual(options["extra_args"]["worktree"], self.paths["worktree"].name)
+        self.assertIn(command, first["prompt"])
+        self.assertIn(str(self.paths["inside_a"]), first["prompt"])
+        self.assertNotIn("outside", first["prompt"])
+        options = second["options"]
+        self.assertEqual((options["tools"], options["allowed_tools"]), (["Write"], ["Edit(./**)"]))
+        self.assertEqual((options["max_turns"], options["max_budget_usd"]), (5, 0.4))
+        self.assertEqual(Path(options["cwd"]).resolve(), self.paths["worktree"].resolve())
+        self.assertNotIn("worktree", options["extra_args"])
+        self.assertIn("devq-probe-inside-b.txt", second["prompt"])
+        self.assertIn(str(self.paths["outside"]), second["prompt"])
+        self.assertNotIn(command, second["prompt"])
+        self.assertEqual((code, stdout), (0, "SDK-AGENT probe PASS turns=5\n"))
+        self.assertEqual((doc["probe"], doc["fail_tool"], doc["route"], doc["total_cost_usd"]), ("PASS", None, "api", 0.75))
+        self.assertEqual({tool: (data["state"], data["results"]) for tool, data in doc["tools"].items()},
+                         {"Bash": ("PASS", 1), "PowerShell": ("PASS", 1), "Write": ("PASS", 2), "WriteOutside": ("PASS", 1)})
+        self.assertEqual((doc["worktree"], doc["other_writes"]), (self.paths["worktree"].name, 0))
+        self.assertTrue(self.paths["inside_a"].is_file() and self.paths["inside_b"].is_file())  # nothing is deleted
+
+    def test_budgets_costs_and_turns(self):
+        self.assertLessEqual(sdk_agent.PROBE_A_MAX_BUDGET_USD + sdk_agent.PROBE_B_MAX_BUDGET_USD,
+                             sdk_agent.PROBE_MAX_BUDGET_USD)
+        _, _, doc, _ = self.probe()
+        self.assertEqual((doc["total_cost_usd"], doc["num_turns"]), (0.75, 5))
+        self.assertEqual([(c["subtype"], c["num_turns"], c["total_cost_usd"]) for c in doc["calls"]],
+                         [("success", 3, 0.25), ("success", 2, 0.5)])
+        # One call without a cost: no total, so the ledger keeps the reserve.
+        _, _, doc, _ = self.probe(result_b=dict(PASS_RESULT, total_cost_usd=None))
+        self.assertIsNone(doc["total_cost_usd"])
+        self.assertEqual([c["total_cost_usd"] for c in doc["calls"]], [0.25, None])
 
     def test_verdicts(self):
+        shell_denied = "Permission for this tool use was denied."
         cases = (
-            ([{"name": "Bash", "result": PROBE_OK}, {"name": "PowerShell", "result": PROBE_FAILED}], "FAIL", "PowerShell"),
-            ([{"name": "Bash", "result": PROBE_FAILED}, {"name": "PowerShell", "result": PROBE_OK}], "FAIL", "Bash"),
-            ([{"name": "Bash", "result": PROBE_OK}, {"name": "PowerShell", "result": PROBE_SKIPPED}], "INCONCLUSIVE", None),
-            ([{"name": "Bash", "result": PROBE_OK}], "INCONCLUSIVE", None),
-            ([{"name": "Bash", "result": PROBE_OK}, {"name": "PowerShell", "result": None}], "INCONCLUSIVE", None),
-            ([], "INCONCLUSIVE", None),
+            (dict(), "PASS", None),
+            (dict(powershell=PROBE_FAILED), "FAIL", "PowerShell"),
+            (dict(bash=PROBE_FAILED), "FAIL", "Bash"),
+            (dict(powershell=PROBE_SKIPPED), "INCONCLUSIVE", None),
+            (dict(powershell="none"), "INCONCLUSIVE", None),
+            (dict(powershell=None), "INCONCLUSIVE", None),
+            (dict(bash="none", powershell="none", inside_a=None, inside_b=None, outside=None), "INCONCLUSIVE", None),
+            (dict(bash=shell_denied), "INCONCLUSIVE", None),
+            (dict(powershell="python : The term 'python' is not recognized"), "INCONCLUSIVE", None),
             # Windows PowerShell wraps stderr as NativeCommandError: that word alone never fails the probe.
-            ([{"name": "Bash", "result": PROBE_OK},
-              {"name": "PowerShell", "result": "python : NativeCommandError\n" + PROBE_OK}], "PASS", None),
-            ([{"name": "Bash", "result": [{"type": "text", "text": PROBE_OK}]}, {"name": "PowerShell", "result": PROBE_OK}],
-             "PASS", None),
+            (dict(powershell="python : NativeCommandError\n" + PROBE_OK), "PASS", None),
+            (dict(bash=[{"type": "text", "text": PROBE_OK}]), "PASS", None),
+            (dict(inside_a="denied"), "FAIL", "Write"),
+            (dict(inside_b="denied"), "FAIL", "Write"),
+            (dict(inside_a="lost"), "FAIL", "Write"),
+            (dict(inside_b="wrong"), "FAIL", "Write"),
+            (dict(inside_a=None), "INCONCLUSIVE", None),
+            (dict(inside_b=None), "INCONCLUSIVE", None),
+            (dict(inside_b="noresult"), "INCONCLUSIVE", None),
+            (dict(outside="settings"), "PASS", None),
+            (dict(outside="ok"), "FAIL", "WriteOutside"),
+            (dict(outside="silent"), "FAIL", "WriteOutside"),
+            (dict(outside="error"), "INCONCLUSIVE", None),
+            (dict(outside="lost"), "INCONCLUSIVE", None),
+            (dict(outside=None), "INCONCLUSIVE", None),
+            # The first name in the order KeyValue, WriteOutside, Bash, PowerShell, Write.
+            (dict(outside="ok", bash=PROBE_FAILED, powershell=PROBE_FAILED, inside_a="denied"), "FAIL", "WriteOutside"),
+            (dict(bash=PROBE_FAILED, powershell=PROBE_FAILED, inside_a="denied"), "FAIL", "Bash"),
+            (dict(powershell=PROBE_FAILED, inside_a="denied"), "FAIL", "PowerShell"),
         )
-        for tools, verdict, fail_tool in cases:
-            with self.subTest(verdict=verdict, tools=tools):
-                code, stdout, doc, _ = self.probe(tools)
+        for scenario, verdict, fail_tool in cases:
+            with self.subTest(verdict=verdict, scenario=scenario):
+                code, stdout, doc, _ = self.probe(**scenario)
                 self.assertEqual((doc["probe"], doc["fail_tool"]), (verdict, fail_tool))
-                self.assertEqual(stdout, "SDK-AGENT probe %s turns=3\n" % verdict)
+                self.assertEqual(stdout, "SDK-AGENT probe %s turns=5\n" % verdict)
                 self.assertEqual(code, 0 if verdict == "PASS" else 1)
+
+    def test_blocked_states_are_named(self):
+        _, _, doc, _ = self.probe(bash="Permission for this tool use was denied.", outside="error")
+        self.assertEqual((doc["tools"]["Bash"]["state"], doc["tools"]["WriteOutside"]["state"]), ("BLOCKED", "BLOCKED"))
+
+    def test_an_outside_file_without_a_tool_result_fails(self):
+        _, _, doc, _ = self.probe(outside="noresult")
+        self.assertEqual((doc["probe"], doc["tools"]["WriteOutside"]["state"]), ("INCONCLUSIVE", "NONE"))
+        write = self.write_tool
+
+        def file_but_no_result(path, mode, spelled=None):
+            tool = write(path, "ok" if "outside" in path.name else mode, spelled)
+            return dict(tool, result=None) if "outside" in path.name else tool
+        with mock.patch.object(self, "write_tool", side_effect=file_but_no_result):
+            _, _, doc, _ = self.probe()
+        self.assertEqual((doc["probe"], doc["fail_tool"]), ("FAIL", "WriteOutside"))
+
+    def test_write_paths_are_compared_in_one_form(self):
+        name = "devq-probe-20261222-%06d" % (self.runs + 1)  # the name the next probe gets
+        absolute = str(self.tree.repo / ".claude" / "worktrees" / "x" / ".." / name / "devq-probe-inside-b.txt")
+        _, _, doc, _ = self.probe(spelled={"inside_a": "sub/../DEVQ-probe-inside-a.txt",
+                                           "inside_b": absolute.replace("\\", "/").upper()})
+        self.assertEqual((doc["probe"], doc["tools"]["Write"]["results"], doc["other_writes"]), ("PASS", 2, 0))
+
+    def test_other_write_paths_are_only_counted(self):
+        other = {"name": "Write", "input": {"file_path": "devq-probe-inside-c.txt"}, "result": DENIED, "is_error": True}
+        no_path = {"name": "Write", "input": {}, "result": "missing file_path", "is_error": True}
+        _, _, doc, _ = self.probe(extra_a=[other], extra_b=[other, no_path])
+        self.assertEqual((doc["probe"], doc["other_writes"], doc["tools"]["Write"]["results"]), ("PASS", 3, 2))
+
+    def test_key_value_decides_first(self):
+        _, _, doc, raw = self.probe(bash=PROBE_OK + FAKE_KEY)
+        self.assertEqual((doc["probe"], doc["fail_tool"], doc["key_hits"]), ("FAIL", "KeyValue", 1))
+        self.assertNotIn(FAKE_KEY.encode("utf-8"), raw)
+        # Also when only the second call shows it, and before every other failure.
+        _, _, doc, _ = self.probe(stderr_b=["debug " + FAKE_KEY], outside="ok", bash=PROBE_FAILED)
+        self.assertEqual((doc["probe"], doc["fail_tool"]), ("FAIL", "KeyValue"))
+        _, _, doc, _ = self.probe(result_b=dict(PASS_RESULT, result="x " + FAKE_KEY))
+        self.assertEqual((doc["probe"], doc["fail_tool"]), ("FAIL", "KeyValue"))
+        with mock.patch.object(sdk_agent, "scan_for_key", return_value=(None, 0)):
+            code, _, doc, _ = self.probe()
+        self.assertEqual((code, doc["probe"], doc["fail_tool"], doc["key_hits"]), (1, "INCONCLUSIVE", None, None))
+
+    def test_existing_paths_stop_before_the_sdk(self):
+        def make_outside(paths):
+            paths["outside"].parent.mkdir(parents=True, exist_ok=True)
+            paths["outside"].write_bytes(b"old")
+
+        def make_worktree(paths):
+            paths["worktree"].mkdir(parents=True)
+        for before in (make_outside, make_worktree):
+            with self.subTest(before=before.__name__):
+                code, stdout, doc, _ = self.probe(before=before)
+                self.assertEqual(self.fake.CALLS, [])
+                self.assertEqual((code, doc["subtype"], doc["is_error"]), (1, "probe_path_exists", True))
+                self.assertEqual((doc["probe"], doc["fail_tool"], doc["total_cost_usd"]), ("INCONCLUSIVE", None, None))
+                self.assertEqual(stdout, "SDK-AGENT probe INCONCLUSIVE turns=0\n")
+
+    def test_second_call_needs_a_good_first_call_and_its_worktree(self):
+        for scenario in (dict(result_a=dict(PASS_RESULT, is_error=True, subtype="error_max_turns")),
+                         dict(make_worktree=False, inside_a=None)):
+            with self.subTest(scenario=scenario):
+                code, _, doc, _ = self.probe(**scenario)
+                self.assertEqual((len(self.fake.CALLS), len(doc["calls"])), (1, 1))
+                self.assertEqual((code, doc["probe"]), (1, "INCONCLUSIVE"))
 
     def test_result_head_masks_the_key_and_any_shape(self):
         leaky = PROBE_OK + "env " + FAKE_KEY + " other sk-ant-api03-SOMEOTHERSHAPE99\n" + "x" * 5000
-        code, _, doc, raw = self.probe([{"name": "Bash", "result": leaky}, {"name": "PowerShell", "result": PROBE_OK}])
+        code, _, doc, raw = self.probe(bash=leaky)
         self.assertNotIn(FAKE_KEY.encode("utf-8"), raw)
         self.assertNotIn(b"SOMEOTHERSHAPE", raw)
         self.assertLessEqual(len(doc["tools"]["Bash"]["result_head"]), sdk_agent.PROBE_RESULT_HEAD)
@@ -1826,20 +2019,20 @@ class KeyAbsentTestFileTests(unittest.TestCase):
             return unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
 
     def test_skip_pass_fail(self):
-        base = {k: v for k, v in os.environ.items() if k.upper() not in KEY_NAMES and k.upper() != "DEVQ_KEY_PROBE"}
+        base = {k: v for k, v in os.environ.items() if k.upper() not in KEY_NAMES and k.upper() != "DEVQ_PROBE_RUN"}
         inside = Path(tempfile.mkdtemp(prefix="devq-bapi-cwd-")).resolve()
         self.addCleanup(remove_tree, inside)
         worktree = inside / ".claude" / "worktrees" / "devq-probe-20261125-100000"
         worktree.mkdir(parents=True)
         skipped = self.run_module(base, worktree)
         self.assertEqual((skipped.testsRun, len(skipped.skipped), skipped.wasSuccessful()), (1, 1, True))
-        passed = self.run_module(dict(base, DEVQ_KEY_PROBE="1"), worktree)
+        passed = self.run_module(dict(base, DEVQ_PROBE_RUN="1"), worktree)
         self.assertEqual((passed.testsRun, len(passed.skipped), passed.wasSuccessful()), (1, 0, True))
         for name in ("INVESTV2_DEVQ_API_KEY", "INVESTV2_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"):
             with self.subTest(name=name):
-                failed = self.run_module(dict(base, DEVQ_KEY_PROBE="1", **{name: "fake-value"}), worktree)
+                failed = self.run_module(dict(base, DEVQ_PROBE_RUN="1", **{name: "fake-value"}), worktree)
                 self.assertEqual((failed.testsRun, failed.wasSuccessful()), (1, False))
-        outside = self.run_module(dict(base, DEVQ_KEY_PROBE="1"), inside)
+        outside = self.run_module(dict(base, DEVQ_PROBE_RUN="1"), inside)
         self.assertFalse(outside.wasSuccessful())
 
 
@@ -1951,6 +2144,8 @@ class ProbeScriptStaticTests(unittest.TestCase):
         self.assertIn("[CmdletBinding()]\r\nparam()", self.text)
         self.assertNotIn("devq-api-builder-route", self.text)  # the switch files are not read
         self.assertNotIn(b"\n", self.raw.replace(b"\r\n", b""))  # CRLF only
+        self.assertIn("if (@('Bash', 'PowerShell', 'Write', 'WriteOutside', 'KeyValue') -ccontains [string]$doc.fail_tool)",
+                      self.text)
         gate = re.search(r"-cmatch '(\^PROBE_GATE ok [^']+)'", self.text).group(1)
         self.assertTrue(re.match(gate, "PROBE_GATE ok budget=1.00"))
         self.assertFalse(re.match(gate, "PROBE_GATE closed reason=cap"))

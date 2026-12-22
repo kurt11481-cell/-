@@ -2,15 +2,19 @@
 #
 # Usage (Windows PowerShell, main checkout, run by the user once):  .\tools\devq-api-probe.ps1
 #
-# It starts tools\dev_pipeline\sdk_agent.py --role probe once: the Builder's own SDK options (acceptEdits, project
-# settings and hooks, strict MCP, no permission prompts, its own worktree devq-probe-<time>) with Sonnet, low effort,
-# 6 turns and 1 USD, and only the Bash and PowerShell tools, each allowed to run one test command:
-#   python -m unittest discover -s manage-us-stock-strategy/tests -p "test_dev_pipeline_key_absent.py"
-# The verdict comes from the SDK tool results, never from the model's text. Output: the result file path and one
-# line PROBE PASS | PROBE FAIL tool=<Bash|PowerShell> | PROBE INCONCLUSIVE (or PROBE NOT_RUN reason=<why>).
+# It starts tools\dev_pipeline\sdk_agent.py --role probe once, which calls the SDK twice with the Builder's own options
+# (acceptEdits, project settings and hooks, strict MCP, no permission prompts), Sonnet and low effort, 1 USD in all:
+#   call A (0.60 USD, 8 turns): its own worktree devq-probe-<time>, the Bash, PowerShell and Write tools. Each shell
+#     runs one test command, and Write creates one file inside the worktree:
+#     python -m unittest discover -s manage-us-stock-strategy/tests -p "test_dev_pipeline_key_absent.py"
+#   call B (0.40 USD, 5 turns): in that worktree without --worktree, the Write tool only. It creates one file inside
+#     the worktree and tries one outside it (workspace\outputs\dev-runs), which must be denied.
+# The verdict comes from the SDK tool results, the files on disk and the search for the key value, never from the
+# model's text. Output: the result file path and one line PROBE PASS | PROBE INCONCLUSIVE | PROBE FAIL
+# tool=<Bash|PowerShell|Write|WriteOutside|KeyValue> (or PROBE NOT_RUN reason=<why>).
 # The probe ignores the switch files but keeps the shared limits: devpipe probe-gate checks the off file, today's
 # closure, the key, the SDK and the 31-day window, and the ledger gets reserve and actual lines (role probe, id
-# devq-api-probe, attempt 0). The worktree the CLI makes is left for the user to remove.
+# devq-api-probe, attempt 0). The worktree and the files it makes are left for the user to remove.
 # The dev-queue key is read from the user scope here only and goes into the sdk_agent child's ProcessStartInfo
 # only (never $env: or a cmd set line). This script never commits, merges, publishes or touches orders.
 # ASCII only on purpose: Windows PowerShell 5.1 reads BOM-less scripts as the ANSI code page.
@@ -162,7 +166,7 @@ if (Test-Path -LiteralPath $outPath -PathType Leaf) {
     try {
         $doc = [System.IO.File]::ReadAllText($outPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
         if (@('PASS', 'FAIL', 'INCONCLUSIVE') -ccontains [string]$doc.probe) { $verdict = [string]$doc.probe }
-        if (@('Bash', 'PowerShell') -ccontains [string]$doc.fail_tool) { $failTool = [string]$doc.fail_tool }
+        if (@('Bash', 'PowerShell', 'Write', 'WriteOutside', 'KeyValue') -ccontains [string]$doc.fail_tool) { $failTool = [string]$doc.fail_tool }
     } catch {
         $verdict = 'INCONCLUSIVE'
     }
