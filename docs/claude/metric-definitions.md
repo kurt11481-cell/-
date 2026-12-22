@@ -32,4 +32,4 @@ source_decision: "video-ideas-1130 안 A 1단계(docs/claude/video-ideas-1130-ha
 | MD-CARD-STALE | 카드 낡음 | 코드 없음 — 통합점검 규칙 파일 안의 계산 블록("카드 낡음 계산(v3.12.18, 6-C …)" 절, 태그 `CARD_STALE*`) | `pick-6c-h1-result-2026-11-19.md`(v5 정의), `pick-redesign-6c-proposal-2026-11-19.md` | 통합점검이 매일 돌리는 지시문 안 계산. 코어는 계산하지 않음 |
 
 ## 한계
-- 이 문서를 읽는 자동 점검은 없다. 이름이 코드에서 사라지거나 뜻이 바뀌어도 알림이 없다(handoff 2-4 연결표 ⑤ 끊김).
+- 코드 원본 칸의 이름이 코드에서 사라지면 시험 test_metric_definitions.py가 실패한다. 이름은 그대로인데 뜻·값이 바뀐 것, 규칙 원본·주의 칸은 보지 않는다(handoff 2-4 연결표 ⑤).
