@@ -114,12 +114,30 @@ API_ROUTE_KEYS = ("approved_kst", "approved_ref", "judge_enabled")
 API_APPROVED_REF_RE = re.compile(r"^card cmsg_[A-Za-z0-9]{20,} option [A-D] by user_01KuMGKfZu1SBYxtMmg4vAiH$")
 API_APPROVED_KST_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} KST$")
 API_OFF_NAME = "_api-route-off"  # under workspace/outputs/dev-runs/ (git-ignored): next runs use the subscription
-API_CLOSED_PREFIX = "_api-closed-"  # + KST YYYY-MM: auth, credit or limit refusal closes the rest of that month
+# + KST YYYY-MM-DD (devq-bapi): an auth, credit or limit refusal closes the rest of that KST day. A marker written
+# before devq-bapi (+ KST YYYY-MM) still closes its whole KST month.
+API_CLOSED_PREFIX = "_api-closed-"
 API_SPEND_NAME = "_api-spend.jsonl"  # append-only ledger, written only by api-spend-record
 API_SDK_MODULE = "claude_agent_sdk"
-DEVQ_API_MONTHLY_CAP_USD = 60
+# devq-bapi S0: the shared cap counts the last 31 days (any credit cycle of 28-31 days stays at or below it), not
+# the KST calendar month. Judge, Builder and probe spend count together.
+DEVQ_API_WINDOW_CAP_USD = 90
+DEVQ_API_WINDOW_DAYS = 31
 DEVQ_API_MIN_REMAINING_USD = 3
 JUDGE_MAX_BUDGET_USD = 8
+# devq-bapi B1: the Builder may run on API credits too, from its own switch file (HEAD only, same checks as the
+# Judge file) and only while the window still holds one Builder, the same run's Judge and the floor.
+API_BUILDER_ROUTE_REL = "docs/claude/devq-api-builder-route.json"
+API_BUILDER_ROUTE_KEYS = ("approved_kst", "approved_ref", "builder_enabled")
+BUILDER_MAX_BUDGET_USD = 12
+PROBE_MAX_BUDGET_USD = 1
+PROBE_ID = "devq-api-probe"  # ledger id of tools/devq-api-probe.ps1 (attempt 0, no run folder)
+API_SPEND_ROLES = ("judge", "builder", "probe")  # a ledger line without "role" is a judge line
+BUILDER_CONTINUE_MIN_TURNS = 10
+BUILDER_CONTINUE_MIN_MINUTES = 10
+# continue-N.md (proposal section 2 item 8, verbatim), followed by the attempt's original prompt line.
+BUILDER_CONTINUE_TEXT = ("앞 실행이 비용 상한에서 멈췄다. 같은 worktree에서 builder-rules와 작업 지시문을 다시 읽고, "
+                         "git status·git diff로 한 일을 확인한 뒤 남은 일만 끝내라. 처음부터 다시 하지 마라.")
 API_CLOSE_STATUSES = (401, 403, 429)
 API_CLOSE_WORDS = ("credit", "limit")  # with HTTP 400, matched case-insensitively in result and subtype
 # Never passed to a test run (test_env); dev-run.ps1 also removes them from its own process at start.
@@ -1433,6 +1451,10 @@ def kst_month(moment=None):
     return (moment or kst_now()).astimezone(KST).strftime("%Y-%m")
 
 
+def kst_day(moment=None):
+    return (moment or kst_now()).astimezone(KST).strftime("%Y-%m-%d")
+
+
 def is_usd(value):
     return (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
             and value >= 0)
@@ -1451,6 +1473,28 @@ def read_route_config(repo):
         return False, "config_invalid"
     if data["judge_enabled"] is not True:
         return False, "disabled"
+    ref, kst = data["approved_ref"], data["approved_kst"]
+    if not (isinstance(ref, str) and API_APPROVED_REF_RE.fullmatch(ref)
+            and isinstance(kst, str) and API_APPROVED_KST_RE.fullmatch(kst)):
+        return False, "config_invalid"
+    return True, "ok"
+
+
+def read_builder_route_config(repo):
+    """(enabled, reason) from docs/claude/devq-api-builder-route.json in the HEAD commit (devq-bapi). The same checks
+    as the Judge file: exact key set, a bool switch, the approval record formats; missing or off = builder_disabled."""
+    code, raw = git(repo, "show", "HEAD:%s" % API_BUILDER_ROUTE_REL, check=False)
+    if code != 0:
+        return False, "builder_disabled"
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return False, "config_invalid"
+    if (not isinstance(data, dict) or sorted(data) != sorted(API_BUILDER_ROUTE_KEYS)
+            or not isinstance(data["builder_enabled"], bool)):
+        return False, "config_invalid"
+    if data["builder_enabled"] is not True:
+        return False, "builder_disabled"
     ref, kst = data["approved_ref"], data["approved_kst"]
     if not (isinstance(ref, str) and API_APPROVED_REF_RE.fullmatch(ref)
             and isinstance(kst, str) and API_APPROVED_KST_RE.fullmatch(kst)):
@@ -1480,60 +1524,95 @@ def read_spend_entries(path):
         if (not isinstance(entry, dict) or entry.get("kind") not in ("reserve", "actual")
                 or not isinstance(entry.get("id"), str) or not is_usd(entry.get("usd"))
                 or isinstance(entry.get("attempt"), bool) or not isinstance(entry.get("attempt"), int)
-                or not isinstance(entry.get("kst"), str)):
+                or not isinstance(entry.get("kst"), str)
+                or entry.get("role", "judge") not in API_SPEND_ROLES):
             raise ValueError("ledger_entry")
         moment = datetime.datetime.fromisoformat(entry["kst"])
         if moment.tzinfo is None:
             raise ValueError("ledger_kst")
-        entries.append(dict(entry, month=kst_month(moment)))
+        entries.append(dict(entry, month=kst_month(moment), moment=moment, role=entry.get("role", "judge")))
     return entries
 
 
-def month_spend(entries, month):
-    """USD counted for the KST month: one slot per reserve, closed by the next actual of the same (id, attempt);
-    a closed slot counts its actual, an open one (no envelope, e.g. timeout) its reserve. A slot belongs to the
-    month of its reserve (an actual without a reserve counts in its own month)."""
+def spend_slots(entries):
+    """One slot per reserve, closed by the next actual of the same (id, attempt, role) (devq-bapi: a line without
+    role is a judge line); an actual without an open reserve is a slot of its own. A closed slot counts its actual,
+    an open one (no envelope, e.g. timeout) its reserve. Each slot keeps the time of its reserve (else its actual)."""
     slots, open_slots = [], {}
     for entry in entries:
-        key = (entry["id"], entry["attempt"])
+        key = (entry["id"], entry["attempt"], entry.get("role", "judge"))
         if entry["kind"] == "reserve":
-            slot = {"month": entry["month"], "reserve": float(entry["usd"]), "actual": None}
+            slot = {"moment": entry["moment"], "reserve": float(entry["usd"]), "actual": None}
             slots.append(slot)
             open_slots.setdefault(key, []).append(slot)
         elif open_slots.get(key):
             open_slots[key].pop()["actual"] = float(entry["usd"])
         else:
-            slots.append({"month": entry["month"], "reserve": None, "actual": float(entry["usd"])})
-    return sum(s["actual"] if s["actual"] is not None else s["reserve"] for s in slots if s["month"] == month)
+            slots.append({"moment": entry["moment"], "reserve": None, "actual": float(entry["usd"])})
+    return slots
+
+
+def window_spend(entries, now=None):
+    """USD counted for the last DEVQ_API_WINDOW_DAYS days (S0): slots whose time is at or after now - 31 days."""
+    since = (now or kst_now()) - datetime.timedelta(days=DEVQ_API_WINDOW_DAYS)
+    return sum(s["actual"] if s["actual"] is not None else s["reserve"] for s in spend_slots(entries)
+               if s["moment"] >= since)
+
+
+def api_common_gate(root, key_present, now):
+    """(reason, remaining) for the conditions every api route shares (Judge, Builder, probe): off file, a closure
+    marker for today (or an old one for this month), the key, the SDK and a readable ledger. reason None = open."""
+    if (root / API_OFF_NAME).exists():
+        return "off_file", None
+    if (root / (API_CLOSED_PREFIX + kst_day(now))).exists():
+        return "closed_today", None
+    if (root / (API_CLOSED_PREFIX + kst_month(now))).exists():
+        return "closed_month", None
+    if key_present != "yes":
+        return "no_key", None
+    if not sdk_available():
+        return "no_sdk", None
+    try:
+        spent = window_spend(read_spend_entries(root / API_SPEND_NAME), now)
+    except (OSError, ValueError, UnicodeDecodeError, KeyError, TypeError):
+        return "cap", None
+    return None, DEVQ_API_WINDOW_CAP_USD - spent
 
 
 def pick_route(run_dir, role, key_present, now=None):
-    """(route, reason, budget) for one Judge start. route is "api" only when every condition holds."""
-    if role != "judge":
-        return "subscription", "builder_stage1", None
+    """(route, reason, budget) for one Judge or Builder start. route is "api" only when every condition holds."""
+    now = now or kst_now()
     run = load_run(run_dir)
-    enabled, why = read_route_config(run["repo"])
+    if role == "builder":
+        enabled, why = read_builder_route_config(run["repo"])
+    else:
+        enabled, why = read_route_config(run["repo"])
     if not enabled:
         return "subscription", why, None
-    root = api_runs_root(run_dir)
-    month = kst_month(now)
-    if (root / API_OFF_NAME).exists():
-        return "subscription", "off_file", None
-    if (root / (API_CLOSED_PREFIX + month)).exists():
-        return "subscription", "closed_month", None
-    if key_present != "yes":
-        return "subscription", "no_key", None
-    if not sdk_available():
-        return "subscription", "no_sdk", None
-    try:
-        spent = month_spend(read_spend_entries(root / API_SPEND_NAME), month)
-    except (OSError, ValueError, UnicodeDecodeError, KeyError, TypeError):
-        return "subscription", "cap", None
-    remaining = DEVQ_API_MONTHLY_CAP_USD - spent
+    reason, remaining = api_common_gate(api_runs_root(run_dir), key_present, now)
+    if reason:
+        return "subscription", reason, None
     if remaining < DEVQ_API_MIN_REMAINING_USD:
         return "subscription", "cap", None
+    if role == "builder":
+        # One Builder, the same run's Judge and the floor must still fit; the Builder budget is fixed.
+        if remaining < BUILDER_MAX_BUDGET_USD + JUDGE_MAX_BUDGET_USD + DEVQ_API_MIN_REMAINING_USD:
+            return "subscription", "builder_reserve", None
+        return "api", "ok", float(BUILDER_MAX_BUDGET_USD)
     budget = math.floor(min(JUDGE_MAX_BUDGET_USD, remaining) * 100) / 100
     return "api", "ok", budget
+
+
+def probe_gate(repo, key_present, now=None):
+    """(reason, budget) for tools/devq-api-probe.ps1: the shared conditions and room for one probe plus the floor.
+    The switch files are not read (the probe runs before the Builder switch is turned on)."""
+    now = now or kst_now()
+    reason, remaining = api_common_gate(runs_root(repo), key_present, now)
+    if reason:
+        return reason, None
+    if remaining < PROBE_MAX_BUDGET_USD + DEVQ_API_MIN_REMAINING_USD:
+        return "cap", None
+    return None, float(PROBE_MAX_BUDGET_USD)
 
 
 def envelope_cost(run_dir, attempt):
@@ -1596,6 +1675,162 @@ def judge_routes(run_dir, attempts):
             continue
         routes.append({"attempt": attempt, "route": route})
     return routes
+
+
+# ------------------------------------------------------------------------ devq-bapi Builder route (B1)
+
+def api_file_cost(path):
+    """total_cost_usd of one api envelope file (route api), or None."""
+    path = Path(path)
+    if not path.is_file():
+        return None
+    try:
+        envelope = json.loads(path.read_bytes().decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if isinstance(envelope, dict) and envelope.get("route") == "api" and is_usd(envelope.get("total_cost_usd")):
+        return float(envelope["total_cost_usd"])
+    return None
+
+
+def builder_envelope_cost(run_dir, attempt):
+    """total_cost_usd of the attempt's api Builder envelope: builder-N.api.json after a fallback or continue (the
+    subscription run then owns builder-N.json), else builder-N.json."""
+    run_dir = Path(run_dir)
+    api_path = run_dir / ("builder-%d.api.json" % attempt)
+    if api_path.is_file():
+        return api_file_cost(api_path)
+    return api_file_cost(run_dir / ("builder-%d.json" % attempt))
+
+
+def builder_attempts(run_dir):
+    """Builder attempts that left an envelope (builder-N.json or builder-N.api.json)."""
+    found = set()
+    for path in Path(run_dir).glob("builder-*.json"):
+        match = re.fullmatch(r"builder-(\d+)(?:\.api)?\.json", path.name)
+        if match:
+            found.add(int(match.group(1)))
+    return sorted(found)
+
+
+def builder_routes(run_dir, attempts):
+    """[{attempt, route}] per Builder attempt: continue (continue-N.md was written), fallback (the api envelope was
+    kept as builder-N.api.json and the subscription ran again), api (builder-N.json says route api) or
+    subscription."""
+    run_dir = Path(run_dir)
+    routes = []
+    for attempt in attempts:
+        main_path = run_dir / ("builder-%d.json" % attempt)
+        if (run_dir / ("continue-%d.md" % attempt)).is_file():
+            route = "continue"
+        elif (run_dir / ("builder-%d.api.json" % attempt)).is_file():
+            route = "fallback"
+        elif main_path.is_file():
+            try:
+                envelope = json.loads(main_path.read_bytes().decode("utf-8"))
+            except (OSError, ValueError, UnicodeDecodeError):
+                envelope = None
+            route = "api" if isinstance(envelope, dict) and envelope.get("route") == "api" else "subscription"
+        else:
+            continue
+        routes.append({"attempt": attempt, "route": route})
+    return routes
+
+
+def is_refusal(envelope):
+    """An auth, credit or limit refusal (401, 403, 429, or 400 with credit or limit in the text) closes the KST day."""
+    status = envelope.get("api_error_status")
+    if isinstance(status, bool) or not isinstance(status, int):
+        status = None
+    words = " ".join(v for v in (envelope.get("result"), envelope.get("subtype")) if isinstance(v, str)).lower()
+    return status in API_CLOSE_STATUSES or (status == 400 and any(word in words for word in API_CLOSE_WORDS)), status
+
+
+def write_closed_today(run_dir, attempt, status):
+    day = kst_day()
+    write_json(api_runs_root(run_dir) / (API_CLOSED_PREFIX + day),
+               {"kst": kst_now().isoformat(timespec="seconds"), "id": Path(run_dir).resolve().name,
+                "attempt": attempt, "api_error_status": status})
+    return day
+
+
+def write_route_off(run_dir, attempt, reason):
+    """_api-route-off: every later Judge and Builder start takes the subscription until the user removes it."""
+    write_json(api_runs_root(run_dir) / API_OFF_NAME,
+               {"kst": kst_now().isoformat(timespec="seconds"), "id": Path(run_dir).resolve().name,
+                "attempt": attempt, "reason": reason})
+
+
+def registered_worktree(run):
+    """The run's worktree folder when git lists it on branch worktree-<id>, else None."""
+    wt = Path(run["worktree"])
+    if not wt.is_dir():
+        return None
+    for entry in list_worktrees(run["repo"]):
+        if same_path(entry["path"], wt) and entry.get("branch") == "refs/heads/" + run["branch"]:
+            return wt
+    return None
+
+
+def main_changed_since_snapshot(run_dir, run):
+    """True when the main checkout shows a new tracked status line or a changed watched file since main-before.json
+    (taken right before Builder attempt 1). No snapshot counts as changed (fail closed)."""
+    before_path = Path(run_dir) / MAIN_BEFORE_JSON
+    if not before_path.is_file():
+        return True
+    new_lines, changed = compare_main(read_json(before_path), main_snapshot(run["repo"]), False)
+    return bool(new_lines or changed)
+
+
+def original_prompt_line(task_id, attempt):
+    """The prompt line dev-run gives the Builder of this attempt (attempt 2 = the fix pass)."""
+    if attempt == 1:
+        return "Read tools/dev_pipeline/builder-rules.md and docs/claude/%s-builder-prompt.md, then follow them exactly." \
+            % task_id
+    return "Read workspace/outputs/dev-runs/%s/fix-%d.md and follow it exactly." % (task_id, attempt - 1)
+
+
+def continue_limits(block_turns, api_turns, block_minutes, started, now=None):
+    """(turns, minutes) for the subscription run that continues a stopped api Builder: what is left of the
+    attempt's own block, but never less than 10 turns or 10 minutes."""
+    used_turns = api_turns if isinstance(api_turns, int) and not isinstance(api_turns, bool) and api_turns > 0 else 0
+    elapsed = ((now or kst_now()) - started).total_seconds() / 60.0
+    elapsed = int(math.ceil(elapsed)) if elapsed > 0 else 0
+    return (max(BUILDER_CONTINUE_MIN_TURNS, block_turns - used_turns),
+            max(BUILDER_CONTINUE_MIN_MINUTES, block_minutes - elapsed))
+
+
+def builder_after_decision(envelope, worktree_present, worktree_dirty, attempt, main_changed):
+    """(action, reason, close) for an api Builder envelope (devq-bapi item 8). action is stop_key, stop_worktree,
+    fallback, continue or ok; close = write today's closure marker. The Judge's fallback_decision is not used: a
+    Builder refusal closes the day whatever the turns, and work already done is continued, never thrown away."""
+    if not isinstance(envelope, dict) or envelope.get("route") != "api":
+        return "stop_key", "no_envelope", False
+    hits = envelope.get("key_hits")
+    if isinstance(hits, bool) or not isinstance(hits, int):
+        return "stop_key", "key_hits_unknown", False
+    if hits > 0:
+        return "stop_key", "key_value hits=%d" % hits, False
+    turns = envelope.get("num_turns")
+    if isinstance(turns, bool) or not isinstance(turns, int):
+        turns = None
+    if attempt == 1 and not worktree_present and (turns is None or turns >= 1 or main_changed):
+        return "stop_worktree", "no_worktree:turns=%s" % ("none" if turns is None else turns), False
+    close, status = is_refusal(envelope)
+    is_error = envelope.get("is_error") is not False
+    early = turns is not None and turns <= 1
+    status_text = "none" if status is None else status
+    if is_error and early and (not worktree_present or not worktree_dirty):
+        return "fallback", "pre_work_error:status=%s:turns=%d" % (status_text, turns), close
+    if envelope.get("subtype") == "error_max_budget_usd":
+        return "continue", "max_budget", close
+    if is_error and early and worktree_dirty:
+        return "continue", "early_error_with_changes:status=%s:turns=%d" % (status_text, turns), close
+    if close:
+        return "continue", "refused_while_working:status=%s" % status_text, close
+    if is_error:
+        return "ok", "error_after_work", close
+    return "ok", "ok", close
 
 
 def safe_worktree_folder(wt, task_id):
@@ -2099,31 +2334,48 @@ def cmd_pick_route(args):
 
 
 def cmd_api_spend_record(args):
-    """devq-api: append one ledger line. reserve needs --usd (the budget pick-route gave); actual takes --usd or,
-    without it, total_cost_usd of the attempt's api envelope (none -> nothing written, the reserve keeps counting)."""
-    run_dir = Path(args.run_dir)
-    task_id = run_dir.resolve().name
+    """devq-api: append one ledger line. reserve needs --usd (the budget pick-route or probe-gate gave); actual takes
+    --usd or, without it, total_cost_usd of the attempt's api envelope (judge: judge-N, builder: builder-N, probe: the
+    --envelope file; none -> nothing written, the reserve keeps counting). devq-bapi: --role (default judge) is kept
+    on the line; the probe has no run folder and passes --repo (main checkout), --id devq-api-probe and --attempt 0."""
+    role = args.role
+    if role == "probe":
+        if args.run_dir or not args.repo or args.id != PROBE_ID or args.attempt != 0:
+            raise Stop("STOP_API_SPEND", "probe_arguments")
+        task_id, ledger_root = PROBE_ID, runs_root(args.repo)
+    else:
+        if not args.run_dir or args.repo or args.id or args.envelope or args.attempt not in (1, 2):
+            raise Stop("STOP_API_SPEND", "run_arguments")
+        run_dir = Path(args.run_dir)
+        task_id = run_dir.resolve().name
+        ledger_root = api_runs_root(run_dir)
     if not ID_RE.match(task_id):
         raise Stop("STOP_API_SPEND", "run_dir_name")
     usd = args.usd
     if usd is None and args.kind == "actual":
-        usd = envelope_cost(run_dir, args.attempt)
+        if role == "probe":
+            usd = api_file_cost(args.envelope) if args.envelope else None
+        elif role == "builder":
+            usd = builder_envelope_cost(run_dir, args.attempt)
+        else:
+            usd = envelope_cost(run_dir, args.attempt)
         if usd is None:
             return emit("API_SPEND SKIP kind=actual reason=no_cost", 1)
     if not is_usd(usd):
         raise Stop("STOP_API_SPEND", "usd")
     entry = {"kst": kst_now().isoformat(timespec="seconds"), "id": task_id, "attempt": args.attempt,
-             "kind": args.kind, "usd": float(usd)}
-    ledger = api_runs_root(run_dir) / API_SPEND_NAME
-    with open(ledger, "a", encoding="utf-8", newline="\n") as handle:
+             "kind": args.kind, "usd": float(usd), "role": role}
+    ledger_root.mkdir(parents=True, exist_ok=True)
+    with open(ledger_root / API_SPEND_NAME, "a", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps(entry, sort_keys=True) + "\n")
-    return emit("API_SPEND OK kind=%s attempt=%d usd=%.4f" % (args.kind, args.attempt, usd), 0)
+    note = "" if role == "judge" else " role=%s" % role  # the Judge line stays as before
+    return emit("API_SPEND OK kind=%s attempt=%d usd=%.4f%s" % (args.kind, args.attempt, usd, note), 0)
 
 
 def cmd_route_fallback(args):
     """devq-api: FALLBACK yes|no reason=... for the api envelope judge-N.json. On yes the envelope is kept as
     judge-N.api.json (dev-run then runs the subscription Judge once for the same attempt) and an auth, credit or
-    limit refusal writes _api-closed-<KST YYYY-MM>."""
+    limit refusal writes _api-closed-<KST YYYY-MM-DD> (devq-bapi: that KST day, no longer the month)."""
     run_dir = Path(args.run_dir)
     path = run_dir / ("judge-%d.json" % args.attempt)
     try:
@@ -2135,15 +2387,71 @@ def cmd_route_fallback(args):
         return emit("FALLBACK no reason=%s" % reason, 1)
     closed = "no"
     if close:
-        closed = kst_month()
-        marker = api_runs_root(run_dir) / (API_CLOSED_PREFIX + closed)
         status = envelope.get("api_error_status")
         if isinstance(status, bool) or not isinstance(status, int):
             status = None
-        write_json(marker, {"kst": kst_now().isoformat(timespec="seconds"), "id": run_dir.resolve().name,
-                            "attempt": args.attempt, "api_error_status": status})
+        closed = write_closed_today(run_dir, args.attempt, status)
     os.replace(path, run_dir / ("judge-%d.api.json" % args.attempt))
     return emit("FALLBACK yes reason=%s closed=%s" % (reason, closed), 0)
+
+
+def cmd_probe_gate(args):
+    """devq-bapi: PROBE_GATE ok budget=1.00 (exit 0) or PROBE_GATE closed reason=<why> (exit 1) for the probe."""
+    reason, budget = probe_gate(args.repo, args.key_present)
+    if reason:
+        return emit("PROBE_GATE closed reason=%s" % reason, 1)
+    return emit("PROBE_GATE ok budget=%.2f" % budget, 0)
+
+
+def cmd_builder_after(args):
+    """devq-bapi: one line BUILDER_AFTER ok|fallback|continue|stop_worktree|stop_key reason=... after an api Builder
+    (builder-N.json). fallback and continue keep the api envelope as builder-N.api.json so the subscription run that
+    follows writes builder-N.json as before; continue also writes continue-N.md in the run folder and the worktree
+    copy and gives the turns and minutes left. stop_* write _api-route-off (every later run takes the
+    subscription). A refusal writes today's closure marker whatever the turns."""
+    run_dir = Path(args.run_dir)
+    run = load_run(run_dir)
+    attempt = args.attempt
+    path = run_dir / ("builder-%d.json" % attempt)
+    try:
+        envelope = json.loads(path.read_bytes().decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        envelope = None
+    wt = registered_worktree(run)
+    dirty = False
+    if wt is not None:
+        dirty = bool(git(wt, "status", "--porcelain")[1].strip())
+    main_changed = False
+    if attempt == 1 and wt is None and isinstance(envelope, dict) and envelope.get("num_turns") == 0:
+        main_changed = main_changed_since_snapshot(run_dir, run)
+    action, reason, close = builder_after_decision(envelope, wt is not None, dirty, attempt, main_changed)
+    if action == "continue" and wt is None:
+        action, reason, close = "stop_worktree", "continue_without_worktree", close
+    closed = "no"
+    if close:
+        status = envelope.get("api_error_status")
+        if isinstance(status, bool) or not isinstance(status, int):
+            status = None
+        closed = write_closed_today(run_dir, attempt, status)
+    if action in ("stop_key", "stop_worktree"):
+        write_route_off(run_dir, attempt, action)
+        return emit("BUILDER_AFTER %s reason=%s" % (action, reason), 2)
+    if action == "ok":
+        return emit("BUILDER_AFTER ok reason=%s closed=%s" % (reason, closed), 0)
+    os.replace(path, run_dir / ("builder-%d.api.json" % attempt))
+    if action == "fallback":
+        return emit("BUILDER_AFTER fallback reason=%s closed=%s" % (reason, closed), 0)
+    started = datetime.datetime.fromisoformat(args.started)
+    if started.tzinfo is None:
+        raise Stop("STOP_BUILDER_AFTER", "started_without_offset")
+    turns, minutes = continue_limits(args.turns, envelope.get("num_turns"), args.timeout_min, started)
+    name = "continue-%d.md" % attempt
+    text = "\n".join(["# Continue Builder attempt %d for dev-run %s" % (attempt, run["id"]), "",
+                      BUILDER_CONTINUE_TEXT, "", "Original prompt line of this attempt:", "",
+                      original_prompt_line(run["id"], attempt), ""])
+    write_text_crlf(run_dir / name, text)
+    write_into(safe_worktree_folder(wt, run["id"]), name, (run_dir / name).read_bytes())
+    return emit("BUILDER_AFTER continue turns=%d timeout=%d reason=%s closed=%s" % (turns, minutes, reason, closed), 0)
 
 
 def cmd_fix_prep(args):
@@ -2323,6 +2631,8 @@ def cmd_write_result(args):
         "started_utc": run["started_utc"], "finished_utc": utc_now(),
         "next": next_hint(run["id"], status),
         "judge_routes": judge_routes(run_dir, attempts),  # devq-api: api | subscription | fallback per attempt
+        # devq-bapi: api | subscription | fallback | continue per Builder attempt that left an envelope
+        "builder_routes": builder_routes(run_dir, builder_attempts(run_dir)),
     }
     if (run_dir / BASELINE_CLEANUP_JSON).is_file():
         result["baseline_cleanup"] = read_json(run_dir / BASELINE_CLEANUP_JSON)
@@ -2613,12 +2923,21 @@ def build_parser():
     p = sub.add_parser("pick-route"); p.add_argument("--run-dir", required=True)
     p.add_argument("--role", choices=("judge", "builder"), required=True)
     p.add_argument("--key-present", choices=("yes", "no"), default="no"); p.set_defaults(func=cmd_pick_route, kw="ROUTE")
-    p = sub.add_parser("api-spend-record"); p.add_argument("--run-dir", required=True)
-    p.add_argument("--attempt", type=int, choices=(1, 2), required=True)
+    p = sub.add_parser("api-spend-record"); p.add_argument("--run-dir")
+    p.add_argument("--attempt", type=int, choices=(0, 1, 2), required=True)
     p.add_argument("--kind", choices=("reserve", "actual"), required=True); p.add_argument("--usd", type=float)
+    p.add_argument("--role", choices=API_SPEND_ROLES, default="judge")  # devq-bapi
+    p.add_argument("--repo"); p.add_argument("--id"); p.add_argument("--envelope")  # probe only (no run folder)
     p.set_defaults(func=cmd_api_spend_record, kw="API_SPEND")
     p = sub.add_parser("route-fallback"); p.add_argument("--run-dir", required=True)
     p.add_argument("--attempt", type=int, choices=(1, 2), required=True); p.set_defaults(func=cmd_route_fallback, kw="FALLBACK")
+    # devq-bapi (Builder on API credits, probe)
+    p = sub.add_parser("builder-after"); p.add_argument("--run-dir", required=True)
+    p.add_argument("--attempt", type=int, choices=(1, 2), required=True)
+    p.add_argument("--turns", type=int, required=True); p.add_argument("--timeout-min", type=int, required=True)
+    p.add_argument("--started", required=True); p.set_defaults(func=cmd_builder_after, kw="BUILDER_AFTER")
+    p = sub.add_parser("probe-gate"); p.add_argument("--repo", required=True)
+    p.add_argument("--key-present", choices=("yes", "no"), default="no"); p.set_defaults(func=cmd_probe_gate, kw="PROBE_GATE")
     return parser
 
 
