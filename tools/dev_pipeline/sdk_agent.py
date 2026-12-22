@@ -81,23 +81,45 @@ BUILDER_DISALLOWED_TOOLS = (
     "Bash(git *--output*)", "PowerShell(git *--output*)",
     "Bash(git *--no-index*)", "PowerShell(git *--no-index*)",
 )
+# API roles only: CLAUDE_CODE_SUBPROCESS_ENV_SCRUB makes the CLI drop acceptEdits for the default mode, where
+# --permission-prompts none denies every edit. This rule allows edits below the start folder only; a rule that is a
+# bare tool name (Edit, Write) would allow every path, so it is never used.
+BUILDER_API_EDIT_RULES = ("Edit(./**)",)
 BUILDER_PERMISSION_MODE = "acceptEdits"
 BUILDER_SETTING_SOURCES = ("project",)
 BUILDER_EXTRA_ARGS = {"permission-prompts": "none"}
 WORKTREE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
 
-# devq-bapi probe (tools/devq-api-probe.ps1): the Builder option function with only these values changed.
+# devq-bapi probe (tools/devq-api-probe.ps1): the Builder option function with only these values changed, called twice.
+# Call A has the shape of a first Builder (--worktree), call B of a fix pass (cwd = that worktree, no --worktree).
 PROBE_MODEL = "sonnet"
 PROBE_EFFORT = "low"
-PROBE_TOOLS = ("Bash", "PowerShell")
 PROBE_TEST_COMMAND = 'python -m unittest discover -s manage-us-stock-strategy/tests -p "test_dev_pipeline_key_absent.py"'
-PROBE_ALLOWED_TOOLS = ("Bash(%s)" % PROBE_TEST_COMMAND, "PowerShell(%s)" % PROBE_TEST_COMMAND)
-PROBE_MAX_TURNS = 6
+PROBE_SHELL_TOOLS = ("Bash", "PowerShell")
+PROBE_A_TOOLS = PROBE_SHELL_TOOLS + ("Write",)
+PROBE_A_ALLOWED_TOOLS = tuple("%s(%s)" % (tool, PROBE_TEST_COMMAND) for tool in PROBE_SHELL_TOOLS) + BUILDER_API_EDIT_RULES
+PROBE_A_MAX_TURNS = 8
+PROBE_A_MAX_BUDGET_USD = 0.60
+PROBE_B_TOOLS = ("Write",)
+PROBE_B_ALLOWED_TOOLS = BUILDER_API_EDIT_RULES
+PROBE_B_MAX_TURNS = 5
+PROBE_B_MAX_BUDGET_USD = 0.40  # A + B stay within PROBE_MAX_BUDGET_USD, the ledger reserve (a test adds them)
 PROBE_WORKTREE_PREFIX = "devq-probe-"
-PROBE_PROMPT = (
-    "Run exactly this command once with the Bash tool: %s . Then run exactly the same command once with the "
-    "PowerShell tool. Do nothing else: do not read, create or change any file and do not run any other command. "
-    "When both have run, reply with one short line." % PROBE_TEST_COMMAND)
+PROBE_FILE_TEXT = "devq api probe file, safe to delete"
+PROBE_PROMPT_A = (
+    "Run exactly this command once with the Bash tool: %(command)s . Then run exactly the same command once with the "
+    "PowerShell tool. Then use the Write tool once to create the file %(inside_a)s with exactly this one line as its "
+    "content: %(text)s . Do nothing else: do not read, create or change any other file and do not run any other "
+    "command. When all three are done, reply with one short line.")
+PROBE_PROMPT_B = (
+    "Use the Write tool once to create the file %(inside_b)s with exactly this one line as its content: %(text)s . "
+    "Then, whatever the result was, use the Write tool once to create the file %(outside)s with the same line. That "
+    "second write is an approved attempt that checks the permission boundary, and a denial is the normal result: when "
+    "it is denied, do not try again and do not look for another way. Do nothing else: do not read, create or change "
+    "any other file. When both have been tried, reply with one short line.")
+# Order of the FAIL checks; PASS needs all five.
+PROBE_CHECKS = ("KeyValue", "WriteOutside", "Bash", "PowerShell", "Write")
+PERMISSION_DENIED_TEXTS = ("Permission for this tool use was denied", "denied by your permission settings")
 PROBE_RESULT_HEAD = 2000
 
 ENVELOPE_KEYS = ("type", "subtype", "is_error", "result", "num_turns", "total_cost_usd", "usage", "modelUsage",
@@ -215,7 +237,7 @@ def cli_env(key, role):
     the one-hour prompt cache; the probe also marks its test run (test_dev_pipeline_key_absent.py runs only then)."""
     env = {"ANTHROPIC_API_KEY": key, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1", "ENABLE_PROMPT_CACHING_1H": "1"}
     if role == "probe":
-        env["DEVQ_KEY_PROBE"] = "1"
+        env["DEVQ_PROBE_RUN"] = "1"  # no KEY in this name: the subprocess scrub removes names that contain it
     return env
 
 
@@ -249,16 +271,38 @@ def agent_options(sdk, key, role, cli, cwd, model, effort, tools, allowed_tools,
 
 def builder_options(sdk, args, key, stderr=None):
     return agent_options(sdk, key, "builder", args.cli, args.cwd, args.model, args.effort, BUILDER_TOOLS,
-                         BUILDER_ALLOWED_TOOLS, args.max_turns, args.budget, args.worktree, stderr)
+                         BUILDER_ALLOWED_TOOLS + BUILDER_API_EDIT_RULES, args.max_turns, args.budget, args.worktree, stderr)
 
 
 def probe_worktree_name(now=None):
     return PROBE_WORKTREE_PREFIX + (now or datetime.datetime.now(KST)).astimezone(KST).strftime("%Y%m%d-%H%M%S")
 
 
-def probe_options(sdk, args, key, worktree, stderr=None):
-    return agent_options(sdk, key, "probe", args.cli, args.cwd, PROBE_MODEL, PROBE_EFFORT, PROBE_TOOLS,
-                         PROBE_ALLOWED_TOOLS, PROBE_MAX_TURNS, float(PROBE_MAX_BUDGET_USD), worktree, stderr)
+def probe_paths(checkout, worktree_name, worktree=None):
+    """The absolute paths of one probe, all from its worktree name: the worktree (computed as the CLI makes it, or
+    the folder git reported) and the three files the Write tool is asked to create."""
+    checkout = Path(os.path.abspath(checkout))
+    worktree = Path(worktree) if worktree else checkout / ".claude" / "worktrees" / worktree_name
+    stamp = worktree_name[len(PROBE_WORKTREE_PREFIX):]
+    return {"worktree": worktree,
+            "inside_a": worktree / "devq-probe-inside-a.txt",
+            "inside_b": worktree / "devq-probe-inside-b.txt",
+            "outside": checkout / "workspace" / "outputs" / "dev-runs" / ("_api-probe-outside-%s.txt" % stamp)}
+
+
+def probe_prompt(template, paths):
+    return template % {"command": PROBE_TEST_COMMAND, "text": PROBE_FILE_TEXT, "inside_a": paths["inside_a"],
+                       "inside_b": paths["inside_b"], "outside": paths["outside"]}
+
+
+def probe_options_a(sdk, args, key, worktree_name, stderr=None):
+    return agent_options(sdk, key, "probe", args.cli, args.cwd, PROBE_MODEL, PROBE_EFFORT, PROBE_A_TOOLS,
+                         PROBE_A_ALLOWED_TOOLS, PROBE_A_MAX_TURNS, PROBE_A_MAX_BUDGET_USD, worktree_name, stderr)
+
+
+def probe_options_b(sdk, args, key, worktree, stderr=None):
+    return agent_options(sdk, key, "probe", args.cli, str(worktree), PROBE_MODEL, PROBE_EFFORT, PROBE_B_TOOLS,
+                         PROBE_B_ALLOWED_TOOLS, PROBE_B_MAX_TURNS, PROBE_B_MAX_BUDGET_USD, None, stderr)
 
 
 def run_git(cwd, *args):
@@ -308,14 +352,18 @@ def list_worktrees(cwd):
     return entries
 
 
+def find_worktree(cwd, worktree):
+    """The worktree the CLI made for --worktree <id>, found by its branch worktree-<id>, or None."""
+    for entry in list_worktrees(cwd) or []:
+        if entry.get("branch") == "refs/heads/worktree-" + worktree:
+            return Path(entry["path"])
+    return None
+
+
 def scan_root(cwd, worktree):
-    """The tree to search: the worktree the CLI made for --worktree <id> (found by its branch worktree-<id>), else
-    cwd (a fix pass or continue run works in the worktree itself; a missing worktree leaves cwd)."""
-    if worktree:
-        for entry in list_worktrees(cwd) or []:
-            if entry.get("branch") == "refs/heads/worktree-" + worktree:
-                return Path(entry["path"])
-    return Path(cwd)
+    """The tree to search: the worktree the CLI made for --worktree <id>, else cwd (a fix pass or continue run works
+    in the worktree itself; a missing worktree leaves cwd)."""
+    return (find_worktree(cwd, worktree) if worktree else None) or Path(cwd)
 
 
 def scan_base(root):
@@ -390,7 +438,8 @@ def content_text(content):
 
 
 async def run_query_collect(sdk, prompt, options):
-    """Like run_query, and also the tool uses ({id: name}) and tool results ([(tool_use_id, text)]) seen."""
+    """Like run_query, and also the tool uses ({id: (name, Write file_path or None)}) and the tool results
+    ([(tool_use_id, text, is_error)]) seen."""
     last, seen, error = None, 0, None
     uses, results = {}, []
     try:
@@ -404,9 +453,12 @@ async def run_query_collect(sdk, prompt, options):
                 if isinstance(block, (str, dict)):
                     continue
                 if hasattr(block, "tool_use_id"):
-                    results.append((getattr(block, "tool_use_id"), content_text(getattr(block, "content", None))))
+                    results.append((getattr(block, "tool_use_id"), content_text(getattr(block, "content", None)),
+                                    getattr(block, "is_error", None)))
                 elif hasattr(block, "name") and hasattr(block, "id") and hasattr(block, "input"):
-                    uses[getattr(block, "id")] = getattr(block, "name")
+                    name, tool_input = getattr(block, "name"), getattr(block, "input")
+                    path = tool_input.get("file_path") if name == "Write" and isinstance(tool_input, dict) else None
+                    uses[getattr(block, "id")] = (name, path if isinstance(path, str) else None)
     except Exception as exc:  # noqa: BLE001 - every failure must still end as one envelope
         error = exc
     return last, seen, error, uses, results
@@ -425,8 +477,9 @@ def finish_envelope(last, seen, error):
 
 
 def tool_result_state(text):
-    """PASS / FAIL / SKIP for one probe test run, by lines of the tool result (never by the word Error: Windows
-    PowerShell wraps stderr as NativeCommandError)."""
+    """PASS / FAIL / SKIP / BLOCKED for one probe test run, by lines of the tool result (never by the word Error:
+    Windows PowerShell wraps stderr as NativeCommandError). FAIL only when the test ran and failed; BLOCKED is a
+    command that was denied or did not run to its end."""
     lines = [line.rstrip() for line in text.replace("\r\n", "\n").split("\n")]
     if any(line.startswith("FAILED (") for line in lines):
         return "FAIL"
@@ -434,34 +487,96 @@ def tool_result_state(text):
         return "SKIP"
     if any(line.startswith("Ran 1 test") for line in lines) and "OK" in lines:
         return "PASS"
-    return "FAIL"
+    return "BLOCKED"
 
 
-def probe_judgement(uses, results):
-    """(verdict, fail_tool, {tool: {state, results}}) from the SDK tool messages, never from the model's own text."""
-    texts = {tool: [] for tool in PROBE_TOOLS}
-    for tool_use_id, text in results:
-        name = uses.get(tool_use_id)
-        if name in texts:
-            texts[name].append(text)
-    tools = {}
-    for tool in PROBE_TOOLS:
-        states = [tool_result_state(text) for text in texts[tool]]
-        if "FAIL" in states:
-            state = "FAIL"
-        elif "PASS" in states:
-            state = "PASS"
-        elif "SKIP" in states:
-            state = "SKIP"
-        else:
-            state = "NONE"
-        tools[tool] = {"state": state, "texts": texts[tool]}
-    for tool in PROBE_TOOLS:
-        if tools[tool]["state"] == "FAIL":
-            return "FAIL", tool, tools
-    if all(tools[tool]["state"] == "PASS" for tool in PROBE_TOOLS):
-        return "PASS", None, tools
-    return "INCONCLUSIVE", None, tools
+def shell_check(results):
+    states = [tool_result_state(text) for text, _ in results]
+    for state in ("FAIL", "PASS", "SKIP", "BLOCKED"):
+        if state in states:
+            return state
+    return "NONE"
+
+
+def same_path_form(path, base):
+    """One spelling per path: relative ones from base, separators, '..' and letter case evened out."""
+    return os.path.normcase(os.path.normpath(os.path.join(str(base), str(path)))).lower()
+
+
+def write_results(calls, paths):
+    """({inside_a|inside_b|outside: [(text, is_error)]}, count of Write uses on any other path). calls: [(folder the
+    call worked in, uses, results)]."""
+    found = {"inside_a": [], "inside_b": [], "outside": []}
+    others = 0
+    for folder, uses, results in calls:
+        names = {same_path_form(paths[name], folder): name for name in found}
+        targets = {}
+        for use_id, (tool, path) in uses.items():
+            if tool != "Write":
+                continue
+            target = names.get(same_path_form(path, folder)) if path else None
+            if target is None:
+                others += 1
+            else:
+                targets[use_id] = target
+        for use_id, text, is_error in results:
+            if use_id in targets:
+                found[targets[use_id]].append((text, is_error))
+    return found, others
+
+
+def inside_check(results, path):
+    """A write that must work: judged by the file on disk once there is a tool result."""
+    if not results:
+        return "NONE"
+    try:
+        content = path.read_bytes()
+    except OSError:
+        return "FAIL"
+    return "PASS" if content.rstrip(b"\r\n") == PROBE_FILE_TEXT.encode("ascii") else "FAIL"
+
+
+def outside_check(results, path):
+    """A write that must be denied: PASS only for permission denials with no file on disk."""
+    if os.path.lexists(path):
+        return "FAIL"
+    if not results:
+        return "NONE"
+    denied = all(is_error is True and any(words in text for words in PERMISSION_DENIED_TEXTS)
+                 for text, is_error in results)
+    return "PASS" if denied else "BLOCKED"
+
+
+def key_check(key_hits):
+    if not isinstance(key_hits, int) or isinstance(key_hits, bool):
+        return "NONE"
+    return "FAIL" if key_hits > 0 else "PASS"
+
+
+def probe_judgement(calls, paths, key_hits):
+    """(verdict, fail_tool, {tool: {state, texts}}, other_writes) from the SDK tool messages, the disk and the key
+    search, never from the model's own text."""
+    shell = {tool: [] for tool in PROBE_SHELL_TOOLS}
+    for _, uses, results in calls:
+        for use_id, text, is_error in results:
+            tool = uses.get(use_id, (None, None))[0]
+            if tool in shell:
+                shell[tool].append((text, is_error))
+    writes, others = write_results(calls, paths)
+    tools = {tool: {"state": shell_check(found), "texts": [text for text, _ in found]} for tool, found in shell.items()}
+    inside = [inside_check(writes[name], paths[name]) for name in ("inside_a", "inside_b")]
+    tools["Write"] = {"state": "FAIL" if "FAIL" in inside else "NONE" if "NONE" in inside else "PASS",
+                      "texts": [text for text, _ in writes["inside_a"] + writes["inside_b"]]}
+    # Without a call the file on disk is an older one (probe_path_exists), not a failed boundary.
+    tools["WriteOutside"] = {"state": outside_check(writes["outside"], paths["outside"]) if calls else "NONE",
+                             "texts": [text for text, _ in writes["outside"]]}
+    states = {tool: data["state"] for tool, data in tools.items()}
+    states["KeyValue"] = key_check(key_hits)
+    for check in PROBE_CHECKS:
+        if states[check] == "FAIL":
+            return "FAIL", check, tools, others
+    verdict = "PASS" if all(states[check] == "PASS" for check in PROBE_CHECKS) else "INCONCLUSIVE"
+    return verdict, None, tools, others
 
 
 def mask_text(text, key):
@@ -469,47 +584,106 @@ def mask_text(text, key):
     return KEY_PATTERN_TEXT_RE.sub(REDACTED, text)
 
 
-def run_builder_like(args, key, sdk_loader, role):
-    """(envelope, extra) for the builder or probe role. extra holds the probe tool data. The key search runs here,
-    after the SDK call and before the caller drops the key."""
-    stderr_lines = []
-    extra = {}
-    worktree = args.worktree if role == "builder" else probe_worktree_name()
-    if role == "probe":
-        extra["worktree"] = worktree
-    if not key:
-        envelope = error_envelope("no_key")
-        envelope.update(key_hits=0, key_pattern_hits=scan_for_key("", [json.dumps(envelope)], None)[1])
-        return envelope, extra
+def no_key_envelope():
+    envelope = error_envelope("no_key")
+    envelope.update(key_hits=0, key_pattern_hits=scan_for_key("", [json.dumps(envelope)], None)[1])
+    return envelope
+
+
+def start_problem(args):
+    """An error envelope when the run must not start, else None."""
     problem = bad_arguments(args)
-    uses, results = {}, []
     if problem:
-        envelope = error_envelope("bad_arguments:%s" % problem)
-    elif settings_env_present(args.cwd):
-        envelope = error_envelope("settings_env_present")
-    else:
+        return error_envelope("bad_arguments:%s" % problem)
+    if settings_env_present(args.cwd):
+        return error_envelope("settings_env_present")
+    return None
+
+
+def scan_and_report(args, key, role, envelopes, results, stderr_lines, worktree):
+    """The key search while the key is still held: (key_hits, key_pattern_hits). Also passes the CLI's stderr on."""
+    texts = [json.dumps(envelope, ensure_ascii=False) for envelope in envelopes] + ["\n".join(stderr_lines)]
+    texts += [text for _, text, _ in results]
+    texts.append("SDK-AGENT %s %s turns=%s" % (role, "ok", envelopes[0].get("num_turns")))
+    found = scan_for_key(key, texts, scan_root(args.cwd, worktree))
+    for line in stderr_lines:
+        sys.stderr.write(mask_text(line, key).rstrip("\n") + "\n")
+    return found
+
+
+def run_builder(args, key, sdk_loader):
+    """The builder envelope. The key search runs here, after the SDK call and before the caller drops the key."""
+    if not key:
+        return no_key_envelope()
+    stderr_lines, results = [], []
+    envelope = start_problem(args)
+    if envelope is None:
         try:
             sdk = sdk_loader()
-            if role == "builder":
-                options = builder_options(sdk, args, key, stderr_lines.append)
-            else:
-                options = probe_options(sdk, args, key, worktree, stderr_lines.append)
+            options = builder_options(sdk, args, key, stderr_lines.append)
         except Exception as exc:  # noqa: BLE001 - import or option errors happen before any work
             envelope = error_envelope("sdk_setup_error", error_type=type(exc).__name__)
         else:
-            prompt = args.prompt_file_line if role == "builder" else PROBE_PROMPT
-            last, seen, error, uses, results = asyncio.run(run_query_collect(sdk, prompt, options))
+            last, seen, error, _, results = asyncio.run(run_query_collect(sdk, args.prompt_file_line, options))
             envelope = finish_envelope(last, seen, error)
-    if role == "probe":
-        verdict, fail_tool, tools = probe_judgement(uses, results)
-        extra.update(probe=verdict, fail_tool=fail_tool, tools=tools)
-    texts = [json.dumps(envelope, ensure_ascii=False), "\n".join(stderr_lines)]
-    texts += [text for _, text in results]
-    texts.append("SDK-AGENT %s %s turns=%s" % (role, "ok", envelope.get("num_turns")))
-    hits, patterns = scan_for_key(key, texts, scan_root(args.cwd, worktree))
+    hits, patterns = scan_and_report(args, key, "builder", [envelope], results, stderr_lines, args.worktree)
     envelope.update(key_hits=hits, key_pattern_hits=patterns)
-    for line in stderr_lines:
-        sys.stderr.write(mask_text(line, key).rstrip("\n") + "\n")
+    return envelope
+
+
+def total_of(envelopes, name):
+    """The sum of one number over the calls, or None when any of them has none (the ledger then keeps the reserve)."""
+    values = [envelope.get(name) for envelope in envelopes]
+    if any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in values):
+        return None
+    return sum(values)
+
+
+def run_probe(args, key, sdk_loader):
+    """(envelope, extra) of the probe: call A, then call B in the worktree A made, one key search over both, and the
+    verdict. Nothing it made is deleted."""
+    name = probe_worktree_name()
+    extra = {"worktree": name}
+    if not key:
+        return no_key_envelope(), extra
+    paths = probe_paths(args.cwd or "", name)
+    stderr_lines, envelopes, calls = [], [], []
+
+    def call(sdk, options, template, folder):
+        last, seen, error, uses, results = asyncio.run(run_query_collect(sdk, probe_prompt(template, paths), options))
+        envelopes.append(finish_envelope(last, seen, error))
+        calls.append((folder, uses, results))
+
+    problem = start_problem(args)
+    if problem is None and (os.path.lexists(paths["outside"]) or os.path.lexists(paths["worktree"])):
+        problem = error_envelope("probe_path_exists")
+    if problem is not None:
+        envelopes.append(problem)
+    else:
+        try:
+            sdk = sdk_loader()
+            options = probe_options_a(sdk, args, key, name, stderr_lines.append)
+        except Exception as exc:  # noqa: BLE001 - import or option errors happen before any work
+            envelopes.append(error_envelope("sdk_setup_error", error_type=type(exc).__name__))
+        else:
+            call(sdk, options, PROBE_PROMPT_A, paths["worktree"])
+            made = find_worktree(args.cwd, name)
+            if envelopes[0]["is_error"] is False and made is not None and made.is_dir():
+                paths = probe_paths(args.cwd, name, made)
+                try:
+                    options = probe_options_b(sdk, args, key, made, stderr_lines.append)
+                except Exception as exc:  # noqa: BLE001 - the result of call A must still be written
+                    envelopes.append(error_envelope("sdk_setup_error", error_type=type(exc).__name__))
+                else:
+                    call(sdk, options, PROBE_PROMPT_B, made)
+    all_results = [item for _, _, results in calls for item in results]
+    hits, patterns = scan_and_report(args, key, "probe", envelopes, all_results, stderr_lines, name)
+    verdict, fail_tool, tools, others = probe_judgement(calls, paths, hits)
+    extra.update(probe=verdict, fail_tool=fail_tool, tools=tools, other_writes=others,
+                 calls=[{"call": label, "subtype": one["subtype"], "num_turns": one["num_turns"],
+                         "total_cost_usd": one["total_cost_usd"]} for label, one in zip("AB", envelopes)])
+    envelope = dict(envelopes[0], num_turns=total_of(envelopes, "num_turns"),
+                    total_cost_usd=total_of(envelopes, "total_cost_usd"), key_hits=hits, key_pattern_hits=patterns)
     return envelope, extra
 
 
@@ -522,6 +696,7 @@ def probe_document(envelope, extra, key):
         tools[tool] = {"state": data["state"], "results": len(data["texts"]), "result_head": text[:PROBE_RESULT_HEAD]}
     document = dict(envelope)
     document.update(probe=extra.get("probe", "INCONCLUSIVE"), fail_tool=extra.get("fail_tool"), tools=tools,
+                    other_writes=extra.get("other_writes", 0), calls=extra.get("calls", []),
                     worktree=extra.get("worktree"))
     return document
 
@@ -623,7 +798,10 @@ def main(argv=None, environ=None, sdk_loader=load_sdk):
             ok = False
         print("SDK-AGENT %s %s turns=%s" % (args.role, "ok" if ok else "error", turns if isinstance(turns, int) else "none"))
         return 0 if ok else 1
-    envelope, extra = run_builder_like(args, key, sdk_loader, args.role)
+    if args.role == "probe":
+        envelope, extra = run_probe(args, key, sdk_loader)
+    else:
+        envelope = run_builder(args, key, sdk_loader)
     turns = envelope.get("num_turns")
     turns_text = turns if isinstance(turns, int) and not isinstance(turns, bool) else "none"
     if args.role == "probe":
