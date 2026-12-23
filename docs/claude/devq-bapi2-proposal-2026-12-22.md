@@ -102,3 +102,11 @@ authority: "권한 표지 4종 줄 변경 없음 · 키움·주문 없음 · 정
 - 카드 때 이 문서 sha256: 8baddff5de85d114d463a4d8626889a5c1099b3897632630ccbbd5dc957b7372.
 - 조건 1 확인: 사장 화면 2장(12/22 13:15 지출 한도 · 19:13 결제) — 구매 크레딧 $0, 등록된 결제 수단 없음(자동 충전이 결제할 수단이 없음), 프로모션 크레딧 $67.32/$100, 만료 2026-12-29 20:05 KST. 지출 한도 화면에는 workspace 한도 칸이 없고 조직 한도 $500이 보여 조직 한도를 $90으로 낮추도록 안내함. $90 저장은 카드 문구(사장 답)로만 확인, 바뀐 화면은 보지 않음.
 - 파일: devq-api-builder-route.json을 `builder_enabled: true`로 바꿔 _pending/devq-bapi-enable-1222.txt에 올림. 효력은 HEAD 커밋 뒤.
+- 켜짐 확인: HEAD에 들어감(12/22 23:30 docs-commit, 23:50 KST 확인). 동시 1건 예외는 여기서 끝남.
+
+첫 5회 점검 기록
+| 회 | id | 시각(KST) | 결과 | Builder API | Judge API | 이상 |
+|---|---|---|---|---|---|---|
+| 1 | metric-test | 12/23 00:00~01:16 | READY_TO_MERGE, Judge PASS, 새 실패 0, 재시도 0 | reason=ok, 21턴 112초, $0.7854, key_hits 0, BUILDER_AFTER ok | reason=ok, $0.5657 | 없음. main 비교 변화 0, Builder가 돈 00:00:31~00:02:49에 본 폴더(docs/claude·추적 안 된 파일 포함)와 workspace/outputs(그 run 폴더 제외)에 바뀐 파일 0. 읽기 셸 명령 2개가 권한에서 거절됐으나 다른 방법으로 끝냄 |
+
+- 딸린 일: 스위치를 켜서 test_repository_builder_switch_is_off가 기준선에서 실패한다(실패 5건, BASELINE_FAILURES_ROSE +1, 경고 단계). test_repository_switch_is_off와 같은 까닭(시험이 저장소 켜기 파일이 꺼져 있다고 단언). 두 시험을 '형식이 맞다'는 단언으로 바꾸는 고침을 다음 tools/ 수동 경로 제안서(advise-api)에 묶는다.
