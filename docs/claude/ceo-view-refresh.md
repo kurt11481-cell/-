@@ -29,6 +29,7 @@ source: "사장 결정 ceo-view-1201(2026-12-01 09:14:04 KST, active-decisions.m
 1. 빈 폴더 `D` 를 새로 만든다(스크래치 폴더 안, 매번 새 이름).
 2. `ArtifactData` list — url = 관제판, collection `tasks`, `query.limit` 1000, `out_dir` = `D`. 결과에 `next_cursor`가 있으면 이어 받는다.
 3. `ArtifactData` get — url = 관제판, collection `meta`, doc_id `board`, `out_dir` = `D`.
+3-1. (관제판 작업을 바꾼 대화형 세션만, a2ui-1223 2026-12-23) 형식 검사: `python3 -I /mnt/project-files/a2ui-1223/tool/board_check.py D/tasks <이번에 바꾼 작업 id들>`(JSONL 파일도 됨, 읽기만, sha256 `117315ab62f5d9d77bb552c13dca820a7efdae35bb2b00720fe29759680a9d05`). 내가 바꾼 작업의 줄이 나오면 dev-dashboard-protocol.md 4절의 관제판 갱신으로 자기 쓰기 범위 안의 칸만 고친 뒤 2번부터 다시 한다(사장 보기 칸만 고칠 때 updatedAt은 그대로). 개발 당번은 고치지 않고 log 한 줄에만 적는다. 다른 작업은 고치지 않는다. 문제가 나와도 뽑기는 계속한다. 파일이 없거나 해시가 다르거나 종료 코드 2면 이 검사를 건너뛰고 한 줄 알린다.
 4. `ArtifactData` get — url = 대시보드, collection `datasets`, doc_id `ops`. `version`, `source.url`(옛 자산 `/_blob/<옛 id>`), `history`(지난 뽑은 시각 목록, 없으면 빈 목록)를 적어 둔다.
 5. 뽑기: `python3 -I <스크립트> --in D --out <다른 새 폴더>/ceo-view.json --now "$(TZ=Asia/Seoul date -Iseconds)"`
    - 끝 줄이 `OK rows=<n> open=<m>` 이어야 한다. `n`은 2번에서 받은 tasks 파일 수와 같아야 한다. 아니면 멈추고 한 줄 알림.
@@ -48,5 +49,6 @@ source: "사장 결정 ceo-view-1201(2026-12-01 09:14:04 KST, active-decisions.m
 
 ## 4. 시험 (28일)
 - 시작 2026-12-01(사장에게 첫 화면을 보여 준 날), 판정 2026-12-29. 기준은 설계 ceo-view-design-2026-12-01.md 7절 그대로(4주에 끝난 작업의 결과 칸 80% 이상 + 사장 "쓸 만하다" → 유지, 아니면 B안으로 축소).
+- 12/29 판정에 함께 적을 값(2026-12-23 08:43 KST 셈): 12/1 뒤 끝난 23개 중 결과 칸이 찬 것 = 채우기 전 13개(57%) → 채운 뒤 21개(91%). 8개는 판정 6일 전에 근거를 확인해 한꺼번에 채운 것이라 평소 기록률은 57%로 본다. 비워 둔 2개 = model-usage-1118·token-usage-1118(끝 기준이 요구한 시험·재측정 기록을 못 찾음). 근거 = 관제판 log/result-fill-20261223.
 - 결론을 바꿀 조건(설계 213행): 다시 뽑기가 자주 빠져 화면이 이틀 넘게 낡은 날이 주 2번 이상이면, 자동 갱신 승인을 앞당겨 묻거나 B안으로 줄인다. 자동 갱신은 지금 '끊김'(설계 212행 — 3단계 예약 변경 승인으로 메움).
 - 확인 필요: 낡은 날을 셀 기록이 `datasets/ops`의 `updated.at` 하나뿐이라 지난 날은 남지 않는다.
