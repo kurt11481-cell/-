@@ -1,0 +1,87 @@
+--- a/docs/claude/event-calendar-today.py
++++ b/docs/claude/event-calendar-today.py
+@@ -44,6 +44,7 @@
+ REDUCE_E = 1.9               # hard ceiling (alert_policy.json hard_ceiling_when_exposure_gte)
+ REDUCE_BOUNCE = 0.10         # SOXL 10% above the lowest close of the last 21 sessions (core close_low_20 = prior 20
+                              # sessions, auto_core_rules.py 240, plus the latest close) = rebound (unvalidated display rule)
++ENGINE_SCHEMA = "growth-engine/v1"  # decision.json growth_engine block (engine-3x-proposal-2026-12-22.md 2-4)
+ REDUCE_EVERY = 5             # deadline after 5 sessions above 1.9; at most one rebound push and one deadline push per
+                              # 5 sessions, read back from the earlier pre-open records (a missed run does not drop it)
+ REDUCE_BASE_TOL = 0.005      # the premarket quote's base close must match the core SOXL close within 0.5%
+@@ -260,6 +261,36 @@
+     return s, num(dig(s7, "E"))
+ 
+ 
++def engine_e(j, e):
++    """(E to hold against 1.9, engine note or None, what needs a look or None) for one core result.
++
++    Once the index engine has bought, the core's growth_engine block measures the engine's own 3x fund apart from the
++    rest (exposure_outside). While the 3x is on, ceiling_total bounds the whole E. When the 3x should already have been
++    switched (switch_due), the core's own daily line asks for the switch, so this 'wait for a rebound' display must not
++    speak for it. No block, or an engine that never bought (exposure_outside null), keeps the whole E exactly as before.
++    A block that cannot be read also keeps the whole E (never hides an alert) and says so."""
++    g = j.get("growth_engine") if isinstance(j, dict) else None
++    if g is None or e is None:
++        return e, None, None
++    if dig(g, "schema") != ENGINE_SCHEMA:
++        return e, None, "지수 엔진 칸을 읽지 못함(전체 노출로 봄)"
++    if "exposure_outside" in g and g["exposure_outside"] is None:
++        return e, None, None
++    outside, cap, due = num(dig(g, "exposure_outside")), num(dig(g, "ceiling_total")), dig(g, "switch_due")
++    if dig(g, "session") != dig(j, "evaluation_session") or dig(g, "fresh") is not True or outside is None \
++            or not 0 <= outside <= e + 1e-9 or not isinstance(due, bool) \
++            or not (dig(g, "ceiling_total") is None or cap is not None):
++        return e, None, "지수 엔진 칸의 세션·값이 맞지 않음(전체 노출로 봄)"
++    if cap is not None:
++        over = f"지수 엔진 노출 상한 넘음: 전체 {e:.4f} > {cap:g}" if e > cap else None
++        return outside, f"엔진 밖 · 전체 {e:.4f}, 엔진 상한 {cap:g}", over
++    if due:
++        return outside, f"엔진 밖 · 전체 {e:.4f}", "지수 엔진 갈아타기가 남음(코어 알림의 할 일이 먼저)"
++    if e - outside > 1e-6:
++        return e, None, "3배를 들고 있는데 지수 엔진 상한도 할 일도 없음(전체 노출로 봄)"
++    return outside, f"엔진 밖 · 전체 {e:.4f}", None
++
++
+ def last_below(core_dir, session):
+     """Latest session before `session` (and not before REDUCE_START) whose own core result shows E < 1.9, reading the
+     dated run folders newest first and stopping at the first one found. None when there is none."""
+@@ -272,9 +303,11 @@
+         if name < REDUCE_START:
+             break
+         try:
+-            s, e = s7_e(load(os.path.join(core_dir, name, "decision.json")))
++            j = load(os.path.join(core_dir, name, "decision.json"))
+         except (OSError, ValueError):
+             continue
++        s, e = s7_e(j)
++        e = engine_e(j, e)[0]
+         if s is not None and floor <= s < session and e is not None and e < REDUCE_E:
+             return s
+     return None
+@@ -358,17 +391,23 @@
+     if dig(s7, "session") != session_s:
+         return unknown(f"코어 노출 값이 직전 세션 것이 아님: {dig(s7, 'session')}, 기대 {session_s}")
+     session, md = expected, f"{expected:%m/%d}"
++    whole = e
++    e, engine_note, odd = engine_e(latest, e)
++    checks = [odd] if odd else []
++    if engine_note:
++        out.update(E=e, E_whole=whole)
+     e_s = f"{e:.4f}"
+     if (float(e_s) < REDUCE_E) != (e < REDUCE_E):
+         e_s = repr(e)
+     if e < REDUCE_E:
+-        out.update(state="none", line=f"줄이기 해당 없음: 노출 E {e_s} < 1.9({md} 세션)")
+-        return out
++        out.update(state="none", line=f"줄이기 해당 없음: 노출 E {e_s} < 1.9({md} 세션)"
++                                      + (f" · {engine_note}" if engine_note else ""))
++        return finish(checks)
+     n, first = run_of_sessions(cal, last_below(core_dir, session), session)
+     run = f"{first:%m/%d}부터 1.9 위 {n}세션째"
+     out.update(sessions_above=n, run_start=first.isoformat())
+ 
+-    checks, rebound, why = [], False, None
++    rebound, why = False, None
+     cent = Decimal("0.01")
+     ind = dig(latest, "symbols", "SOXL", "indicators")
+     close, low20 = num(dig(ind, "close")), num(dig(ind, "close_low_20"))
