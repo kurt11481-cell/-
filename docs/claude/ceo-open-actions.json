@@ -32,9 +32,11 @@
       "symbol": "SOXL",
       "title": "SOXL(3배)을 0%로 줄이기(전부 매도)",
       "decision": "scn-S1-2026-12-06 (2026-12-06 22:39 KST 사장 결정 카드 '개장 뒤 3배 0%로 줄이기', 시나리오 확률 점검 예약 스레드)",
-      "decision_short": "12/06 결정",
+      "decision_short": "12/06 결정, 12/23에 1/4까지 미룸",
       "source": "/mnt/project-files/scenario-odds/checks/2026-12-06-S1.md 3·45행 · responses.json scn-S1-2026-12-06(now)",
       "opened": "2026-12-09",
+      "opens_on": "2027-01-04",
+      "postponed": "2026-12-23 19:13:45 KST 사장 결정 카드 '1/4까지 미루기' — 2027-01-04 전에는 알리지 않음. 1/4에 12/31 추세 판정을 보고 카드로 다시 정함(docs/claude/soxl-0pct-review-2026-12-23.md 8절)",
       "alerts_md": "12/07 개장",
       "opened_by": "사장실 회사PC 스레드 '카드로 정한 매매 체결 확인 장치 점검'(2026-12-09 KST) — 12/09 06:15 KST 키움 기록에 SOXL 보유(S7 2026-12-08 세션 weight 0.0632). 발단 docs/claude/fomc-posts-review-2026-12-09.md 0절 1",
       "done": {
