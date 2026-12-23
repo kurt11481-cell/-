@@ -1643,7 +1643,12 @@ def cmd_check(args):
     res["tickets"] = [ticket_check(env, t) for t in tickets]
     issued = {(t.get("ticker"), t.get("side")) for t in tickets}
     leaks = []
+    suppressed = engine_suppressed(dec)
+    if suppressed:
+        res["growth_engine_suppressed"] = True   # engine-3x: the core issued no buy because of the index engine
     for (sym, side) in sorted(mine - issued):
+        if suppressed and side == "buy":
+            continue
         chk = ticket_check(env, {"ticker": sym, "side": side})
         if chk.get("should_exist") and (chk["items"].get("qty") or {}).get("oracle", 0) > 0:
             leaks.append({"symbol": sym, "side": side, "qty": chk["items"]["qty"]["oracle"], "price": chk["items"]["price"]["oracle"]})
@@ -1891,6 +1896,11 @@ def first_entry_target(env, sym, best):
 
 
 
+def engine_suppressed(dec):
+    """engine-3x: the decision's growth_engine cell says the index engine blocks every new buy (no cell = no)."""
+    return (dec.get("growth_engine") or {}).get("suppress_new_buys") is True
+
+
 def redeploy_candidates(env, sym):
     """Sell redeployment candidates (Judge 2026-10-15 S5): another symbol of this run whose buy requirements (1), (3), (4)
     and (5) are ok today, a policy-approved product (card_stock_core or allowed_index_etfs - the sell-only MVLL is not),
@@ -2111,7 +2121,8 @@ def ticket_check(env, t):
         if side == "buy":
             pick, rows = regret_choice(delta, ref, up, dn, r_max, eq, side)
         else:
-            cands, skipped = redeploy_candidates(env, sym)
+            # engine-3x: the core drops the redeployment candidate while the index engine blocks new buys
+            cands, skipped = ([], []) if engine_suppressed(env["dec"]) else redeploy_candidates(env, sym)
             cand = cands[0] if cands else None
             pick, rows = regret_choice(delta, ref, up, dn, r_max, eq, side,
                                        (cand["up"], cand["down"]) if cand else None)

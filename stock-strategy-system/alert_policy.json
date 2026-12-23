@@ -803,6 +803,40 @@
         "failure_blocks_core_decision": false,
         "promotion": "none_without_new_preregistration"
       }
+    },
+    "growth_engine": {
+      "status": "unvalidated_user_accepted_risk",
+      "purpose": "trend_up_boost_product_trend_down_base_product_state_and_todo_line_only_no_order_ticket",
+      "boost": "TQQQ",
+      "base": "QQQ",
+      "judgment_close": "base_product_regular_session_close",
+      "judgment_average": "simple_average_of_the_last_sma_sessions_closes",
+      "judgment_time": "last_session_of_each_month",
+      "judgment_equal": "counts_as_below",
+      "sma_sessions": 200,
+      "near_average": 0.005,
+      "ceiling_total": 3.0,
+      "cash_left": 0.02,
+      "freed_days": 5,
+      "due_limit": 3,
+      "stop": 0.4,
+      "exit_order": "MOC",
+      "gate_exempt": "only_the_base_product_buy_of_an_engine_that_has_bought_before_not_blocked_by_recovery_gate_or_new_buy_pause",
+      "boost_needs_gate": false,
+      "fixed_closes_path": "workspace/policies/growth-engine-qqq-closes-2026.json",
+      "closes_sha256": "5847c3f12868f8afaac598fc217267729a52b7e17d08ea73f7402cf692520824",
+      "start_record": "stock-strategy-system/growth_engine_start.json_written_only_by_the_user_no_record_means_off",
+      "sources": {
+        "rules": "docs/claude/engine-3x-proposal-2026-12-22.md section 2",
+        "ceiling_total": "user_card_2026-12-24_00:17:06_KST",
+        "stop": "user_card_2026-12-24_01:07:53_KST",
+        "boost_needs_gate": "user_card_2026-12-24_01:32:48_KST",
+        "exit_order": "user_card_2026-12-24_02:11:20_KST",
+        "build_start": "user_card_2026-12-24_06:40:55_KST_cmsg_0137MRzn9nuDvvQmVxm6WeX9ChZJX7se2Nrz3Ah4SiWArU"
+      },
+      "order_authority": false,
+      "quantity_authority": "none",
+      "execution_quantity": null
     }
   },
   "portfolio_review_lines": {

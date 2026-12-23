@@ -120,7 +120,7 @@
       "additionalProperties": false,
       "required": ["state", "urgent_reduce", "block_all_new_buys"],
       "properties": {
-        "state": {"enum": ["HARD_CEILING", "ABOVE_BAND", "WITHIN_BAND", "ADD_ZONE", "UNAVAILABLE"]},
+        "state": {"enum": ["HARD_CEILING", "ABOVE_BAND", "WITHIN_BAND", "ADD_ZONE", "ENGINE_BOOST", "UNAVAILABLE"]},
         "urgent_reduce": {"type": "boolean"},
         "block_all_new_buys": {"type": "boolean"}
       }
@@ -280,6 +280,34 @@
     },
     "activation": {"type": ["object", "null"]},
     "activation_candidate": {"type": ["object", "null"]},
+    "engine": {
+      "description": "engine-3x: the index engine's standing (growth_engine.standing). Only with a start record or a held boost product. No amount and no quantity.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rules", "paused", "present", "replay", "problems", "stopped", "ever", "alien", "off", "apart", "riding",
+        "ceiling_total", "qqq_cap_exempt", "verdicts", "thesis_ok_on", "exposure_outside", "pause_reasons"
+      ],
+      "properties": {
+        "rules": {"type": "object"},
+        "paused": {"type": "boolean"},
+        "present": {"type": "boolean"},
+        "replay": {"type": ["object", "null"]},
+        "problems": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "stopped": {"type": "boolean"},
+        "ever": {"type": "boolean"},
+        "alien": {"type": "boolean"},
+        "off": {"type": "boolean"},
+        "apart": {"type": "boolean"},
+        "riding": {"type": "boolean"},
+        "ceiling_total": {"type": ["number", "null"]},
+        "qqq_cap_exempt": {"type": "boolean"},
+        "verdicts": {"type": "array", "items": {"type": "array", "minItems": 4}},
+        "thesis_ok_on": {"type": ["string", "null"], "format": "date"},
+        "exposure_outside": {"type": ["number", "null"]},
+        "pause_reasons": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    },
     "inputs": {"type": "object"},
     "review_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
   }

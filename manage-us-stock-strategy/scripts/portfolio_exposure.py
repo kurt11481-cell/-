@@ -28,6 +28,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+import growth_engine
 from cash_flow_evidence import cash_flow_chain
 from corporate_actions import (
     INVALID_REASON as CORPORATE_ACTIONS_INVALID_REASON, STATUS_INVALID as CORPORATE_ACTIONS_INVALID,
@@ -40,6 +41,7 @@ from validation_common import canonical_hash
 SCHEMA_VERSION = "portfolio-exposure-review-1.0"
 ARTIFACT_TYPE = "PORTFOLIO_EXPOSURE_REVIEW"
 EXPOSURE_SECTION = "portfolio_exposure_policy"
+ENGINE_SECTION = "growth_engine"
 LINES_SECTION = "portfolio_review_lines"
 ZERO = Decimal("0")
 ONE = Decimal("1")
@@ -160,6 +162,26 @@ def leveraged_cap_config(section: dict[str, Any]) -> tuple[Decimal, Decimal]:
     return cap, bound
 
 
+def engine_section(section: dict[str, Any], multipliers: dict[str, Decimal]) -> dict[str, Any] | None:
+    """engine-3x: the index-engine policy section as it is, or None without one (no engine). A malformed one raises."""
+    if ENGINE_SECTION not in section:
+        return None
+    engine = section[ENGINE_SECTION]
+    try:
+        rules = growth_engine.clean_rules(engine)
+        good = (all(rules[key] in multipliers and rules[key] in section["allowed_index_etfs"] for key in ("boost", "base"))
+                and isinstance(engine["boost_needs_gate"], bool)
+                and isinstance(engine["fixed_closes_path"], str) and bool(engine["fixed_closes_path"])
+                and isinstance(engine["closes_sha256"], str) and len(engine["closes_sha256"]) == 64
+                and engine["order_authority"] is False and engine["quantity_authority"] == "none"
+                and engine["execution_quantity"] is None)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ExposureError(f"GROWTH_ENGINE_POLICY_INVALID:{exc}") from exc
+    if not good:
+        raise ExposureError("GROWTH_ENGINE_POLICY_INVALID")
+    return engine
+
+
 def exposure_config(policy: dict[str, Any]) -> dict[str, Any]:
     """Read both S5 sections. Missing or malformed values raise; nothing is defaulted."""
     section, lines = policy.get(EXPOSURE_SECTION), policy.get(LINES_SECTION)
@@ -210,6 +232,7 @@ def exposure_config(policy: dict[str, Any]) -> dict[str, Any]:
             "allowed_index_etfs": [str(item) for item in section["allowed_index_etfs"]],
             "sell_only": [str(item) for item in section["sell_only_holdings"]],
             "supplement": supplement,
+            "growth_engine": engine_section(section, multipliers),
             "add_supplement": add_supplement,
             "leveraged_cap": leveraged_cap, "leveraged_bound": leveraged_bound,
             "cap": Decimal(str(section["single_stock_nominal_cap"])),
@@ -1348,7 +1371,8 @@ def build_exposure_review(*, policy: dict[str, Any], evaluation_session: str, ca
                           corporate_actions: dict[str, Any] | None = None,
                           generated_at: str | None = None,
                           broker_captures: dict[int, Any] | None = None,
-                          session_bounds: dict[str, Any] | None = None) -> dict[str, Any]:
+                          session_bounds: dict[str, Any] | None = None,
+                          engine: dict[str, Any] | None = None) -> dict[str, Any]:
     """One deterministic review for the completed session `evaluation_session`.
 
     calendar_sessions  ascending session dates (may extend past the evaluation session)
@@ -1373,6 +1397,10 @@ def build_exposure_review(*, policy: dict[str, Any], evaluation_session: str, ca
                        hold window that has ended use it (hwm-fix); without it such a session fails closed.
     session_bounds     {session: {"core_open_at", "core_close_at"}} from the session calendar rows; needed for
                        the same revaluation.
+    engine             growth_engine_inputs.review_inputs (engine-3x): section, start, verdicts, data_problems and
+                       days_of(review lines). None = no index engine: the review is the same as without this argument
+                       (no `engine` key). Only while the engine stands at its boost product is the band taken from the
+                       weights outside it; a boost product the engine did not ask for gets no exemption.
     """
     config = exposure_config(policy)
     cards, proposals = cards or {}, proposals or []
@@ -1442,8 +1470,6 @@ def build_exposure_review(*, policy: dict[str, Any], evaluation_session: str, ca
     if volatility is None and equity is not None:
         triggers["exposure_or_equity_or_v_unavailable"].extend(
             [f"V_UNAVAILABLE:{reason}" for reason in model.reasons] or ["V_UNAVAILABLE"])
-    band = band_state(nominal, volatility, config)
-
     view = journal_view(journal)
     # Closes that exist but are not verified (calendar authority, bar-label basis, page hashes) keep
     # their values on display and fail closed. Only sessions this review actually uses are checked.
@@ -1460,6 +1486,26 @@ def build_exposure_review(*, policy: dict[str, Any], evaluation_session: str, ca
         config=config, activation=view["activation"], line_reviews=view["line_reviews"], sessions=sessions,
         evaluation_session=evaluation_session, snapshots=snapshots, closes=closes, split_actions=in_effect,
         broker_captures=broker_captures, session_bounds=session_bounds)
+    stand = None if engine is None else growth_engine.standing(
+        start=engine["start"], days=engine["days_of"](lines), verdicts=engine["verdicts"], held=sorted(holdings),
+        session=evaluation_session, data_problems=engine["data_problems"], policy=engine["section"])
+    outside, outside_exposure, reduce_weights = weights, None, weights
+    if stand is not None and stand["apart"]:
+        outside = {symbol: weight for symbol, weight in weights.items() if symbol != stand["rules"]["boost"]}
+        parts = (model.nominal(outside), model.volatility(outside) if outside else 0.0) if usable else (None, None)
+        outside_exposure = effective_exposure(*parts)
+    band = band_state(nominal, volatility, config)
+    if stand is not None and stand["ceiling_total"] is not None and band != "UNAVAILABLE":
+        ceiling = Decimal(str(stand["ceiling_total"]))
+        band = band_state(*parts, config)
+        if band in ("ABOVE_BAND", "HARD_CEILING"):
+            reduce_weights = outside
+        elif (nominal is not None and nominal > ceiling) or (volatility is not None and volatility > float(ceiling)):
+            band = "HARD_CEILING"
+        elif band != "UNAVAILABLE":
+            band = "ENGINE_BOOST"
+    if stand is not None and stand["qqq_cap_exempt"]:
+        config = {**config, "cap_exempt": [*config["cap_exempt"], stand["rules"]["base"]]}  # this run only
     peaks = evaluate_peak_reviews(
         config=config, activation=view["activation"], peak_reviews=view["peak_reviews"], sessions=sessions,
         evaluation_session=evaluation_session, snapshots=snapshots, closes=adjusted_closes,
@@ -1480,6 +1526,10 @@ def build_exposure_review(*, policy: dict[str, Any], evaluation_session: str, ca
     for item in peaks["items"]:
         if item["status"] == "UNVERIFIED":
             triggers["required_price_missing"].extend(f"PEAK_{reason}:{item['symbol']}" for reason in item["reasons"])
+    if stand is not None and stand["apart"]:
+        # The engine's two products have their own exit rule; the data reasons of an UNVERIFIED item stay above.
+        peaks = {**peaks, "items": [item for item in peaks["items"]
+                                    if item["symbol"] not in (stand["rules"]["boost"], stand["rules"]["base"])]}
     fail_closed_active = any(triggers.values())
     candidate = None
     if view["activation"] is None and view["status"] != "CORRUPT":
@@ -1509,7 +1559,7 @@ def build_exposure_review(*, policy: dict[str, Any], evaluation_session: str, ca
                    and card.get("session_date") == evaluation_session}
 
     if band in ("ABOVE_BAND", "HARD_CEILING") and weights:
-        items, warnings = reduce_recommendations(model=model, weights=weights, config=config, cards=valid_cards,
+        items, warnings = reduce_recommendations(model=model, weights=reduce_weights, config=config, cards=valid_cards,
                                                  urgent=band == "HARD_CEILING")
         recommendations["reduce"] = items
         recommendations["warnings"].extend(warnings)
@@ -1650,6 +1700,9 @@ def build_exposure_review(*, policy: dict[str, Any], evaluation_session: str, ca
             "entry_id": view["activation"]["entry_id"]},
         "activation_candidate": candidate,
     }
+    if stand is not None:
+        review["engine"] = {**stand, "exposure_outside": _num(outside_exposure, 4),
+                            "pause_reasons": engine_pause_reasons(triggers, lines, open_pause_lines)}
     if fail_closed_active:
         for item in recommendations["reduce"]:
             item["label"] = "UNVERIFIED"
@@ -1659,6 +1712,16 @@ def build_exposure_review(*, policy: dict[str, Any], evaluation_session: str, ca
         "applied": applied_summary(in_effect)}
     review["review_id"] = review_content_hash(review)
     return review
+
+
+def engine_pause_reasons(triggers: dict[str, list[str]], lines: dict[str, Any], open_lines: list[str]) -> list[str]:
+    """engine-3x: why the index engine must not buy its boost product. The data reasons and the open review lines of
+    this review, without the exposure band (everything else is sold for that purchase) and without the wait for sale
+    proceeds (the day after the engine's own sale), unless a cash-flow hold is on as well."""
+    waiting = () if (lines["cash_flow"] or {}).get("hold_active") else (
+        "SALE_PROCEEDS_PENDING_CASH_CONFIRMATION", "LINE_EVALUATION_ON_HOLD")
+    reasons = [f"{name}:{reason}" for name in FAIL_CLOSED_TRIGGERS for reason in triggers[name] if reason not in waiting]
+    return list(dict.fromkeys(reasons)) + [f"REVIEW_LINE_OPEN:{line_id}" for line_id in open_lines]
 
 
 def review_content_hash(review: dict[str, Any]) -> str:

@@ -48,6 +48,8 @@ import auto_core_inputs as inputs
 import auto_core_reconcile as core
 import auto_core_rules as rules
 import auto_core_tickets as tickets_module
+import growth_engine
+import growth_engine_inputs
 from auto_core_bars import load_symbol
 from kiwoom_broker_shadow import order_available_cash_errors
 from reconcile_broker_state import AUTO_OUTPUT_ROOT, AUTO_RESULT_FILE, DAY_FOLDER, kst_day
@@ -84,6 +86,9 @@ POLICY_PATHS = {
     "state": REPO_ROOT / "stock-strategy-system/portfolio_state.json",
     "journal": REPO_ROOT / "stock-strategy-system/decision_journal.json",
 }
+ENGINE_ALERT = "ENGINE"  # engine-3x: the index engine's one line, always the first alert
+ENGINE_PAUSE = "GROWTH_ENGINE_ACTIVE"
+ENGINE_GATE1 = ("G1_RECONCILE_NOT_OK", "G1_BROKER_SNAPSHOT_MISSING", "G1_STATE_NOT_EQUAL_BROKER")
 NOT_FOR_ENTRY = "\ube44\uad50 \uc911(\uc785\ub825 \ub300\uc0c1 \uc544\ub2d8)"  # "\ube44\uad50 \uc911(\uc785\ub825 \ub300\uc0c1 \uc544\ub2d8)"
 
 
@@ -325,6 +330,80 @@ def s7_model_factory(policy: dict[str, Any], adjusted_closes: dict[str, dict[str
 
 
 # ---------------------------------------------------------------------------------------------
+# engine-3x: the index engine's cell and line (growth_engine.py; no ticket, no quantity, no amount)
+# ---------------------------------------------------------------------------------------------
+
+def engine_policy(policy: dict[str, Any], state_path: Path, holdings: dict[str, int],
+                  evaluation_session: str) -> dict[str, Any] | None:
+    """{boost, base, needs_gate} when the index engine exists (its policy section, and a start record or a held boost
+    product), else None: then no symbol is added, nothing more is read and the decision has no growth_engine key."""
+    from portfolio_exposure import exposure_config
+
+    section = exposure_config(policy)["growth_engine"]
+    start = None if section is None else growth_engine_inputs.read_start(growth_engine_inputs.start_path(state_path))
+    if not growth_engine_inputs.engine_on(section, start, holdings):
+        return None
+    in_force, _changed = growth_engine.rules_in_force(start, section, evaluation_session)
+    return {"boost": in_force["boost"], "base": in_force["base"], "needs_gate": section["boost_needs_gate"]}
+
+
+def engine_cell(*, stand: dict[str, Any], review: dict[str, Any], names: dict[str, Any], pauses: list[str],
+                series: dict[str, Any], sigmas: dict[str, Any], gate_of: Callable[[], str], evaluation_session: str,
+                previous: dict[str, Any] | None) -> dict[str, Any]:
+    """The day's growth_engine cell. stand: the S7 review's engine cell. gate_of: the recovery gate's status with the
+    base product as the candidate; called only when the policy wants the gate. The gate is unknown without the base
+    product's series up to the evaluation session, whatever the policy says (then nothing is bought). The widths are
+    ratios with the order tickets' multipliers (a buy 0.5 sigma60, a sale 1 sigma60)."""
+    boost, base = names["boost"], names["base"]
+    known = series.get(base) is not None and series[base]["days"][-1] == evaluation_session
+    gate = None if not known else {"ok": True, "no": False}.get(gate_of()) if names["needs_gate"] else True
+    today = {"session": evaluation_session, "held": [item["symbol"] for item in review["positions"]],
+             "cash": review["equity"]["cash_weight"], "gate": gate, "pauses": pauses}
+    first = growth_engine.todo(stand, today, previous)
+    limits = {}
+    for symbol in {*first["sell_all"], *([first["buy"]] if first["buy"] else [])}:
+        times = float(tickets_module.S["BUY_CAP_SIGMA" if symbol == first["buy"] else "SELL_FLOOR_SIGMA"])
+        if symbol in (boost, base):
+            limits[symbol] = growth_engine.limit_pct((series.get(symbol) or {"close": []})["close"], times)
+        elif sigmas.get(symbol):
+            limits[symbol] = growth_engine.sigma_pct(sigmas[symbol], times)
+    return {**growth_engine.todo(stand, {**today, "limit_pct": limits}, previous),
+            "exposure_outside": stand["exposure_outside"]}
+
+
+def engine_alert(decision: dict[str, Any], line: str | None) -> None:
+    """The engine's line as the first alert (push in every mode, repeated every day it has one), replacing its own."""
+    others = [alert for alert in decision["alerts"] if alert["code"] != ENGINE_ALERT]
+    decision["alerts"] = ([{"code": ENGINE_ALERT, "line": line, "push": True}] if line else []) + others
+
+
+def _engine_carry(decision: dict[str, Any], engine: dict[str, Any]) -> None:
+    """A record that failed or ended before F6: the cell this run already made, else the latest earlier one, moved by
+    growth_engine.carry (only the exit stays). It never raises and never touches the record's status or reasons."""
+    decision.pop("growth_engine", None)
+    if engine["cell"] is None and engine["previous"] is None:
+        return
+    try:
+        session = decision["evaluation_session"] or engine["resolve"]()
+    except Exception:  # noqa: BLE001 - without a calendar the count of days just does not go up
+        session = None
+    for source in (engine["cell"], engine["previous"]):
+        if source is None:
+            continue
+        try:
+            cell = growth_engine.carry(source, session or source["session"])
+            if validate_instance({**decision, "growth_engine": cell}, DECISION_SCHEMA) != validate_instance(
+                    decision, DECISION_SCHEMA):
+                continue
+        except Exception:  # noqa: BLE001 - the FAIL record must stay whatever the engine does
+            continue
+        decision["growth_engine"] = cell
+        engine_alert(decision, cell["line"])
+        return
+    engine_alert(decision, "\uc9c0\uc218 \uc5d4\uc9c4: \uc55e \uacb0\uacfc\ub97c \uc62e\uae30\uc9c0 \ubabb\ud568, \ud560 \uc77c\uc744 \uc9c1\uc811 \ud655\uc778")
+
+
+# ---------------------------------------------------------------------------------------------
 # Alerts (rule file alerts 1 2 3 4 6 9 10 and 11, repetition against the previous decision)
 # ---------------------------------------------------------------------------------------------
 
@@ -332,7 +411,12 @@ def alert_candidates(*, decision: dict[str, Any], previous: dict[str, Any] | Non
                      exceptions: list[tuple[str, str]], previous_run_missing: bool) -> tuple[list[dict[str, Any]], dict[str, str]]:
     states: dict[str, str] = {}
     lines: list[tuple[str, str, bool]] = []  # code, line, repeat-suppressed kind
+    # engine-3x: while the engine is measured apart, its two products have no line of the kinds 1, 2, 9 and 10.
+    engine = decision.get("growth_engine") or {}
+    apart = {engine["names"]["boost"], engine["names"]["base"]} if engine.get("measured_apart") else set()
     for symbol, result in decision["symbols"].items():
+        if symbol in apart:
+            continue
         held = result["role"] == "held"
         evidence = decision["evidence"].get(symbol, {})
         sell = evidence.get("sell") or {}
@@ -361,10 +445,12 @@ def alert_candidates(*, decision: dict[str, Any], previous: dict[str, Any] | Non
         states["2:EXP"] = band
         lines.append(("2:EXP", f"\ub178\ucd9c \ub300\uc5ed {band} (E {decision['exposure']['S7'].get('E')})", True))
     for symbol in decision["exposure"].get("caps") or []:
+        if symbol in apart:
+            continue
         states[f"2:CAP:{symbol}"] = "review"
         lines.append((f"2:CAP:{symbol}", f"\uc885\ubaa9 \uc0c1\ud55c \ucd08\uacfc {symbol}(\uac80\ud1a0 \uac1c\uc2dc, \ub9e4\ub3c4 \uadfc\uac70 \uc544\ub2d8)", True))
     for item in decision["exposure"].get("peaks") or []:
-        if item["state"] in ("near", "review"):
+        if item["state"] in ("near", "review") and item["symbol"] not in apart:
             states[f"2:R5:{item['symbol']}"] = item["state"]
             lines.append((f"2:R5:{item['symbol']}", f"\uace0\uc810 \u221230% {item['symbol']} {item['state']}", True))
     shock = decision.get("shock") or {}
@@ -448,6 +534,16 @@ def decide(*, output_root: Path = AUTO_OUTPUT_ROOT, config_path: Path = core.CON
     previous_all = previous_decisions(Path(output_root), day)
     previous = next((item for _day, item in reversed(previous_all) if item is not None), None)
     carry = ledger_carry(previous_all)
+
+    def resolve_session() -> str | None:
+        from run_portfolio_exposure_review import expected_completed_session
+
+        return expected_completed_session((calendar_loader or _calendar)(now), now)
+
+    carry["engine"] = {  # engine-3x: the latest earlier cell, however old, and this run's one once it is made
+        "previous": next((item["growth_engine"] for _day, item in reversed(previous_all)
+                          if item is not None and item.get("growth_engine") is not None), None),
+        "cell": None, "resolve": resolve_session}
     try:
         # 1 configuration, kill switch, provenance, profile alias.
         config, config_reasons = core.load_config(config_path)
@@ -660,7 +756,9 @@ def _run(*, decision: dict[str, Any], config: dict[str, Any], mode: str, provena
     sectors = {symbol: (watchlist["members"].get(symbol) or {}).get("sector")
                or ((registry["entries"].get(symbol) or {}).get("sector")) for symbol in set(holdings) | set(members)}
     benchmarks = {"SOXX"} | {rules.rg2_benchmark(sector) for sector in sectors.values()}
-    universe = sorted(set(holdings) | set(members) | benchmarks)
+    engine = engine_policy(policy, paths["state"], {**state_holdings, **holdings}, evaluation_session)
+    universe = sorted(set(holdings) | set(members) | benchmarks
+                      | (set() if engine is None else {engine["boost"], engine["base"]}))
     # bar-isolate: T1 isolated these watch-only symbols (checked here, after holdings and benchmarks are known).
     isolated = t1_isolated(t1, holdings=holdings, benchmarks=benchmarks)
     corporate = load_corporate_actions(closes_root, sessions)
@@ -767,7 +865,9 @@ def _run(*, decision: dict[str, Any], config: dict[str, Any], mode: str, provena
                       "research_record": decision["inputs"]["research_record"]["sha256"],
                       "t1_result": decision["inputs"]["t1_result"]["sha256"]},
         hold_range=True,  # close-confirm e: every ticket carries its hold range (priceCalc band, hold)
-        input_block=guard["reasons"])
+        input_block=guard["reasons"], engine=None if engine is None else {**engine, "carry": carry["engine"]})
+    if carry["engine"]["cell"] is not None:
+        decision["growth_engine"] = carry["engine"]["cell"]
     gate1 = session["gate1"]
     decision.update(symbols={symbol: _symbol_view(result) for symbol, result in session["symbols"].items()},
                     evidence=session["evidence"], buy_requirements=session["rows"], tickets=session["planned"]["tickets"],
@@ -801,6 +901,8 @@ def _run(*, decision: dict[str, Any], config: dict[str, Any], mode: str, provena
     missing_previous = previous_day is not None and scheduled and previous_day < scheduled[0]
     decision["alerts"], decision["alert_states"] = alert_candidates(
         decision=decision, previous=previous, mode=mode, exceptions=exceptions, previous_run_missing=bool(missing_previous))
+    if "growth_engine" in decision:
+        engine_alert(decision, decision["growth_engine"]["line"])
     decision["dashboard"] = _dashboard(decision, mode)
     if mode == "apply" and decision["tickets"]:
         start = _earliest_entry_start([(day, ticket.get("session")) for ticket in decision["tickets"]], calendar)
@@ -964,6 +1066,9 @@ def _no_new_session(*, decision: dict[str, Any], carry: dict[str, Any], previous
                          "\uadf8\ub300\ub85c(\uc8fc\ubb38\ud45c\u00b7\uc77c\uc9c0 \uc5c6\uc74c)"}],
         next_action_for_user=(_carried_entry_line(orders, open_tickets, calendar) if mode == "apply" and orders else None),
         next_action_for_cowork=None)
+    if source.get("growth_engine") is not None:  # engine-3x: the to-do is still open, its line is sent again
+        decision["growth_engine"] = copy.deepcopy(source["growth_engine"])
+        engine_alert(decision, decision["growth_engine"]["line"])
     return _finish(decision, output_root, output_directory, carry)
 
 
@@ -1046,7 +1151,8 @@ def evaluate_session(*, day: str, mode: str, issued_at: str, calendar: dict[str,
                      keys: dict[str, Any], gate0: list[str], gate1: list[str],
                      s7_runner: Callable[[list[dict[str, Any]]], dict[str, Any]],
                      research: dict[str, Any], input_hashes: dict[str, Any],
-                     hold_range: bool = False, input_block: list[str] | None = None) -> dict[str, Any]:
+                     hold_range: bool = False, input_block: list[str] | None = None,
+                     engine: dict[str, Any] | None = None) -> dict[str, Any]:
     """F1 judgments, F4 requirements and gates, F5 tickets for one evaluation session.
 
     decide and auto_core_replay both call this (one implementation). bars are load_symbol outputs for every
@@ -1065,6 +1171,9 @@ def evaluate_session(*, day: str, mode: str, issued_at: str, calendar: dict[str,
     sell's regret columns, step, quantity and swap_pair can differ, or the table can end in REGRET_ZERO, LOT_ZERO or
     DEADBAND (no sell ticket that day), as on a day without a candidate.
     None (the replay, the default) keeps the tickets as before.
+    engine (engine-3x): decide's engine_policy result with carry ({previous, cell}); the day's growth_engine cell is
+    left in carry["cell"], so it survives a later failure of the run. While the cell says suppress_new_buys, every buy
+    is blocked through input_block (ENGINE_PAUSE), never a sell gate. None (the replay, the default) = as before.
     """
     sessions = sorted(calendar["sessions"])
     later = [item for item in sessions if item > evaluation_session]
@@ -1259,6 +1368,23 @@ def evaluate_session(*, day: str, mode: str, issued_at: str, calendar: dict[str,
                     indicators={**view["indicators"], symbol: marks_of(result)}, model_for=None, hold_eval=None)
         return view
 
+    if engine is not None and review.get("engine") is not None:
+        block = ([] if research["block"] is None else [f"RESEARCH_RECORD_NOT_OK:{research['block']}"])
+
+        def engine_gate() -> str:
+            return rules.rrec1(benchmark=series.get(rules.C["RREC_BENCHMARK"]), candidate=series[engine["base"]],
+                               evaluation_session=evaluation_session, ev3_user_dates=ev3, thesis_damage=damage,
+                               candidate_symbol=engine["base"], research_sessions=research["sessions"],
+                               card_accepted_on=review["engine"]["thesis_ok_on"])["status"]
+
+        cell = engine_cell(
+            stand=review["engine"], review=review, names=engine, series=series, sigmas=ctx["sigmas"],
+            pauses=review["engine"]["pause_reasons"] + block + list(input_block or [])
+            + [reason for reason in gate1 if reason in ENGINE_GATE1],
+            gate_of=engine_gate, evaluation_session=evaluation_session, previous=engine["carry"]["previous"])
+        engine["carry"]["cell"] = cell
+        if cell["suppress_new_buys"]:
+            ctx["input_block"].append(ENGINE_PAUSE)
     if hold_range:
         ctx["hold_eval"] = hold_eval
     planned = tickets_module.plan(ctx)
@@ -1375,6 +1501,7 @@ def _settle(decision: dict[str, Any], carry: dict[str, Any]) -> None:
         decision.update(f6_ran=False, keys=dict(carry["keys"]), carried_from=carry["carried_from"],
                         attributed_orders=[dict(entry) for entry in carry["attributed_orders"]],
                         open_tickets=[dict(ticket) for ticket in carry["open_tickets"]])
+        _engine_carry(decision, carry["engine"])
     if decision["status"] != "FAIL":
         return
     if decision["tickets"]:

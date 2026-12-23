@@ -81,7 +81,7 @@ class RealPolicyValueTests(unittest.TestCase):
                          (False, "none", None))
 
     def test_b_auto_core_collects_qqq_closes(self) -> None:
-        self.assertEqual(_load(AUTO_CORE_POLICY)["symbols_extra"], ["SOXX", "GRID", "SPY", "QQQ"])
+        self.assertEqual(_load(AUTO_CORE_POLICY)["symbols_extra"], ["SOXX", "GRID", "SPY", "QQQ", "TQQQ"])
 
 
 class QqqExposureTests(unittest.TestCase):
