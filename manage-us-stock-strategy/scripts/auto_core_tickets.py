@@ -24,6 +24,7 @@ from fractions import Fraction
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
+from auto_core_reconcile import ET, US_DAY_CLOSE, _kst_moment  # recon-dt2: T1's reading of ord_dt (the U.S. order day)
 from auto_core_reconcile import _clock as order_clock  # T1's ust21150 ord_time reading (KST, "17:29:23" or "172923")
 from portfolio_exposure import WEIGHT_STEP, earnings_blackout, effective_exposure, floor_to_step
 
@@ -519,25 +520,28 @@ def ticket_session_ended(ticket: dict[str, Any], evaluation_session: str) -> boo
 
 
 def order_days(ticket: dict[str, Any], calendar: dict[str, Any]) -> list[str] | None:
-    """r3 R3-2: the KST order days (ust21150 ord_dt) that can hold the ticket's order: from its issue KST day to the
-    KST day of its session's regular close (the operating calendar's core_close_at: 05:00 KST in summer, 06:00 in
-    winter, earlier on an early close). A weekday ticket gives its issue day and the next day; a Saturday ticket
-    for Monday gives Saturday to Tuesday. None = the window is unknown (fail closed): the session is not in the
-    calendar, or it closes before the issue day."""
+    """r3 R3-2, recon-dt2: the order days read for the ticket. ust21150 ord_dt is the U.S. trading day (as T1 reads
+    it), so the ticket's own order is dated its session, also when it is entered after midnight KST. The days run
+    from the day before the issue KST day (from the session when that is earlier) to the session: the day after the
+    session is the next session's order day and is not read, and the days before the session are read only to find
+    undated rows (ticket_rows). A weekday ticket gives the day before and its session; a Saturday ticket for Monday
+    gives Friday to Monday. None = the window is unknown (fail closed): the session is not in the calendar, or it
+    closes (core_close_at, KST) before the issue day."""
     row = (calendar.get("sessions") or {}).get(ticket["session"])
     if row is None:
         return None
-    first = date.fromisoformat(ticket["issued_day"])
-    last = datetime.fromisoformat(row["core_close_at"]).astimezone(KST).date()
-    if last < first:
+    issued, session = date.fromisoformat(ticket["issued_day"]), date.fromisoformat(ticket["session"])
+    if datetime.fromisoformat(row["core_close_at"]).astimezone(KST).date() < issued:
         return None
-    return [(first + timedelta(days=offset)).isoformat() for offset in range((last - first).days + 1)]
+    first = min(issued - timedelta(days=1), session)
+    return [(first + timedelta(days=offset)).isoformat() for offset in range((session - first).days + 1)]
 
 
 def session_close(ticket: dict[str, Any], calendar: dict[str, Any]) -> datetime | None:
     """pre-on-fix 1 (judge2 G 1): the KST time of the ticket session's regular close (the operating calendar's
-    core_close_at, earlier on an early close), the end of the last order day of order_days. None = unknown (the
-    session is not in the calendar or its close cannot be read): the caller treats it as ORDER_WINDOW_UNKNOWN."""
+    core_close_at: 05:00 the next day in summer, 06:00 in winter, earlier on an early close), the last moment an
+    order can be the ticket's (ticket_rows). None = unknown (the session is not in the calendar or its close cannot
+    be read): the caller treats it as ORDER_WINDOW_UNKNOWN."""
     row = (calendar.get("sessions") or {}).get(ticket["session"])
     if row is None:
         return None
@@ -556,61 +560,75 @@ def issue_time(ticket: dict[str, Any]) -> time | None:
 
 def ticket_rows(ticket: dict[str, Any], dated_rows: list[tuple[str, dict[str, Any]]],
                 attributed: set[tuple[str, str]], *, close_at: datetime | None) -> dict[str, Any]:
-    """r4 R4-1: the order rows that can be the ticket's, from (KST order day, ust21150 row) pairs of its order
-    days: its ticker and side, an (ord_dt, ord_no) not attributed to a ticket already, and on its issue KST day
-    only ord_time >= the issue time (an order placed before the ticket was issued is not for it). orders = the
-    (ord_dt, ord_no) of the rows kept. A candidate row without an order number, or an issue-day row whose order
-    time (or the ticket's issue time) cannot be read, makes the outcome unknown (note set, fail closed).
-    pre-on-fix 1 (judge2 G 1): close_at = session_close, the KST time of the session's regular close. On its KST
-    day (the last order day) only ord_time <= that time counts (an order placed after the close is not for the
-    ticket); an unreadable order time there is ORD_TIME_UNREADABLE. When the issue day is that day too, both
-    bounds apply. close_at None = ORDER_WINDOW_UNKNOWN (fail closed).
-    t1-safety (judge2 G 2, T1's FILL_ROW_DUPLICATE_CONFLICT rule): an (ord_dt, ord_no) that comes twice as the
-    very same row counts once; a candidate row whose (ord_dt, ord_no) also comes as a different row makes the
-    outcome unknown (ORD_NO_DUPLICATE_CONFLICT)."""
+    """r4 R4-1, recon-dt2: the order rows that are the ticket's, from (ord_dt, ust21150 row) pairs of its order
+    days: its ticker and side, an (ord_dt, ord_no) not attributed to a ticket already. ord_dt is the U.S. trading
+    day; a row dated after the session is no candidate. The order clock (KST) of a row dated D is read twice:
+      U.S. reading  the moment after D-1 20:00 ET and not after D 20:00 ET (T1's _kst_moment; None when a daylight
+                    saving Sunday gives no single answer: then it lies in no window)
+      KST reading   that clock on the KST day D
+    The window is the issue time to close_at (session_close, the KST time of the session's regular close).
+      certain  D = the session and the U.S. reading lies in the window: counted (rows; orders = its (ord_dt, ord_no))
+      undated  not certain, but one of the two readings lies in the window (e.g. a morning reserved or after-hours
+               order): never counted. undated = True holds the outcome (read_outcomes): no row is counted, or every
+               counted row has no fill while an undated row has one (or an unreadable cntr_qty)
+      else     placed before the issue or after the close: not the ticket's
+    Cells: a row dated before the session cannot be certain, so without an order number, with a duplicate conflict
+    or with an unreadable order time it is undated (an old broken row does not block every later ticket). On the
+    session's day the same cells make the outcome unknown (note set, fail closed): ORD_NO_UNREADABLE,
+    ORD_NO_DUPLICATE_CONFLICT (t1-safety, T1's FILL_ROW_DUPLICATE_CONFLICT rule; the very same row twice counts
+    once), ORD_TIME_UNREADABLE. A row left to judge with an unreadable issue time is ISSUED_AT_UNREADABLE; close_at
+    None is ORDER_WINDOW_UNKNOWN (pre-on-fix 1)."""
     if close_at is None:
         return {"rows": [], "orders": [], "note": "ORDER_WINDOW_UNKNOWN"}
-    close_kst = close_at.astimezone(KST)
-    end_day, end_clock = close_kst.date().isoformat(), close_kst.time().replace(tzinfo=None)
     side_name = SIDE_NAMES[ticket["side"]]
     start = issue_time(ticket)
+    issued = None if start is None else datetime.combine(date.fromisoformat(ticket["issued_day"]), start, tzinfo=KST)
     rows: list[dict[str, Any]] = []
     orders: list[dict[str, str]] = []
+    undated: list[dict[str, Any]] = []
     by_order: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for day, row in dated_rows:
         by_order.setdefault((day, str(row.get("ord_no") or "").strip()), []).append(row)
     used: set[tuple[str, str]] = set()
     for day, row in dated_rows:
         if str(row.get("stk_cd") or "").strip().upper() != ticket["ticker"] \
-                or str(row.get("slby_tp_nm") or "").strip() != side_name:
+                or str(row.get("slby_tp_nm") or "").strip() != side_name or day > ticket["session"]:
             continue
-        number = str(row.get("ord_no") or "").strip()
-        if not number:
-            return {"rows": [], "orders": [], "note": "ORD_NO_UNREADABLE"}
-        if any(other != row for other in by_order[(day, number)]):
-            return {"rows": [], "orders": [], "note": "ORD_NO_DUPLICATE_CONFLICT"}
-        if (day, number) in used:  # the very same row again: counted once
-            continue
-        used.add((day, number))
-        if (day, number) in attributed:
-            continue
-        if day == ticket["issued_day"]:
-            if start is None:
-                return {"rows": [], "orders": [], "note": "ISSUED_AT_UNREADABLE"}
-            placed = order_clock(row.get("ord_time"))
+        number, placed = str(row.get("ord_no") or "").strip(), order_clock(row.get("ord_time"))
+        conflict = any(other != row for other in by_order[(day, number)])
+        if day < ticket["session"]:
+            if (day, number) in attributed:
+                continue
+            if not number or conflict or placed is None:
+                undated.append(row)
+                continue
+        else:
+            if not number:
+                return {"rows": [], "orders": [], "note": "ORD_NO_UNREADABLE"}
+            if conflict:
+                return {"rows": [], "orders": [], "note": "ORD_NO_DUPLICATE_CONFLICT"}
+            if (day, number) in used:  # the very same row again: counted once
+                continue
+            used.add((day, number))
+            if (day, number) in attributed:
+                continue
             if placed is None:
                 return {"rows": [], "orders": [], "note": "ORD_TIME_UNREADABLE"}
-            if placed < start:
-                continue
-        if day == end_day:
-            placed = order_clock(row.get("ord_time"))
-            if placed is None:
-                return {"rows": [], "orders": [], "note": "ORD_TIME_UNREADABLE"}
-            if placed > end_clock:
-                continue
-        rows.append(row)
-        orders.append({"ord_dt": day, "ord_no": number})
-    return {"rows": rows, "orders": orders, "note": None}
+        if issued is None:
+            return {"rows": [], "orders": [], "note": "ISSUED_AT_UNREADABLE"}
+        order_day = date.fromisoformat(day)
+        us_reading = _kst_moment(placed, order_day,
+                                 datetime.combine(order_day - timedelta(days=1), US_DAY_CLOSE, tzinfo=ET),
+                                 datetime.combine(order_day, US_DAY_CLOSE, tzinfo=ET), low_open=True)
+        kst_reading = datetime.combine(order_day, placed, tzinfo=KST)
+        if day == ticket["session"] and us_reading is not None and issued <= us_reading <= close_at:
+            rows.append(row)
+            orders.append({"ord_dt": day, "ord_no": number})
+        elif any(moment is not None and issued <= moment <= close_at for moment in (us_reading, kst_reading)):
+            undated.append(row)
+    unfilled = all(_quantity(row.get("cntr_qty")) == 0 for row in rows)  # also true without a counted row
+    held = bool(undated) and (not rows or (unfilled and any(_quantity(row.get("cntr_qty")) != 0 for row in undated)))
+    return {"rows": rows, "orders": orders, "note": None, "undated": held}
 
 
 def attribute_orders(ledger: list[dict[str, Any]], new: list[dict[str, Any]], run_day: str) -> list[dict[str, Any]]:
@@ -631,7 +649,7 @@ def attribute_orders(ledger: list[dict[str, Any]], new: list[dict[str, Any]], ru
 def classify_outcome(ticket: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
     """not_entered | filled | partial | unfilled | changed from the broker's order rows of that symbol and side.
 
-    rows are ust21150 rows (query_tp 1: orders with or without fills) of the ticket's order days (order_days),
+    rows are ust21150 rows (query_tp 1: orders with or without fills) of the ticket's U.S. order days (order_days),
     as chosen by ticket_rows (r4 R4-1). Filled quantities and the average fill price come from cntr_qty and cntr_uv only.
     """
     side_name = SIDE_NAMES[ticket["side"]]

@@ -1,9 +1,9 @@
 """pre-on-fix: three core fixes before decision_mode apply (redesign-t2 judge2 G 1, 4, 6).
 
 Fix 4: on a no-new-session day the user line of the carried order rows names their issue day and says not to
-enter them again if already entered. Fix 1 (r4 E): on the last order day (the KST day of the session's close)
-only rows placed at or before the close count for the ticket. Fix 6: G0_TICKET_SESSION_NOT_YET on a new-session
-day is pushed as an exception (gate0 and the HOLD are unchanged).
+enter them again if already entered. Fix 1 (r4 E): only rows placed at or before the session's close count for the
+ticket (recon-dt2: they are dated the session, also after midnight KST). Fix 6: G0_TICKET_SESSION_NOT_YET on a
+new-session day is pushed as an exception (gate0 and the HOLD are unchanged).
 
 All inputs are synthetic (TEST_ONLY), built on test_auto_core_decide.Env. No network, no Kiwoom.
 """
@@ -136,7 +136,7 @@ class NoNewSessionEntryLineTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------------------------
-# Fix 1: rows after the session close on the last order day
+# Fix 1: rows after the session close (dated the session: ord_dt is the U.S. trading day, recon-dt2)
 # ---------------------------------------------------------------------------------------------
 
 def _ticket(session="2026-10-14", issued_at="2026-10-14 07:45 KST", issued_day="2026-10-14"):
@@ -166,33 +166,33 @@ class SessionCloseBoundTests(unittest.TestCase):
 
     def test_a_row_after_the_summer_close_is_left_out(self):
         ticket = _ticket()
-        late = _chosen(ticket, [("2026-10-15", _row("0000001", "05:30:00"))])
+        late = _chosen(ticket, [("2026-10-14", _row("0000001", "05:30:00"))])
         self.assertEqual((late["note"], late["rows"], late["orders"]), (None, [], []))
         self.assertEqual(tickets_module.classify_outcome(ticket, late["rows"])["state"], "not_entered")
         # The close itself and the minute before count.
-        kept = _chosen(ticket, [("2026-10-15", _row("0000002", "04:59:00")), ("2026-10-15", _row("0000003", "050000"))])
-        self.assertEqual(kept["orders"], [{"ord_dt": "2026-10-15", "ord_no": "0000002"},
-                                          {"ord_dt": "2026-10-15", "ord_no": "0000003"}])
+        kept = _chosen(ticket, [("2026-10-14", _row("0000002", "04:59:00")), ("2026-10-14", _row("0000003", "050000"))])
+        self.assertEqual(kept["orders"], [{"ord_dt": "2026-10-14", "ord_no": "0000002"},
+                                          {"ord_dt": "2026-10-14", "ord_no": "0000003"}])
         self.assertEqual(tickets_module.classify_outcome(ticket, kept["rows"][:1])["state"], "filled")
 
     def test_the_winter_close_is_06_00(self):
         ticket = _ticket(session="2026-11-04", issued_at="2026-11-04 07:45 KST", issued_day="2026-11-04")
-        chosen = _chosen(ticket, [("2026-11-05", _row("0000001", "05:30:00")), ("2026-11-05", _row("0000002", "06:01:00"))])
-        self.assertEqual(chosen["orders"], [{"ord_dt": "2026-11-05", "ord_no": "0000001"}])
+        chosen = _chosen(ticket, [("2026-11-04", _row("0000001", "05:30:00")), ("2026-11-04", _row("0000002", "06:01:00"))])
+        self.assertEqual(chosen["orders"], [{"ord_dt": "2026-11-04", "ord_no": "0000001"}])
 
     def test_an_early_close_uses_its_own_time(self):
         calendar = copy.deepcopy(CALENDAR)
         calendar["sessions"]["2026-11-27"].update(core_close_at="2026-11-27T13:00:00-05:00", close_type="EARLY")
         ticket = _ticket(session="2026-11-27", issued_at="2026-11-27 07:45 KST", issued_day="2026-11-27")
-        late = _chosen(ticket, [("2026-11-28", _row("0000001", "03:30:00"))], calendar)
+        late = _chosen(ticket, [("2026-11-27", _row("0000001", "03:30:00"))], calendar)
         self.assertEqual((late["note"], late["orders"]), (None, []))
-        kept = _chosen(ticket, [("2026-11-28", _row("0000002", "02:59:00"))], calendar)
-        self.assertEqual(kept["orders"], [{"ord_dt": "2026-11-28", "ord_no": "0000002"}])
+        kept = _chosen(ticket, [("2026-11-27", _row("0000002", "02:59:00"))], calendar)
+        self.assertEqual(kept["orders"], [{"ord_dt": "2026-11-27", "ord_no": "0000002"}])
 
     def test_an_unreadable_order_time_on_the_last_day_is_unknown(self):
         for placed in ("", "x", "25:00:00"):
             with self.subTest(placed=placed):
-                chosen = _chosen(_ticket(), [("2026-10-15", _row("0000001", placed))])
+                chosen = _chosen(_ticket(), [("2026-10-14", _row("0000001", placed))])
                 self.assertEqual(chosen, {"rows": [], "orders": [], "note": "ORD_TIME_UNREADABLE"})
 
     def test_an_unknown_close_is_order_window_unknown(self):
@@ -200,19 +200,20 @@ class SessionCloseBoundTests(unittest.TestCase):
                                                     close_at=None),
                          {"rows": [], "orders": [], "note": "ORDER_WINDOW_UNKNOWN"})
 
-    def test_the_issue_day_bound_is_unchanged(self):
+    def test_the_issue_day_morning_is_not_counted(self):
+        # 07:44:59 is before the issue; 07:45:00 can be the morning of 10/14 or of 10/15 (undated, recon-dt2).
         ticket = _ticket()
         chosen = _chosen(ticket, [("2026-10-14", _row("0000001", "07:44:59")), ("2026-10-14", _row("0000002", "07:45:00")),
                                   ("2026-10-14", _row("0000003", "23:30:00"))])
-        self.assertEqual([order["ord_no"] for order in chosen["orders"]], ["0000002", "0000003"])
+        self.assertEqual([order["ord_no"] for order in chosen["orders"]], ["0000003"])
         self.assertEqual(_chosen(ticket, [("2026-10-14", _row("0000001", ""))])["note"], "ORD_TIME_UNREADABLE")
 
-    def test_issue_day_and_last_day_the_same_applies_both_bounds(self):
+    def test_issued_after_midnight_of_its_session_applies_both_bounds(self):
         # Issued at 00:10 KST on 10/15 for the 10/14 session (close 05:00 KST on 10/15).
         ticket = _ticket(session="2026-10-14", issued_at="2026-10-15 00:10 KST", issued_day="2026-10-15")
-        self.assertEqual(tickets_module.order_days(ticket, CALENDAR), ["2026-10-15"])
-        chosen = _chosen(ticket, [("2026-10-15", _row("0000001", "00:05:00")), ("2026-10-15", _row("0000002", "01:00:00")),
-                                  ("2026-10-15", _row("0000003", "05:30:00"))])
+        self.assertEqual(tickets_module.order_days(ticket, CALENDAR), ["2026-10-14"])
+        chosen = _chosen(ticket, [("2026-10-14", _row("0000001", "00:05:00")), ("2026-10-14", _row("0000002", "01:00:00")),
+                                  ("2026-10-14", _row("0000003", "05:30:00"))])
         self.assertEqual([order["ord_no"] for order in chosen["orders"]], ["0000002"])
 
 
@@ -229,17 +230,17 @@ class ReadOutcomesCloseTests(unittest.TestCase):
         return ticket, block
 
     def test_a_row_after_the_close_is_not_the_tickets(self):
-        ticket, block = self.read({"20261002": [_row("0000001", "05:30:00")]})
+        ticket, block = self.read({"20261001": [_row("0000001", "05:30:00")]})
         self.assertEqual([(item["ticket_id"], item["state"]) for item in block["outcomes"]],
                          [(ticket["ticket_id"], "not_entered")])
         self.assertEqual(block["attributed"], [])
-        ticket, block = self.read({"20261002": [_row("0000001", "04:59:00")]})
+        ticket, block = self.read({"20261001": [_row("0000001", "04:59:00")]})
         self.assertEqual([item["state"] for item in block["outcomes"]], ["filled"])
-        self.assertEqual(block["attributed"], [{"ord_dt": "2026-10-02", "ord_no": "0000001",
+        self.assertEqual(block["attributed"], [{"ord_dt": "2026-10-01", "ord_no": "0000001",
                                                 "ticket_id": ticket["ticket_id"]}])
 
     def test_an_unreadable_last_day_time_leaves_the_ticket_open(self):
-        ticket, block = self.read({"20261002": [_row("0000001", "")]})
+        ticket, block = self.read({"20261001": [_row("0000001", "")]})
         self.assertEqual((block["outcomes"], [item["ticket_id"] for item in block["open_tickets"]]),
                          ([], [ticket["ticket_id"]]))
         self.assertIn(f"OUTCOME_UNKNOWN:{ticket['ticket_id']}", block["reasons"])

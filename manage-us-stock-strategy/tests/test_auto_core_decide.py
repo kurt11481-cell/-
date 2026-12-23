@@ -768,8 +768,8 @@ SATURDAY, MONDAY, TUESDAY, WEDNESDAY = "2026-10-17", "2026-10-19", "2026-10-20",
 
 class OrderWindowTests(unittest.TestCase):
     """r3 R3-1/R3-2 through decide: a ticket is classified only after its session ended, from the order rows of
-    its issue KST day to the KST day of its session's close (a Saturday ticket for Monday reads Saturday to
-    Tuesday, a weekday ticket its issue day and the next)."""
+    its U.S. order days (ord_dt, recon-dt2): the day before its issue KST day to its session (a Saturday ticket for
+    Monday reads Friday to Monday, a weekday ticket the day before and its session)."""
 
     def setUp(self):
         self.env = Env(decision_mode="apply")
@@ -816,7 +816,7 @@ class OrderWindowTests(unittest.TestCase):
         return [entry["payload"]["outcome_state"] for entry in journal_module.load_journal(self.env.journal)["entries"]
                 if entry["entry_type"] == "ticket_outcome"]
 
-    def test_saturday_ticket_for_monday_reads_saturday_to_tuesday(self):
+    def test_saturday_ticket_for_monday_reads_friday_to_monday(self):
         ticket = self.source(SATURDAY, "2026-10-16", MONDAY)
         for rows, fills, state in (([self.row()], self.sold(MONDAY), "filled"), ([], [], "not_entered")):
             with self.subTest(state=state):
@@ -824,17 +824,17 @@ class OrderWindowTests(unittest.TestCase):
                 reader = FakeReader(fills={MONDAY.replace("-", ""): rows})  # entered Monday evening KST
                 decision = self.run_on(TUESDAY, R3_DAYS, reader, fills)
                 self.assertEqual((decision["evaluation_session"], decision["no_new_session"]), (MONDAY, False))
-                self.assertEqual(self.order_days(reader), ["20261017", "20261018", "20261019", "20261020"])
+                self.assertEqual(self.order_days(reader), ["20261016", "20261017", "20261018", "20261019"])
                 self.assertEqual([(item["ticket_id"], item["state"]) for item in decision["outcomes"]],
                                  [(ticket["ticket_id"], state)])
                 self.assertEqual(decision["open_tickets"], [])
                 self.assertEqual(self.journaled_states(), [state])
 
-    def test_weekday_ticket_reads_its_issue_day_and_the_next(self):
+    def test_weekday_ticket_reads_the_day_before_and_its_session(self):
         ticket = self.source("2026-10-14", "2026-10-13", "2026-10-14")
         reader = FakeReader(fills={"20261014": [self.row()]})
         decision = self.run_on("2026-10-15", R3_DAYS, reader, self.sold("2026-10-14"))
-        self.assertEqual(self.order_days(reader), ["20261014", "20261015"])
+        self.assertEqual(self.order_days(reader), ["20261013", "20261014"])
         self.assertEqual([(item["ticket_id"], item["state"]) for item in decision["outcomes"]],
                          [(ticket["ticket_id"], "filled")])
 
@@ -868,11 +868,11 @@ class OrderWindowTests(unittest.TestCase):
         again = self.run_on(TUESDAY, days, FakeReader())
         self.assertEqual((again["status"], again["no_new_session"], again["carried_from"]), ("OK", True, SATURDAY))
         self.assertEqual(list((self.env.output / TUESDAY).glob("decision.rerun-*.json")), [])
-        # Wednesday 07:45 KST: Tuesday's session has ended; Saturday's ticket is read from Saturday to Wednesday.
+        # Wednesday 07:45 KST: Tuesday's session has ended; Saturday's ticket is read from Friday to Tuesday.
         reader = FakeReader(fills={TUESDAY.replace("-", ""): [self.row()]})
         decision = self.run_on(WEDNESDAY, days, reader, self.sold(TUESDAY))
         self.assertEqual((decision["evaluation_session"], decision["no_new_session"]), (TUESDAY, False))
-        self.assertEqual(self.order_days(reader), ["20261017", "20261018", "20261019", "20261020", "20261021"])
+        self.assertEqual(self.order_days(reader), ["20261016", "20261017", "20261018", "20261019", "20261020"])
         self.assertEqual([(item["ticket_id"], item["state"]) for item in decision["outcomes"]],
                          [(ticket["ticket_id"], "filled")])
         self.assertEqual((decision["f6_ran"], decision["carried_from"], decision["open_tickets"]), (True, None, []))
@@ -902,7 +902,7 @@ class OrderWindowTests(unittest.TestCase):
                                    TUESDAY.replace("-", ""): [self.row()]})
         decision = self.run_on(WEDNESDAY, days, reader, self.sold(TUESDAY))
         self.assertEqual(self.order_days(reader),
-                         ["20261016", "20261017", "20261018", "20261019", "20261020", "20261021"])
+                         ["20261015", "20261016", "20261017", "20261018", "20261019", "20261020"])
         self.assertEqual([(item["ticket_id"], item["state"]) for item in decision["outcomes"]],
                          [(friday["ticket_id"], "unfilled"), (ticket["ticket_id"], "filled")])
         self.assertEqual(sorted(self.journaled_states()), ["filled", "unfilled"])
@@ -1047,25 +1047,25 @@ class OrderAttributionTests(unittest.TestCase):
         return record
 
     def test_a_row_entered_after_midnight_counts_only_for_its_ticket(self):
-        # T (issued Wednesday D, session D) is entered at 00:30 KST on D+1, during its session.
+        # T (issued Wednesday D, session D) is entered at 00:30 KST on D+1, during its session: its ord_dt is D.
         old = {"ord_dt": "2026-09-15", "ord_no": "0000901", "ticket_id": "AT-20260914-SOXL-1"}
         kept = {"ord_dt": "2026-09-16", "ord_no": "0000902", "ticket_id": "AT-20260915-SOXL-1"}
         first = self.ticket(D_R4, D_R4)
         self.source(D_R4, "2026-10-13", [first], attributed=[old, kept])
         row = _order_row("0000101", "00:30:00")
-        reader = FakeReader(fills={"20261015": [row]})
+        reader = FakeReader(fills={"20261014": [row]})
         d1 = self.run_on(D1_R4, reader, self.sold(D_R4))
-        self.assertEqual(OrderWindowTests.order_days(reader), ["20261014", "20261015"])
+        self.assertEqual(OrderWindowTests.order_days(reader), ["20261013", "20261014"])
         self.assertEqual(self.states(d1), [(first["ticket_id"], "filled")])
-        mine = {"ord_dt": D1_R4, "ord_no": "0000101", "ticket_id": first["ticket_id"]}
+        mine = {"ord_dt": D_R4, "ord_no": "0000101", "ticket_id": first["ticket_id"]}
         # The 30 calendar days of D+1 start on 2026-09-16: the 2026-09-15 entry is dropped.
         self.assertEqual(self.written(D1_R4)["attributed_orders"], [kept, mine])
         # T' (same symbol and side) issued on D+1 at 07:45 KST; the user does not enter it.
         second = self.ticket(D1_R4, D1_R4, key="e" * 64)
         self.add_ticket(D1_R4, second)
-        reader = FakeReader(fills={"20261015": [row]})  # the D+1 00:30 row is read again for T'
+        reader = FakeReader(fills={"20261014": [row]})  # the D+1 00:30 row is read again for T'
         d2 = self.run_on(D2_R4, reader)
-        self.assertEqual(OrderWindowTests.order_days(reader), ["20261015", "20261016"])
+        self.assertEqual(OrderWindowTests.order_days(reader), ["20261014", "20261015"])
         self.assertEqual(self.states(d2), [(second["ticket_id"], "not_entered")])
         self.assertEqual(d2["outcomes"][0]["rows"], 0)
         # The window moves with the run day: from D+2 it starts on 2026-09-17.
@@ -1079,9 +1079,9 @@ class OrderAttributionTests(unittest.TestCase):
         first = self.ticket(D_R4, D_R4)
         self.source(D_R4, "2026-10-13", [first])
         late = _order_row("0000102", "04:30:00")
-        d1 = self.run_on(D1_R4, FakeReader(fills={"20261015": [late]}), self.sold(D_R4))
+        d1 = self.run_on(D1_R4, FakeReader(fills={"20261014": [late]}), self.sold(D_R4))
         self.assertEqual(self.states(d1), [(first["ticket_id"], "filled")])
-        mine = [{"ord_dt": D1_R4, "ord_no": "0000102", "ticket_id": first["ticket_id"]}]
+        mine = [{"ord_dt": D_R4, "ord_no": "0000102", "ticket_id": first["ticket_id"]}]
         self.assertEqual(d1["attributed_orders"], mine)
         second = self.ticket(D1_R4, D1_R4, key="e" * 64)
         self.add_ticket(D1_R4, second)
@@ -1089,19 +1089,19 @@ class OrderAttributionTests(unittest.TestCase):
         self.assertEqual((held["status"], held["reasons"]), ("HOLD", ["T1_RESULT_MISSING"]))
         record = self.written(D2_R4)
         self.assertEqual((record["f6_ran"], record["carried_from"], record["attributed_orders"]), (False, D1_R4, mine))
-        reader = FakeReader(fills={"20261015": [late]})
+        reader = FakeReader(fills={"20261014": [late]})
         d3 = self.run_on(D3_R4, reader)
-        self.assertEqual(OrderWindowTests.order_days(reader), ["20261015", "20261016"])
+        self.assertEqual(OrderWindowTests.order_days(reader), ["20261014", "20261015"])
         self.assertEqual(self.states(d3), [(second["ticket_id"], "not_entered")])
         self.assertEqual(d3["attributed_orders"], mine)
 
     def test_compare_mode_keeps_no_list(self):
-        # Compare mode: no ledger update, so the D+1 row is read again for T' (as before r4). pre-on-fix 1: the
-        # 08:10 KST row is after T's session closed (05:00), so it is not T's; it is T''s.
+        # Compare mode: no ledger update. The 18:10 KST row dated D+1 is the next session's (recon-dt2): it is not
+        # read for T; it is T''s.
         self.make_env("compare")
         first = self.ticket(D_R4, D_R4)
         self.source(D_R4, "2026-10-13", [first])
-        late = _order_row("0000102", "08:10:00")
+        late = _order_row("0000102", "18:10:00")
         d1 = self.run_on(D1_R4, FakeReader(fills={"20261015": [late]}), self.sold(D_R4))
         self.assertEqual((self.states(d1), d1["attributed_orders"]), ([(first["ticket_id"], "not_entered")], []))
         second = self.ticket(D1_R4, D1_R4, key="e" * 64)
@@ -1111,7 +1111,7 @@ class OrderAttributionTests(unittest.TestCase):
 
     def test_within_one_run_a_row_counts_once_in_both_modes(self):
         # A (issued Tuesday, session Tuesday, left open) and B (issued Wednesday D) are classified in the same run.
-        # A's window ends on D at 05:00 KST (pre-on-fix 1); a row at 04:30 KST on D is taken by the older A.
+        # A's window ends on D at 05:00 KST (pre-on-fix 1); a row at 04:30 KST on D (ord_dt Tuesday) is taken by A.
         for mode in ("compare", "apply"):
             with self.subTest(mode=mode):
                 self.make_env(mode)
@@ -1119,11 +1119,11 @@ class OrderAttributionTests(unittest.TestCase):
                 older["issued_day"] = "2026-10-13"
                 newer = self.ticket(D_R4, D_R4)
                 self.source(D_R4, "2026-10-13", [newer], open_tickets=[older])
-                reader = FakeReader(fills={"20261014": [_order_row("0000301", "04:30:00")]})
+                reader = FakeReader(fills={"20261013": [_order_row("0000301", "04:30:00")]})
                 decision = self.run_on(D1_R4, reader, self.sold("2026-10-13"))
                 self.assertEqual(self.states(decision),
                                  [(older["ticket_id"], "filled"), (newer["ticket_id"], "not_entered")])
-                expected = [{"ord_dt": D_R4, "ord_no": "0000301", "ticket_id": older["ticket_id"]}]
+                expected = [{"ord_dt": "2026-10-13", "ord_no": "0000301", "ticket_id": older["ticket_id"]}]
                 self.assertEqual(self.written(D1_R4)["attributed_orders"], expected if mode == "apply" else [])
 
     def test_issue_day_row_before_the_issue_time_is_not_the_tickets(self):
@@ -1146,7 +1146,7 @@ class OrderAttributionTests(unittest.TestCase):
         # r2 R2-7: such an outcome does not update the ledger (keys or attributed orders).
         first = self.ticket(D_R4, D_R4)
         self.source(D_R4, "2026-10-13", [first])
-        decision = self.run_on(D1_R4, FakeReader(fills={"20261015": [_order_row("0000101", "00:30:00")]}))
+        decision = self.run_on(D1_R4, FakeReader(fills={"20261014": [_order_row("0000101", "00:30:00")]}))
         self.assertTrue(decision["outcomes"][0]["reconcile_mismatch"])
         self.assertEqual(decision["attributed_orders"], [])
 

@@ -27,14 +27,21 @@ Kiwoom. Every other file keeps `quantity_authority="none"`.
 4. F6 outcomes: read-only `ust21150` (order fills, `query_tp 1`) and `ust21050` (open orders). Nothing else is
    read from the broker. A ticket is classified only after its session has ended (ticket session <= the
    evaluation session); until then it stays open (no read, no ledger change) and G0 fails
-   (`G0_TICKET_SESSION_NOT_YET`). Its order days run from its issue KST day to the KST day of its session's
-   regular close (calendar `core_close_at`, early closes included): a weekday ticket reads its issue day and the
-   next, a Saturday ticket for Monday reads Saturday to Tuesday (`auto_core_tickets.ticket_session_ended`,
+   (`G0_TICKET_SESSION_NOT_YET`). `ord_dt` is the U.S. trading day, as in the reconciliation (recon-dt2): the
+   ticket's own order is dated its session, also when it is entered after midnight KST. Its order days run from
+   the day before its issue KST day to its session: a weekday ticket reads the day before and its session, a
+   Saturday ticket for Monday reads Friday to Monday (`auto_core_tickets.ticket_session_ended`,
    `order_days`; an unknown window = `OUTCOME_UNKNOWN`). An order row counts for one ticket only (r4):
    tickets are classified oldest first; a row whose (ord_dt, ord_no) is in the ledger's `attributed_orders` or
-   was taken by a ticket classified earlier in the run is left out, and on the issue KST day only rows with
-   `ord_time` >= the ticket's issue time count (`auto_core_tickets.ticket_rows`; a candidate row without an
-   order number, or an issue-day row without a readable order time = `OUTCOME_UNKNOWN`). The tickets classified
+   was taken by a ticket classified earlier in the run is left out. A row counts when it is dated the session and
+   its order clock, read within that U.S. day (after the day before 20:00 ET, not after 20:00 ET), lies between
+   the ticket's issue time and the session's close (calendar `core_close_at`, early closes included). A row that
+   does not count, but whose clock lies in that window in the U.S. reading or on the KST day `ord_dt`, is undated
+   (a morning reserved or after-hours order, a weekend or holiday date): it is never counted, and it holds the
+   outcome (`ORDER_DATE_UNRESOLVED`, below) when no row counts, or when every counted row is unfilled and an
+   undated row has a fill or an unreadable quantity (`auto_core_tickets.ticket_rows`). On the session's day a
+   candidate row without an order number or a readable order time = `OUTCOME_UNKNOWN`; dated earlier, such a row
+   is undated. The tickets classified
    are those left unclassified (open tickets plus issued tickets) by the latest record with `f6_ran` true,
    however many records came after it; the re-issue ledger (`keys`, `attributed_orders`) comes from the same
    record. A record that ends before
@@ -192,8 +199,12 @@ journal block, dirty paths, research wait, the S7 review file and id, ticket iss
   differs). Average fill price = `cntr_uv` weighted. A failed read = `OUTCOME_UNKNOWN` (G0 fails). An outcome
   that disagrees with T1's explained fills is not journaled, is pushed and does not update the re-issue ledger
   (its key is held until a normal classification). Prices never decide a fill.
+- `ORDER_DATE_UNRESOLVED` (recon-dt2; the outcome's note and a reason with the ticket id): an undated order row may
+  be the ticket's. It is handled as such a disagreement (`OUTCOME_MISMATCH_WITH_RECONCILE`): not journaled, the
+  key and `attributed_orders` stay as they are, no new ticket that day, one push that asks to check that symbol's
+  orders in Kiwoom. The ticket is not read again the next day, so its outcome stays unrecorded.
 - `attributed_orders` (r4): recording mode adds the (ord_dt, ord_no, ticket_id) of the rows each outcome took
-  (filled, partial, unfilled, changed; not an outcome that disagrees with T1) and keeps only order days of the
+  (filled, partial, unfilled, changed; not one that disagrees with T1 or is held) and keeps only order days of the
   last 30 calendar days (run day included). Compare mode keeps the source's list (within the run a row still
   counts once). HOLD/FAIL and no-new-session records carry it with `keys`.
 - Recording mode appends `core_decision` (one per evaluation session, no action included), `order_ticket`

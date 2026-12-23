@@ -217,7 +217,8 @@ class OutcomeTests(unittest.TestCase):
 
 
 class OrderWindowTests(unittest.TestCase):
-    """r3 R3-1/R3-2: when a ticket is classified, and which KST order days (ust21150 ord_dt) are read for it."""
+    """r3 R3-1/R3-2: when a ticket is classified, and which order days (ust21150 ord_dt, the U.S. trading day:
+    recon-dt2) are read for it: from the day before its issue KST day to its session."""
 
     CALENDAR = helpers.calendar(helpers.sessions("2026-10-01", 70))  # summer and winter time, no holiday
 
@@ -228,27 +229,27 @@ class OrderWindowTests(unittest.TestCase):
     def days(self, issued, session, calendar=None):
         return tk.order_days(self.ticket(issued, session), calendar or self.CALENDAR)
 
-    def test_weekday_ticket_reads_its_issue_day_and_the_next(self):
-        # 16:00 EDT = 05:00 KST the next day.
-        self.assertEqual(self.days("2026-10-14", "2026-10-14"), ["2026-10-14", "2026-10-15"])
+    def test_weekday_ticket_reads_the_day_before_and_its_session(self):
+        # An order entered after midnight KST (until 05:00) is still dated the session; the next day is not read.
+        self.assertEqual(self.days("2026-10-14", "2026-10-14"), ["2026-10-13", "2026-10-14"])
 
-    def test_saturday_ticket_for_monday_reads_saturday_to_tuesday(self):
-        self.assertEqual(self.days("2026-10-17", "2026-10-19"), ["2026-10-17", "2026-10-18", "2026-10-19", "2026-10-20"])
+    def test_saturday_ticket_for_monday_reads_friday_to_monday(self):
+        self.assertEqual(self.days("2026-10-17", "2026-10-19"), ["2026-10-16", "2026-10-17", "2026-10-18", "2026-10-19"])
 
-    def test_winter_close_is_six_kst_the_next_day(self):
-        # 16:00 EST = 06:00 KST the next day (from 11/2).
-        self.assertEqual(self.days("2026-11-07", "2026-11-09"), ["2026-11-07", "2026-11-08", "2026-11-09", "2026-11-10"])
+    def test_winter_ticket_reads_the_same_days(self):
+        # 16:00 EST = 06:00 KST the next day (from 11/2): the order days do not move with it.
+        self.assertEqual(self.days("2026-11-07", "2026-11-09"), ["2026-11-06", "2026-11-07", "2026-11-08", "2026-11-09"])
 
-    def test_early_close_uses_the_calendar_close(self):
+    def test_early_close_reads_the_same_days(self):
         calendar = copy.deepcopy(self.CALENDAR)
         row = calendar["sessions"]["2026-11-27"]
         row.update(core_close_at="2026-11-27T13:00:00-05:00", close_type="EARLY")  # 03:00 KST 11/28
-        self.assertEqual(self.days("2026-11-27", "2026-11-27", calendar), ["2026-11-27", "2026-11-28"])
+        self.assertEqual(self.days("2026-11-27", "2026-11-27", calendar), ["2026-11-26", "2026-11-27"])
         self.assertEqual(self.days("2026-11-25", "2026-11-27", calendar),
-                         ["2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28"])
-        # The calendar's close decides the last day (synthetic close before midnight KST).
+                         ["2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27"])
+        # The session, not its close, is the last day (synthetic close before midnight KST).
         row["core_close_at"] = "2026-11-27T09:59:00-05:00"  # 23:59 KST 11/27
-        self.assertEqual(self.days("2026-11-27", "2026-11-27", calendar), ["2026-11-27"])
+        self.assertEqual(self.days("2026-11-27", "2026-11-27", calendar), ["2026-11-26", "2026-11-27"])
 
     def test_unknown_window_fails_closed(self):
         self.assertIsNone(self.days("2026-10-17", "2026-10-18"))  # Sunday: not a calendar session
@@ -262,8 +263,9 @@ class OrderWindowTests(unittest.TestCase):
 
 
 class OrderAttributionTests(unittest.TestCase):
-    """r4 R4-1: an order row counts for one ticket only. Rows already attributed to a ticket are left out, and on
-    the issue KST day only rows placed at or after the issue time count; the ledger keeps 30 calendar days."""
+    """r4 R4-1: an order row counts for one ticket only. Rows already attributed to a ticket are left out, and only
+    rows dated the session (ord_dt, the U.S. trading day: recon-dt2) and placed between the issue time and the
+    close count; the ledger keeps 30 calendar days."""
 
     TICKET = {"ticket_id": "AT-20261014-SOXL-1", "ticker": "SOXL", "side": "sell", "qty": 5,
               "issuedAt": "2026-10-14 07:45 KST", "issued_day": "2026-10-14", "session": "2026-10-14"}
@@ -284,21 +286,20 @@ class OrderAttributionTests(unittest.TestCase):
         self.assertEqual(tk.issue_time(self.TICKET), time(7, 45))
         result = self.chosen([("2026-10-14", self.row("0000001", "07:00:00")),     # before the ticket existed
                               ("2026-10-14", self.row("0000002", "07:44:59")),
-                              ("2026-10-14", self.row("0000003", "074500")),       # at the issue time (compact form)
-                              ("2026-10-14", self.row("0000004", "17:30:00")),
-                              ("2026-10-15", self.row("0000005", "00:30:00"))])    # after midnight: not the issue day
+                              ("2026-10-14", self.row("0000003", "074500")),       # 07:45 on 10/14 or 10/15: undated
+                              ("2026-10-14", self.row("0000004", "173000")),       # compact form
+                              ("2026-10-14", self.row("0000005", "00:30:00"))])    # 00:30 KST on 10/15
         self.assertIsNone(result["note"])
-        self.assertEqual(result["orders"], [{"ord_dt": "2026-10-14", "ord_no": "0000003"},
-                                            {"ord_dt": "2026-10-14", "ord_no": "0000004"},
-                                            {"ord_dt": "2026-10-15", "ord_no": "0000005"}])
-        self.assertEqual([row["ord_no"] for row in result["rows"]], ["0000003", "0000004", "0000005"])
+        self.assertEqual(result["orders"], [{"ord_dt": "2026-10-14", "ord_no": "0000004"},
+                                            {"ord_dt": "2026-10-14", "ord_no": "0000005"}])
+        self.assertEqual([row["ord_no"] for row in result["rows"]], ["0000004", "0000005"])
 
     def test_attributed_rows_are_left_out(self):
-        rows = [("2026-10-15", self.row("0000005", "00:30:00")), ("2026-10-16", self.row("0000005", "00:30:00"))]
-        result = self.chosen(rows, attributed={("2026-10-15", "0000005")})
+        rows = [("2026-10-14", self.row("0000005", "00:30:00"))]
+        result = self.chosen(rows, attributed={("2026-10-13", "0000005")})
         # The same order number on another day is another order (the pair is the key).
-        self.assertEqual(result["orders"], [{"ord_dt": "2026-10-16", "ord_no": "0000005"}])
-        left = self.chosen(rows[:1], {("2026-10-15", "0000005")})
+        self.assertEqual(result["orders"], [{"ord_dt": "2026-10-14", "ord_no": "0000005"}])
+        left = self.chosen(rows, {("2026-10-14", "0000005")})
         self.assertEqual(tk.classify_outcome(self.TICKET, left["rows"])["state"], "not_entered")
 
     def test_other_symbols_and_sides_are_not_candidates(self):
@@ -308,16 +309,16 @@ class OrderAttributionTests(unittest.TestCase):
         self.assertEqual((result["note"], result["rows"], result["orders"]), (None, [], []))
 
     def test_unreadable_cells_fail_closed(self):
-        self.assertEqual(self.chosen([("2026-10-15", self.row(" ", "00:30:00"))])["note"], "ORD_NO_UNREADABLE")
+        self.assertEqual(self.chosen([("2026-10-14", self.row(" ", "00:30:00"))])["note"], "ORD_NO_UNREADABLE")
         self.assertEqual(self.chosen([("2026-10-14", self.row("0000001", "25:00:00"))])["note"], "ORD_TIME_UNREADABLE")
         self.assertEqual(self.chosen([("2026-10-14", self.row("0000001", ""))])["note"], "ORD_TIME_UNREADABLE")
         broken = self.TICKET | {"issuedAt": "2026-10-14"}
         self.assertIsNone(tk.issue_time(broken))
         self.assertEqual(self.chosen([("2026-10-14", self.row("0000001", "17:30:00"))], ticket=broken)["note"],
                          "ISSUED_AT_UNREADABLE")
-        # Issue time matters only on the issue day (order time also on the close day, pre-on-fix 1).
-        later = self.chosen([("2026-10-15", self.row("0000001", "00:30:00"))], ticket=broken)
-        self.assertEqual((later["note"], later["orders"]), (None, [{"ord_dt": "2026-10-15", "ord_no": "0000001"}]))
+        # The issue time bounds an order entered after midnight too (recon-dt2: its ord_dt is the session).
+        later = self.chosen([("2026-10-14", self.row("0000001", "00:30:00"))], ticket=broken)
+        self.assertEqual((later["note"], later["orders"]), ("ISSUED_AT_UNREADABLE", []))
 
     def test_ledger_keeps_thirty_calendar_days_and_each_pair_once(self):
         self.assertEqual(tk.ATTRIBUTION_DAYS, 30)

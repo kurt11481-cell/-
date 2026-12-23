@@ -14,9 +14,12 @@
  4 F6 outcome classification (read-only ust21150 order fills and ust21050 open orders only) of the tickets left
    unclassified by the latest record whose F6 ran (f6_ran); a record that ends before F6 or fails carries that
    record's ledger and tickets (carried_from) and commits nothing. A ticket is classified only after its
-   session ended, from the rows of its issue KST day to the KST day of its session's close (r3 R3-1, R3-2).
+   session ended, from the rows of its U.S. order days (ord_dt): the day before its issue KST day to its session
+   (r3 R3-1, R3-2, recon-dt2).
    An order row counts for one ticket only: rows already attributed to a ticket (attributed_orders, kept in the
-   recording-mode ledger) are left out, and issue-day rows placed before the ticket was issued too (r4 R4-1).
+   recording-mode ledger) are left out, and rows placed before the ticket was issued or after its session's close
+   too (r4 R4-1). A row whose day cannot be decided is never counted and can hold the outcome
+   (ORDER_DATE_UNRESOLVED: handled as an outcome that disagrees with T1, recon-dt2).
    A run whose evaluation session is that record's (no new session, e.g. a U.S. holiday) judges nothing new:
    OK, no ticket, no journal entry, no push, ledger and tickets carried, compare streak kept (r3 R3-3)
  5 F1 judgments  6 F4 requirements and gates  7 F5 tickets  8 F9 compare  9 alert candidates
@@ -216,16 +219,17 @@ def read_outcomes(pending: list[dict[str, Any]], *, reader: Callable[..., list[d
                   evaluation_session: str, calendar: dict[str, Any],
                   attributed_orders: list[dict[str, Any]]) -> dict[str, Any]:
     """Classify the pending tickets whose session has ended (r3 R3-1: ticket session <= the evaluation session)
-    from the broker's order rows of their order days (r3 R3-2: the issue KST day to the KST day of the session's
-    close, tickets_module.order_days); read open orders (G0). A ticket before the end of its session stays open
-    (G0_TICKET_SESSION_NOT_YET: no read, no classification, no ledger change); a failed read or an unknown
+    from the broker's order rows of their U.S. order days (r3 R3-2, recon-dt2: the day before the issue KST day to
+    the session, tickets_module.order_days); read open orders (G0). A ticket before the end of its session stays
+    open (G0_TICKET_SESSION_NOT_YET: no read, no classification, no ledger change); a failed read or an unknown
     order-day window leaves its ticket unclassified (OUTCOME_UNKNOWN).
     r4 R4-1: tickets are classified oldest first, each from tickets_module.ticket_rows: rows of the ledger's
-    attributed_orders and rows a ticket classified earlier in this run took are left out, and so are issue-day
-    rows placed before the ticket was issued and last-order-day rows placed after the session's close
-    (pre-on-fix 1; an unknown close is ORDER_WINDOW_UNKNOWN). attributed = the (ord_dt, ord_no, ticket_id) of the rows taken by
-    the outcomes that update the ledger (not those that disagree with T1, r2 R2-7); the caller keeps them only
-    in recording mode."""
+    attributed_orders and rows a ticket classified earlier in this run took are left out, and so are rows placed
+    before the ticket was issued or after the session's close (pre-on-fix 1; an unknown close is
+    ORDER_WINDOW_UNKNOWN). attributed = the (ord_dt, ord_no, ticket_id) of the rows taken by the outcomes that
+    update the ledger (not those that disagree with T1, r2 R2-7); the caller keeps them only in recording mode.
+    recon-dt2: an outcome that ticket_rows holds (undated: an order whose day cannot be decided may be the
+    ticket's) gets the note and reason ORDER_DATE_UNRESOLVED and is handled as one that disagrees with T1."""
     windows = {ticket["ticket_id"]: tickets_module.order_days(ticket, calendar) for ticket in pending
                if tickets_module.ticket_session_ended(ticket, evaluation_session)}
     days = sorted({day for window in windows.values() for day in window or []})
@@ -276,6 +280,9 @@ def read_outcomes(pending: list[dict[str, Any]], *, reader: Callable[..., list[d
         outcome["session"] = ticket["session"]
         outcome["classified_on"] = run_day
         outcome["reconcile_mismatch"] = tickets_module.reconcile_mismatch(outcome, ticket["session"], reconcile_fills)
+        if chosen["undated"]:
+            outcome.update(note="ORDER_DATE_UNRESOLVED", reconcile_mismatch=True)
+            reasons.append(f"ORDER_DATE_UNRESOLVED:{ticket['ticket_id']}")
         if outcome["reconcile_mismatch"]:
             reasons.append(f"OUTCOME_MISMATCH_WITH_RECONCILE:{ticket['ticket_id']}")
         else:
@@ -686,7 +693,7 @@ def _run(*, decision: dict[str, Any], config: dict[str, Any], mode: str, provena
                            " \u2014 Cowork \uc6d0\uc778 \ud655\uc778"))
     # F6 outcome classification of the unclassified tickets of the ledger source (r2 R2-2: the latest record
     # whose F6 ran, however many HOLD/FAIL records came after it). r3: only tickets whose session has ended, each
-    # read over its own order days (issue KST day to the KST day of its session's close).
+    # read over its own U.S. order days (the day before its issue KST day to its session, recon-dt2).
     pending = [dict(ticket) for ticket in carry["open_tickets"]]
     gate0: list[str] = []
     readonly = load_json(paths["readonly"])
@@ -703,7 +710,12 @@ def _run(*, decision: dict[str, Any], config: dict[str, Any], mode: str, provena
         gate0.append(f"G0_OPEN_ORDERS:{outcome_block['open_orders']}")
     if any(reason.startswith("OUTCOME_MISMATCH_WITH_RECONCILE") for reason in outcome_block["reasons"]):
         # The broker-classified outcome and T1's explained fills disagree: not journaled, no new ticket today.
+        # recon-dt2: the same when an order's day could not be decided; the line then says so and asks to check that
+        # symbol's orders in Kiwoom.
+        undated = any(reason.startswith("ORDER_DATE_UNRESOLVED:") for reason in outcome_block["reasons"])
         exceptions.append(("OUTCOME_MISMATCH_WITH_RECONCILE",
+                           "\uc8fc\ubb38 \ub0a0\uc9dc\ub97c \uc815\ud558\uc9c0 \ubabb\ud568 \u2014 \uadf8 \uc8fc\ubb38\ud45c \uacb0\uacfc\ub294 \uae30\ub85d \uc548 \ud568,"
+                           " \uc624\ub298 \uc0c8 \uc8fc\ubb38\ud45c \uc5c6\uc74c. \uadf8 \uc885\ubaa9 \uc8fc\ubb38\uc744 \ud0a4\uc6c0\uc5d0\uc11c \ud655\uc778" if undated else
                            "\uc8fc\ubb38\ud45c \uacb0\uacfc\uc640 T1 \uccb4\uacb0 \ub300\uc870\uac00 \ub2e4\ub984 \u2014 Cowork \ud655\uc778"))
     if any(reason.startswith(("OUTCOME_UNKNOWN", "OPEN_ORDERS_READ")) for reason in outcome_block["reasons"]):
         exceptions.append(("OUTCOME_UNKNOWN", "\uc8fc\ubb38\ud45c \uacb0\uacfc \ubd84\ub958 \uc2e4\ud328 \u2014 \uc624\ub298 \uc0c8 \uc8fc\ubb38\ud45c \uc5c6\uc74c"))
