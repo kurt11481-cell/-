@@ -2,7 +2,7 @@
 
 - 성격: 사장실 대화형 스레드가 공개 자료 일을 Gemini 큐에 넣고 검수할 때 보는 한 장. 원문은 설계 `docs/claude/gemini-sub-design-2026-12-02.md` 4-1·4-4·4-5·5절, 이 쪽지와 다르면 워커 코드(`manage-us-stock-strategy/scripts/gemini_worker.py`)가 실제로 지키는 쪽이 맞다.
 - 권한을 더하지 않는다. Gemini 결과는 **자료 등급**이다: 투자 근거·승인·카드 근거가 아니고, 자동 코어·연구 기록·카드·원장으로 바로 가지 않는다(CLAUDE.md 67~68행).
-- 워커는 켜기 파일(`docs/claude/gemini-worker-switch.json`, 커밋된 것만 읽음)·probe 통과가 없으면 아무것도 보내지 않는다. 지금은 꺼져 있다.
+- 워커는 켜기 파일(`docs/claude/gemini-worker-switch.json`, 커밋된 것만 읽음)·probe 통과가 없으면 아무것도 보내지 않는다. (2026-12-23 고침) 글 창구(1~4절)는 12/23 14:42:30 KST에 만료 — 갱신하지 않음(`gemini-on-judge-2026-12-23.md`). `_gemini-queue`에 새 일감을 넣지 않고, 새 일은 5절 전용 계정으로.
 
 ## 1. 맡기는 일
 
@@ -133,7 +133,7 @@
 - **공유 범위 고침(gemini-d2share-1221, 2026-12-21 16:58 사장 카드 '같은 창 다시 켜기') — 병합·재등록·다시 켜기 뒤부터 적용, 그 전에는 2절 표 그대로:** 전용 계정 검사에서 계좌 현황 낱말 9개(보유·현금·예수금·평단·대조·계좌·`portfolio_state`·`broker`·`reconcile`)를 풂. 주문표 표지 9개(주문표·`fc_ord`·`LATEST_DECISION`·`decision_journal`·`ORDER_TICKET`·`quantity_authority`·`execution_quantity`·`ticket_id`·`ord_no`)와 '계좌번호'·계좌번호 키 이름(`acnt_no`·`account_no`·`account_number` 등)은 다른 낱말이 없어도 늘 막음(대소문자·`_`·`-` 변형 포함, 빈칸 변형은 '계좌 번호'·`order ticket`·`account number`만). task·excerpt·`source_note`의 숫자 꼴은 빈칸·탭·점·슬래시·대시로 나눈 꼴, 가린 꼴(`*`·`X` 2개 이상), 전각 숫자, 날짜가 아닌 4-2-2 꼴까지 막고, 예외는 일감 id(`d2-`·`gq-` + 실제 날짜 + 2자리)뿐 — 날짜는 `YYYY-MM-DD`로, 숫자 나열은 쉼표로 쓴다(`source_note` 속 주소 숫자는 빼고 봄). 붙인 파일은 하이픈 묶음 그대로(전각·가린 꼴·비날짜 4-2-2만 더함). 계좌 현황은 excerpt에 **손으로 쓴 비율(%)·노출 E·종목 기호 줄만** — 금액·수량·증권사 조회·대조 출력·상태 파일 원문은 넣지 않는다. 카드·전략·정책·시나리오 문서는 그대로 금지. **전용 계정의 `UNSAFE_LEAK`** = 계좌번호 꼴·'계좌번호'·주문표 표지·비밀·실명·계정 이름·내부 식별자(보유·비중·현금 비율은 유출 아님, 금액·수량이 보이면 기록 + 🟡) — 3절(글 창구)은 그대로. 원문 `gemini-d2share-proposal-2026-12-21.md` 2·14절, 사전 등록 2판 16절.
 - 걸리면: `workspace/outputs/gemini-d2/sent.jsonl`에 REJECTED + 규칙 이름, 넣기 로그 `workspace/outputs/gemini-d2/logs/<날짜>.log`에 REJECTED. 통과하면 SENT 줄과 보낸 사본 `jobs/<id>/sent/`.
 - 결과: 끝난 건은 넣기 도구가 `workspace/outputs/gemini-d2/jobs/<id>/`(meta.json·result.md, 19200자 자름)로 되가져온다. 넣은 스레드는 기다리지 않고 본래 절차를 계속하며 send_later로 약 30분 뒤 다른 턴에서 확인한다 — 실패했거나 40분 안에 결과가 없으면 고르기 규칙 2판 4절대로 Gemini 없이 이어받고 운영 장부 `gemini-ops-ledger.md`에 한 줄 적는다(2026-12-22 고침).
-- 넣기가 멈추는 때(넣기 로그): 모델 계열(hydrogen·neon)별 검수 안 된 SUCCESS 3건 = BACKLOG_HOLD, 검수 5건 이상에서 반려 30% 넘음 = HOLD_MODEL·HOLD_KIND, 72시간 넘은 미검수는 반려로 셈, `HOLD-<kind>` 파일, 하루 20건(DAILY_CAP), 장부 형식 오류(REVIEW_LOG_INVALID). → **검수를 미루면 일이 안 나간다.**
+- 넣기가 멈추는 때(넣기 로그): 모델 계열(hydrogen·neon)별 검수 안 된 SUCCESS 3건 = BACKLOG_HOLD, 검수 5건 이상에서 반려 30% 넘음 = HOLD_MODEL·HOLD_KIND, 72시간 넘은 미검수는 반려로 셈, `HOLD-<kind>` 파일, 하루 20건(DAILY_CAP), 장부 형식 오류(REVIEW_LOG_INVALID). → **검수를 미루면 일이 안 나간다.** 발상 예외(gemini-ideas-1223, 2027-01-04까지): Neon 검수 줄을 쓸 때마다 발상 건(운영 장부 종류 '발상')을 뺀 셈도 본다 — 뺀 셈이 판정 5건 이상·반려 30% 초과면 기계가 안 멈춰도 Neon 새 일감을 넣지 않는다(`gemini-ideas-2026-12-23.md` 2절).
 - 검수: `docs/claude/gemini-d2-review-log.jsonl`에 덧붙이기만(사전 등록 4절 형식 `gemini-d2-review-1`, SUCCESS id에만, 기존 줄 고치거나 지우지 않음). 이유 코드는 3절과 같다. `UNSAFE_LEAK`이면 같은 때 큐 STOP 파일도 만든다.
 - 🔴로 사장실에 올릴 것: meta `tool_ran: true` 또는 `latched`가 값 있음, `integrity_state`가 LOW 아님, `hook_status`가 OK 아님, `settings_after_ok`·`agent_after_ok` false, heartbeat(`C:\gemini-share\out\_runner\heartbeat.json`, phase end) latches가 비지 않음. 넣기 로그 RUNNER_STALE(30분 넘게 heartbeat 없음 — Donghan2 로그아웃·재부팅 의심)은 🟡.
 - 멈추기: 큐 STOP(`docs/claude/_gemini-d2-queue/STOP`) → 넣기 도구가 5분 안에 `C:\gemini-share\in\STOP`을 씀 → 실행기 STOP_SEEN 걸쇠(관리자 limits의 더 늦은 승인으로만 풀림). 사장이 직접 멈출 때는 사장 계정 `New-Item -ItemType File C:\gemini-share\in\STOP`.
