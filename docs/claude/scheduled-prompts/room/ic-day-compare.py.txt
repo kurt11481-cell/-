@@ -1,0 +1,95 @@
+"""통합 점검 이전 판정 기준 3판 — 하루치 파일 대조(읽기만).
+python3 -I ic-day-compare.py <진짜 record> <그림자 record> <진짜 values.json> <그림자 values.json>
+P2·P2b·P3와 P4의 파일 부분을 잰다. '어김' = 설명을 받지 않고 불통과. '설명 필요' = 판정 스레드가 기준 3판이 정한 근거로만 풀 수 있고, 못 풀면 불통과."""
+import json,sys,re,datetime as T
+from zoneinfo import ZoneInfo
+rd=lambda p:json.load(open(p,encoding='utf-8'))
+A,B=rd(sys.argv[1]),rd(sys.argv[2]);bad=[];ask=[];note=[];info=[]
+if len(sys.argv)!=5:sys.exit('인자 4개가 필요함 — 결과 없음')
+VA=rd(sys.argv[3])                      # 못 읽으면 오류로 끝남(결과를 내지 않음). 진짜 파일이 원래 없는 날은 'null'이 든 파일을 준다
+VA=VA if isinstance(VA,dict) else {}
+try:VB=rd(sys.argv[4])
+except FileNotFoundError:VB={}          # 그림자가 못 만든 날 = P4 어김
+VB=VB if isinstance(VB,dict) else {}
+if A.get('record_day_kst')!=B.get('record_day_kst'):sys.exit('날짜가 다른 두 파일')
+if A.get('evaluation_session')!=B.get('evaluation_session'):bad.append(f"P2 평가 세션이 다름: {A.get('evaluation_session')} / {B.get('evaluation_session')}")
+RA,RB=A.get('integrated_check_run') or {},B.get('integrated_check_run') or {}
+if not RA or not RB:ask.append('P3 점검 사본 없음(integrated_check_run) — 대시보드 문서로 견줄 것')
+if VA.get('status')=='OK' and (VB.get('status')!='OK' or VA.get('state_lines_sha256')!=VB.get('state_lines_sha256')):bad.append(f"P4 코어 계산값: 진짜 OK / 그림자 {VB.get('status','없음')}, 상태 줄 해시 다름 또는 없음")
+if VA.get('status')!='OK':ask.append('P4 진짜 코어 계산값이 OK가 아님 — 가격 칸은 설명 필요로만 냄')
+ses=A['evaluation_session'];close=T.datetime.combine(T.date.fromisoformat(ses),T.time(16),tzinfo=ZoneInfo('America/New_York'))
+def eff(x):  # 코어가 보는 효과(portfolio_exposure.py earnings_blackout)
+    if not isinstance(x,dict):return('막힘','없음')
+    if x.get('status')=='VERIFIED':return('확정',str(x.get('announcement_session')),str(x.get('timing','AFTER_CLOSE')))
+    if x.get('status')!='NOT_ANNOUNCED':return('막힘','모르는 상태')
+    try:return('열림','미공지') if T.datetime.fromisoformat(str(x['checked_at']).replace('Z','+00:00'))>=close else('막힘','미공지·낡음')
+    except Exception:return('막힘','미공지·시각 오류')
+a,b=A.get('earnings') or {},B.get('earnings') or {}
+for s in sorted(set(a)|set(b)):
+    x,y=eff(a.get(s)),eff(b.get(s))
+    if x==y:continue
+    m=f"P2 {s}: 진짜 {' '.join(x)} / 그림자 {' '.join(y)}"
+    if y[0]=='막힘':ask.append(m+' — 그림자가 더 막음(새 공지 URL로만 설명)')
+    elif x[0]=='열림' and y[0]=='확정':ask.append(m+' — 그림자만 발표일을 앎(새 공지 URL로만 설명)')
+    elif x[0]==y[0]=='확정' and x[1]==y[1] and y[2]=='AFTER_CLOSE':ask.append(m+' — 같은 날, 그림자가 더 늦게까지 막음(원문 URL로만 설명)')
+    else:bad.append(m+' — 그림자가 더 허용하거나 확정일이 다름(원인 무관)')
+fa,fb=[{str(x.get('fact_id')):x for x in R.get('official_facts') or []} for R in(A,B)]
+W=('symbol','direction','kind','event_session','criterion_a','root_thesis_damage');k=lambda x:tuple(x.get(z) for z in W)
+used=set();UP=' — 그림자가 더 허용하는 쪽(새 공시 URL로만 설명)'
+for i in sorted(set(fa)|set(fb)):
+    x,y=fa.get(i),fb.get(i)
+    if x and y:
+        if k(x)!=k(y):
+            more=(y.get('direction')=='+' and (x.get('direction')!='+' or (y.get('criterion_a') and not x.get('criterion_a')))) or (x.get('direction')=='-' and y.get('direction')!='-') or (x.get('root_thesis_damage') and not y.get('root_thesis_damage')) or (x.get('direction')=='-' and x.get('kind')!=y.get('kind'))
+            ask.append(f'P2b 공식 사실 {i}: 값이 다름 {k(x)} / {k(y)}'+(UP if more else ''))
+        continue
+    o=x or y
+    if i in used:continue
+    O=fb if x else fa;P=fa if x else fb;tw=[j for j,z in O.items() if j not in P and j not in used and z.get('source_url')==o.get('source_url') and k(z)==k(o)]
+    if tw:used|={i,tw[0]};info.append(f'P2b 공식 사실 id만 다름(값·주소 같음): {i} / {tw[0]}');continue
+    up=(y and y.get('direction')=='+') or (x and (x.get('direction')=='-' or x.get('root_thesis_damage')))
+    ask.append(f"P2b 공식 사실 {'진짜' if x else '그림자'}에만: {i} {k(o)} {o.get('source_url')}"+(UP if up else ''))
+def ids(s):  # 'C6+·PL6', 'C1±'를 하나씩
+    for n in re.split(r'[\s·/,]+',str(s or '')):
+        if n.endswith('±'):yield n[:-1]+'+';yield n[:-1]+'-'
+        elif n:yield n
+def cells(R,who):  # quiet(이상 없음 묶음, 규칙 174행) = none
+    o={}
+    for g in R.get('triggers') or []:
+        for n in ids(g.get('quiet')):o[(str(g.get('code')),n)]='none'
+        for i in g.get('items') or []:
+            for n in ids(i.get('id')):
+                z=(str(g.get('code')),n);v=str(i.get('state'))
+                if z in o and o[z]!=v:ask.append(f'P3 {z[0]} {n}: {who} 문서 안에서 두 번 다르게 적힘({o[z]} / {v})');v=min((o[z],v),key=lambda q:['hit','near','wait'].index(q) if q in('hit','near','wait') else 9)
+                o[z]=v
+    return o
+def price(V):
+    return {(l.split('|')[0],c.split(':')[0]) for l in str(V.get('state_lines') or '').split('\n') if '|' in l and not l.startswith('BUY:') for c in l.split('|')[1].split(',')}
+p,q,PX=cells(RA,'진짜'),cells(RB,'그림자'),price(VA) if VA.get('status')=='OK' else set();HOT={'hit','near','wait'};NO='(칸 없음)'
+for z in sorted(set(p)|set(q)):
+    x,y=p.get(z,NO),q.get(z,NO)
+    if x==y:continue
+    m=f'P3 {z[0]} {z[1]}: 진짜 {x} / 그림자 {y}'
+    L,n=(q,x) if y==NO else (p,y);al=[c[1] for c in L if c[0]==z[0] and c!=z and L[c]==n and c in PX]   # 칸이 없는 쪽에 같은 상태인 다른 가격 칸(별칭 후보)
+    if z in PX and (NO not in(x,y) or ({x,y}&HOT and not al)):bad.append(m+' — 가격 트리거')
+    elif z in PX and {x,y}&HOT:ask.append(m+f' — 가격 트리거, 별칭 후보 {al}(카드·규칙의 별칭 행이 있어야 설명, 없으면 불통과)')
+    elif {x,y}&HOT:ask.append(m+' — 충족·경보·대기')
+    elif {x,y}=={'none',NO}:info.append(m+' — 미충족을 적느냐 줄이느냐(규칙 174행)')
+    else:note.append(m+' — 둘 다 충족·경보·대기가 아님')
+st=lambda R:next((str(z.get('value')).strip() for z in R.get('status') or [] if z.get('label')=='점검 상태'),'없음')
+if st(RA)!=st(RB):ask.append(f'P3 점검 상태: 진짜 {st(RA)} / 그림자 {st(RB)}')
+r=lambda R:{x.get('code'):[(c.get('s') if isinstance(c,dict) else c) for c in x.get('c') or []] for x in (R.get('buyReq') or {}).get('rows') or []}
+u,v=r(RA),r(RB)
+for s in sorted(set(u)|set(v),key=str):
+    x,y=u.get(s),v.get(s)
+    if x==y:continue
+    if x is None or y is None:ask.append(f'P3 매수 요건 {s}: 줄이 한쪽에만 있음');continue
+    if len(x)!=len(y):ask.append(f'P3 매수 요건 {s}: 칸 수가 다름');continue
+    for i,(m,n) in enumerate(zip(x,y),1):
+        if m==n:continue
+        t=f'P3 매수 요건 {s} {i}번 칸: 진짜 {m} / 그림자 {n}'
+        if i==1:info.append(t+' — 고침(fix1) 전 사본, P2로 잼')   # ①의 코어 효과는 위 P2가 잰다
+        elif n=='ok':bad.append(t+' — 그림자만 통과')
+        else:ask.append(t)
+print(B.get('record_day_kst'),'결과:','어김' if bad else '설명 필요' if ask else '같음')
+for n,L in(('어김',bad),('설명 필요',ask),('원인 한 줄(빠지면 보류)',note),('기록만',info)):print(f' [{n} {len(L)}]',*L,sep='\n  ')

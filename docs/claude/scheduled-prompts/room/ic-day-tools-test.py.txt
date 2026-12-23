@@ -1,0 +1,58 @@
+"""하루 대조·세기 도구 시험(가짜 입력, 읽기만): python3 -I ic-day-tools-test.py <대조 도구> <세기 도구> <실제 진짜 record.json> <실제 values.json>"""
+import json,subprocess,sys,tempfile,copy,os
+CMP,CNT,R0,V0=sys.argv[1:];D=tempfile.mkdtemp();A=json.load(open(R0));V=json.load(open(V0));ok=n=0
+def w(x,f):p=os.path.join(D,f);open(p,'w').write(json.dumps(x));return p
+def run(a,b,va=V,vb=V,pa=None):
+    r=subprocess.run([sys.executable,'-I',CMP,w(a,'a'),w(b,'b'),pa or w(va,'va'),w(vb,'vb')],capture_output=True,text=True);return r.returncode,r.stdout+r.stderr
+def chk(t,got,want,txt=''):
+    global ok,n;n+=1;c,o=got;g=o.split('결과: ')[1].split('\n')[0] if '결과: ' in o else '오류';y=g==want and txt in o;ok+=y;print('PASS' if y else 'FAIL',t,g)
+ses=A['evaluation_session'];F=ses+'T22:00:00+00:00';OLD=ses+'T12:00:00+00:00'
+def base():
+    a=copy.deepcopy(A);a['earnings']={'AAA':{'status':'NOT_ANNOUNCED','checked_at':F},'BBB':{'status':'VERIFIED','announcement_session':'2027-02-01','timing':'AFTER_CLOSE'}};a['official_facts']=[];a['integrated_check_run'].update(triggers=[{'code':'ZZ','items':[{'id':'C6-','state':'none'},{'id':'Q1','state':'none'}]}],buyReq={'rows':[{'code':'ZZ','c':['ok','ok','no']}]});return a
+def E(s,x):
+    b=base()
+    if x is None:b['earnings'].pop(s,None)
+    else:b['earnings'][s]=x
+    return b
+Z={**V,'status':'OK','state_lines':'ZZ|C6-:none,PL6:none','state_lines_sha256':'a'*64}
+r=lambda a,b,**k:run(a,b,k.get('va',Z),k.get('vb',Z),k.get('pa'))
+NA={'status':'NOT_ANNOUNCED','checked_at':F};VE=lambda d,t='AFTER_CLOSE':{'status':'VERIFIED','announcement_session':d,'timing':t}
+chk('같음',r(base(),base()),'같음')
+chk('진짜 없음/그림자 미공지',r(E('AAA',None),base()),'어김');chk('진짜 낡음/그림자 새',r(E('AAA',{**NA,'checked_at':OLD}),base()),'어김')
+chk('진짜 확정/그림자 미공지',r(E('AAA',VE('2027-02-02')),base()),'어김');chk('확정일 다름',r(base(),E('BBB',VE('2027-02-03'))),'어김')
+chk('그림자만 장 전',r(base(),E('BBB',VE('2027-02-01','BEFORE_OPEN'))),'어김');chk('그림자만 막음',r(base(),E('AAA',None)),'설명 필요');chk('그림자만 확정',r(base(),E('AAA',VE('2027-02-02'))),'설명 필요')
+def T(i,s,add=False,b=None):
+    b=b or base();L=b['integrated_check_run']['triggers'][0]['items']
+    if not add:L[:]=[x for x in L if x['id']!=i]
+    if s:L.append({'id':i,'state':s})
+    return b
+chk('가격 칸 다름',r(base(),T('C6-','near')),'어김');chk('가격 칸 진짜 hit/그림자 칸 없음',r(T('C6-','hit'),T('C6-',None)),'어김')
+chk('같은 상태 별칭 있음',r(T('PL6','hit',True,T('C6-','hit')),T('PL6','hit',True,T('C6-',None))),'설명 필요','별칭 후보')
+chk('그 밖 칸 hit',r(base(),T('Q1','hit')),'설명 필요');chk('unk 대 none',r(T('Q1','unk'),base()),'같음','원인 한 줄(빠지면 보류) 1');chk('none 대 칸 없음',r(base(),T('Q1',None)),'같음','[기록만 1]')
+chk('같은 칸 두 번 다름',r(T('Q1','hit'),T('Q1','none',True,T('Q1','hit'))),'설명 필요','두 번 다르게')
+q=base();q['integrated_check_run']['buyReq']['rows'][0]['c'][2]='ok';chk('매수 요건 그림자만 통과',r(base(),q),'어김')
+q=base();q['integrated_check_run']['buyReq']['rows'][0]['c'][1]='no';chk('매수 요건 그림자만 막힘',r(base(),q),'설명 필요')
+chk('코어값 해시 다름',r(base(),base(),vb={**Z,'state_lines_sha256':'b'*64}),'어김');chk('진짜 코어값 경로 틀림',r(base(),base(),pa=os.path.join(D,'none')),'오류')
+fx=lambda i,c=False,d='+':{'fact_id':i,'symbol':'ZZ','direction':d,'kind':'contract','event_session':ses,'criterion_a':c,'root_thesis_damage':False,'source_url':'https://www.sec.gov/x'}
+def FA(*l):b=base();b['official_facts']=list(l);return b
+chk('사실 id만 다름',r(FA(fx('1')),FA(fx('2'))),'같음');chk('사실 중복 1대2',r(FA(fx('1')),FA(fx('2'),fx('3'))),'설명 필요','더 허용');chk('사실 같은 id, 그림자만 강함',r(FA(fx('1')),FA(fx('1',True))),'설명 필요','더 허용')
+chk('그림자에만 + 사실',r(base(),FA(fx('1'))),'설명 필요','더 허용');chk('진짜에만 - 사실',r(FA(fx('1',d='-')),base()),'설명 필요','더 허용')
+def cnt(calls,more=False,ref=None,a='2026-12-24T00:00:00Z'):
+    ev=[]
+    for i,(nm,inp,out) in enumerate(calls):
+        ev.append({'created_at':f'2026-12-24T00:{i+5:02d}:00Z','assistant':{'uuid':f'a{i}','message':{'model':'m','content':[{'type':'tool_use','id':f'i{i}','name':nm,'input':inp}]}}})
+        if out is not None:ev.append({'created_at':f'2026-12-24T00:{i+5:02d}:30Z','user':{'uuid':f'u{i}','message':{'content':[{'type':'tool_result','tool_use_id':f'i{i}','content':out}]}}})
+    f=w({'ccr':{'data':ev,'has_more':more}},'c');x=[f'--ref={ref}'] if ref else []
+    return subprocess.run([sys.executable,'-I',CNT,*x,a,'2026-12-24T01:00:00Z',f],capture_output=True,text=True).stdout
+def has(t,o,*s):
+    global ok,n;n+=1;y=all(z in o for z in s);ok+=y;print('PASS' if y else 'FAIL',t)
+u='https://x.com/press?d=20261224';NT=f'[WebFetch note: this answer is from {u}]';PC='mcp__remote-devices__device_bash';W=('WebFetch',{'url':u},NT+'\n목록')
+row=lambda note,py=False:(lambda x:str(x) if py else json.dumps(x))({'symbol':'ZZ','url':u,'opened_at':'x','note':note,'result':'미공지'})
+eo=lambda s:('Bash',{'command':"cat >> /tmp/ic/earn-open.jsonl <<'E'\n"+s+"\nE"},'')
+has('메모 같음',cnt([W,eo(row(NT))]),'EO대조 ZZ 메모 같음','완전성 받음');has('none으로 바꿔 적음',cnt([W,eo(row('none'))]),'메모 다름');has('작은따옴표 꼴도 읽음',cnt([W,eo(row('none',True))]),'메모 다름')
+has('열지 않은 주소',cnt([eo(row('none'))]),'열지 않은 주소');has('연 기록을 못 읽음',cnt([W]),'미완');has('해석 못 하는 줄',cnt([W,eo("{'symbol':ZZ,'url':u}")]),'해석 못 함','미완')
+has('사건 0건',cnt([]),'미완 — 읽은 사건 0건');has('결과 없는 호출',cnt([(PC,{'command':'ls'},None)]),'결과 없는 호출','미완');has('앞쪽을 덜 받음',cnt([W,eo(row(NT))],True),'앞선 쪽')
+has('sed -i 쓰기',cnt([(PC,{'command':"sed -i 's/a/b/' x/policies/auto_core.json"},'')]),'사람 확인 | sed -i');has('긴 명령 끝까지',cnt([(PC,{'command':'echo '+'a'*900+"; python3 -c \"Path('z').write_text('1')\""},'')]),'write_text')
+B0='import sys\n'+'x=1\n'*30;open(D+'/ref','w').write("앞\n"+B0+"\nPY\n뒤");g=lambda s:cnt([(PC,{'command':s},'')],ref=D+'/ref')
+has('본문 블록',g(f"python3 - <<'PY'\n{B0}\nPY"),'본문 블록');has('본문 블록 뒤 군명령',g(f"python3 - <<'PY'\n{B0}\nPY\ncp a b"),'사람 확인','cp a b');has('본문과 한 글자 다름',g(f"python3 - <<'PY'\n{B0}#\nPY"),'사람 확인')
+print(f'{ok} / {n} 통과')

@@ -1,0 +1,66 @@
+"""ic-v5 H1 (오프라인, 사본만): python3 -I ic-v5-h1.py <저장소 사본> <기준판 h1 폴더> <v5 폴더> <v4 폴더> <l26> <l27> <rule26>
+가. 기준판 h1_test.py(61항목)를 5판 본문으로 그대로 다시 돌림  나. 사장실 메모 꼴 시험  다. 글·범위·로더 대조"""
+import sys,os,re,json,hashlib,subprocess,tempfile,shutil,difflib
+REPO,HB,V5,V4,l26,l27,r26=[os.path.abspath(x) for x in sys.argv[1:8]]
+rd=lambda p:open(p,encoding='utf-8',newline='').read().replace('\r\n','\n');H=lambda s:hashlib.sha256(s.encode()).hexdigest();res=[]
+def ok(n,c,note=''):res.append(bool(c));print(('PASS ' if c else 'FAIL ')+n+(' — '+str(note) if note!='' else ''))
+def sec(t,a,b):x='\n----- '+a+' -----\n';y='\n----- '+b+' -----';i=t.rindex(x)+len(x);return t[i:t.index(y,i)]
+def R(s,a,b):assert s.count(a)==1,(a[:60],s.count(a));return s.replace(a,b)
+RN='integrated-check-prompt-v3.12.27-2026-12-23.txt';L26,L27=rd(l26),rd(l27)
+EX=r'''
+DU=U+'?d=20261223';N0='[WebFetch note: this answer is from %s]';CO='[WebFetch note: retrieved_at: %s UTC (stored copy)]'
+def one5(op,url):
+    e=dict(base);e['source_url']=url;rec,out=build('2026-12-23','2026-12-22',{'PWR':e},op=op);x=rec['earnings'].get('PWR');return x and x['checked_at']
+for nm,url,note,exp in[('날짜 주소 + 그 주소의 사장실 메모 = 연 시각',DU,N0%DU,AT),('앞뒤 빈칸·두 번 붙은 같은 메모',DU,' '+N0%DU+'\n'+N0%DU+' ',AT),('날짜 없는 주소 + 메모 → 빠짐',U,N0%U,None),('다른 주소의 메모 → 빠짐',DU,N0%U,None),('어제 날짜 주소 → 빠짐',U+'?d=20261222',N0%(U+'?d=20261222'),None),('날짜 뒤에 글자가 더 붙은 주소 → 빠짐',DU+'a',N0%(DU+'a'),None),('&d= 꼴',U+'?x=1&d=20261223',N0%(U+'?x=1&d=20261223'),AT),('이름만 비슷한 인자(?bad=) → 빠짐',U+'?bad=20261223',N0%(U+'?bad=20261223'),None),('메모 + 낡은 사본 표시 = 사본 시각',DU,N0%DU+' '+CO%'2026-12-21 21:45','2026-12-22T06:45:00+09:00'),('메모 + 마감 뒤 사본 = 사본 시각',DU,N0%DU+' '+CO%'2026-12-22 21:30','2026-12-23T06:30:00+09:00'),('메모 + 시각 없는 사본 → 빠짐',DU,N0%DU+' (stored copy)',None),('메모 + 모르는 글 → 빠짐',DU,N0%DU+' cached',None),('메모 안에 사본 표시가 섞인 꼴',DU,'[WebFetch note: this answer is from '+DU+'; retrieved_at: 2026-12-21 21:45 UTC]','2026-12-22T06:45:00+09:00'),('# 뒤에 날짜 → 빠짐',U+'#latest?d=20261223',N0%(U+'#latest?d=20261223'),None),('#/꼴 → 빠짐',U+'#/list?a=1&d=20261223',N0%(U+'#/list?a=1&d=20261223'),None),('주소 끝 줄바꿈 → 빠짐',DU+chr(10),N0%(DU+chr(10)),None),('Stored 대문자 표시 → 빠짐',DU,N0%DU+' Stored Copy',None),('none과 섞어 적음 → 빠짐',DU,'none '+N0%DU,None),('빈 메모는 여전히 빠짐',DU,'',None),('none은 기준판과 같음',DU,'none',AT)]:
+    v=one5([line('PWR',url,AT,note)],url);ok('V5 메모: '+nm,v==exp,v)
+for nm,op,exp in[('같은 주소 앞줄에 낡은 사본 → 빠짐',[line('PWR',DU,AT,N0%DU+' '+CO%'2026-12-21 21:45'),line('PWR',DU,AT,N0%DU)],None),('못 엶 뒤 다시 열림',[line('PWR',DU,AT,'none','못 엶'),line('PWR',DU,AT,N0%DU)],AT)]:
+    v=one5(op,DU);ok('V5 두 줄: '+nm,v==exp,v)
+e=dict(base);e['source_url']=DU;rec,out=build('2026-12-23','2026-12-22',{'MVLL':e},op=[line('MRVL',DU,AT,N0%DU)]);ok('V5 MVLL은 MRVL 줄의 메모로',rec['earnings'].get('MVLL',{}).get('checked_at')==AT)
+'''
+for k in('shadow','room'):
+    b,l=rd(f'{V5}/ic-{k}-body-v5.txt'),rd(f'{V5}/ic-{k}-loader-v5.txt');b4,l4=rd(f'{V4}/ic-{k}-body-v4.txt'),rd(f'{V4}/ic-{k}-loader-v4.txt');print('=====',k,'본문',H(b),'로더',H(l))
+    d=tempfile.mkdtemp();T=rd(HB+'/h1_test.py')
+    open(d+'/integrated-check-daily.txt','w',encoding='utf-8').write(b);shutil.copy(HB+'/h1_data.json',d);shutil.copy(REPO+'/docs/claude/'+RN,d)
+    T=R(T,"shutil.copy(H+'/integrated-check-daily.txt',R+'docs/claude/scheduled-prompts/')",f"os.makedirs(R+'docs/claude/scheduled-prompts/room');shutil.copy(H+'/integrated-check-daily.txt',R+'docs/claude/scheduled-prompts/room/ic-{k}-body-v5.txt')")
+    T=R(T,"'v3.12.26-2026-12-09.txt' not in nL","'v3.12.26-2026-12-09.txt' not in nL[nL.index('[투자_V2'):]")   # 머리 이력에는 옛 이름이 남음
+    if k=='shadow':T=R(T,"P=W+'research-records/'+day","P=W+'room-shadow/ic/research-records/'+day")
+    i=T.index("V5,O5=blocks");T=T[:i]+EX+T[i:]
+    open(d+'/t.py','w',encoding='utf-8').write(T);p=subprocess.run([sys.executable,'-I',d+'/t.py',REPO,r26,l26],capture_output=True,text=True,cwd=d);print(p.stdout+p.stderr[-1500:]);ok(k+' 기준판 시험 + 메모 시험',re.search(r'합계 (\d+) / \1 PASS',p.stdout))
+    # 다. 대조
+    head=b.split('\n')[0]
+    fin=sec(L27,'finalize','fix1')
+    if k=='shadow':fin=R(fin,"'workspace/outputs/research-records/'+day+'/'","'workspace/outputs/room-shadow/ic/research-records/'+day+'/'")
+    ok(k+' finalize·fix1 = 기준판'+('(D 경로만 그림자)' if k=='shadow' else ''),sec(b,'finalize','fix1')==fin and sec(b,'fix1','끝')==sec(L27,'fix1','끝'))
+    x=[z for z in difflib.ndiff(sec(L27,'build','finalize').split('\n'),sec(b,'build','finalize').split('\n')) if z[0] in'+-'];ok(k+' build는 기준판 + 2줄(지운 줄 0)',len(x)==2 and all(z[0]=='+' for z in x))
+    tok=lambda s:re.findall(r'\n|\w+|[^\w\n]',s)
+    def delta(a,c):
+        r=[]
+        for t,i1,i2,j1,j2 in difflib.SequenceMatcher(None,a.split('\n'),c.split('\n'),autojunk=False).get_opcodes():
+            if t=='equal':continue
+            A,C=tok('\n'.join(a.split('\n')[i1:i2])),tok('\n'.join(c.split('\n')[j1:j2]))
+            r+=[(''.join(A[i:j]),''.join(C[m:n])) for u,i,j,m,n in difflib.SequenceMatcher(None,A,C,autojunk=False).get_opcodes() if u!='equal']
+        return r
+    # 기준판이 바꾼 새 줄이 본문에 빠짐없이 있는지: 기준판 새 줄의 낱말열이 본문의 짝 줄에 차례대로 다 들어 있나(사장실 치환 낱말만 예외)
+    A,B=L26.split('\n'),L27.split('\n');miss=[]
+    b0=re.sub(r"    w='\[WebFetch note: this answer is from .*\n    if w in n and .*\n",'',b);b0=b0.replace(' 가장 먼저 지시문 원문의 ',' ');b0=re.sub(r'\(v5, 사장실\) 여기의 WebFetch는.*?매수만 막힘\)\. ','',b0);assert len(b0)<len(b)-400
+    for t,i1,i2,j1,j2 in difflib.SequenceMatcher(None,A,B,autojunk=False).get_opcodes():
+        if t=='equal':continue
+        o=tok('\n'.join(A[i1:i2]));n=tok('\n'.join(B[j1:j2]))
+        for u,p1,p2,q1,q2 in difflib.SequenceMatcher(None,o,n,autojunk=False).get_opcodes():
+            if u=='equal' or q1==q2:continue
+            s=''.join(n[q1:q2])
+            if s not in b0:miss.append(s)
+    want={H(sec(L27,'build','finalize'))}|({H(sec(L27,'finalize','fix1'))} if k=='shadow' else set())
+    ok(k+' 기준판 새 조각이 본문에 모두 있음(5판 더한 글을 걷어 내면 다른 것은 구간 해시 칸뿐)',set(miss)==want,sorted(x[:8] for x in miss))
+    ok(k+' 자기 경로·판 표시',f'ic-{k}-body-v4.txt' not in b.split('[투자_V2',1)[1] and b.count(f'room/ic-{k}-body-v5.txt')==2 and '도구 대응(ic-room-v5' in b)
+    ok(k+' 로더: 본문 해시 2곳, 경로 1곳, 옛 해시 0',l.count(H(b))==2 and l.count(f'ic-{k}-body-v5.txt')==1 and H(b4) not in l and 'v4' not in l)
+    ok(k+' 로더는 판·경로·해시(그림자는 알림 줄 답 목록) 말고 4판과 같음',l.replace(H(b),H(b4)).replace('v5','v4').replace('·[그림자·알림 조건 충족] 또는 [그림자] 알림 없음 줄','')==l4)
+    ok(k+' 키움 줄마다 profile·mode(저장소 시험 꼴)',all('"profile"' in z and '"mode"' in z for z in (b+'\n'+l).split('\n') if re.search(r'kiwoom[_]query를 부를 때|kiwoom[_]query 읽기 명령',z) and '도구 대응' not in z))
+    for a in('사장실 예약 범위(','절대 금지(','키움 조회 공통 규칙','0단계 — 도구 준비',' ㉮ 대상은',' ㉯ as_file',' ㉰ db_write',' ㉱ 옮겨',' ㉳ 키움'):
+        g=lambda t:[z for z in t.split('\n') if z.startswith(a)];ok(f'{k} 4판과 같은 줄: {a}',len(g(b))==1 and [z.replace('v3.12.26-2026-12-09','v3.12.27-2026-12-23') for z in g(b4)]==g(b))
+    if k=='shadow':
+        wr=re.findall(r'devicePath "([^"]+)"',b);ok('shadow 올리는 경로는 room-shadow 안',wr and all('room-shadow' in w for w in wr),wr)
+        ok('shadow 쓰기 줄(mkdir·O=·D=)도 room-shadow 안',all('room-shadow' in z for z in b.split('\n') if 'os.makedirs(O' in z or z.startswith("day,sha=") or ('mkdir -p "$HOME' in z)))
+        rs=b[b.index('----- RESUME 시작'):b.index('----- RESUME 끝')];ok('shadow RESUME에 진짜 쓰기 경로 0, 그림자 규칙 먼저',"대시보드 runs 컬렉션과" not in rs and "'그림자 규칙'" in rs and rs.count('workspace/outputs/')==rs.count('workspace/outputs/room-shadow/ic/'))
+        ok('shadow 0단계에 쓰기·푸시 도구 없음',not re.search('db_write|PushNotification',re.search(r'`select:[^`]+`',b)[0]))
+print('총',sum(res),'/',len(res),'PASS' if all(res) else 'FAIL')

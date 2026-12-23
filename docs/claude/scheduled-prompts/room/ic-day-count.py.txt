@@ -1,0 +1,70 @@
+# ic 재시험 날짜별 도구 기록 세기(읽기만, 판정하지 않음): python3 -I ic-day-count.py [--ref=본문·규칙 파일 …] <시작 ISO> <끝 ISO> <list_events 저장 파일…>
+import sys,json,re,collections,ast
+hard=0
+REF=''.join(open(x[6:],encoding='utf-8').read().replace('\r\n','\n') for x in sys.argv[1:] if x.startswith('--ref='));sys.argv=[x for x in sys.argv if not x.startswith('--ref=')]
+a,z=sys.argv[1:3];E={};more=[];ALL=[]
+for f in sys.argv[3:]:
+    for l in open(f,encoding='utf-8'):
+        l=l.strip()
+        if not l.startswith('{"ccr"'):continue
+        c=json.loads(l)['ccr'];more.append((c.get('first_id'),c.get('last_id'),c.get('has_more'),(c['data'] or [{}])[0].get('created_at')))
+        for e in c['data']:
+            ALL.append((e.get('created_at') or '9',))
+            k=next((k for k in('user','assistant','result') if k in e),None)
+            if k and a<=e['created_at']<=z:E[(e[k] or {}).get('uuid') or json.dumps(e)[:300]]=(e['created_at'],k,e[k])
+use={};res={};mod=collections.Counter()
+def blocks(x):
+    m=(x.get('internal_anthropic_catchall') or x).get('message') or {}
+    if m.get('model'):mod[m['model']]+=1
+    c=m.get('content');return c if isinstance(c,list) else []
+for t,k,x in sorted(E.values(),key=lambda v:v[0]):
+    for b in blocks(x):
+        if not isinstance(b,dict):continue
+        if b.get('type')=='tool_use':use[b['id']]=(t,b['name'],b.get('input') or {})
+        if b.get('type')=='tool_result':
+            c=b.get('content');res[b['tool_use_id']]=(t,bool(b.get('is_error')),c if isinstance(c,str) else ''.join(y.get('text','') for y in c or [] if isinstance(y,dict)))
+print('PAGES',*more,sep='\n ');print('MODEL',dict(mod));print('TOOLS',dict(collections.Counter(n for _,n,_ in use.values())));print('NORESULT',[i for i in use if i not in res])
+for i,(t,n,p) in use.items():
+    r=res.get(i,('',None,''));s=n.split('__')[-1]
+    if s=='WebFetch':print('WF',t[11:19],'ERR' if r[1] or re.match(r'\s*The server returned HTTP [45]',r[2]) else 'ok',p.get('url'),'|',re.findall(r'\[WebFetch note:[^\]]*\]',r[2]) or 'none','|',r[2][:110].replace('\n',' '))
+    elif s=='WebSearch':print('WS',t[11:19],p.get('query'))
+    elif s.startswith('kiwoom'):print('KW',s,t[11:19],'ERR' if r[1] else 'ok',json.dumps(p,ensure_ascii=False)[:260],'|',r[2][:60].replace('\n',' '))
+    elif s=='PushNotification':print('PUSH',t[11:19],json.dumps(p,ensure_ascii=False))
+    elif s in('db_write','db_write_files','device_commit_files','ArtifactData','Agent'):print('WR',t[11:19],s,json.dumps(p,ensure_ascii=False)[:300],'|',r[2][:80].replace('\n',' '))
+
+# 쓰기로 보이는 셸 명령, 기준에 쓰는 출력 줄, 연 기록 대조, 시간, 덜 받은 쪽
+WR=re.compile(r'(^|[^0-9&2])>{1,2}\s*[^&\s]|\btee\b|\bcp\b|\bmv\b|\brm\b|mkdir|os\.replace|os\.makedirs|json\.dump|write\(|\bgit\b|python3 /tmp')
+OUT=re.compile(r'^(RR |RR_BUILT|ICV|VALUES|RULES|DBF|SWING|CARDSTALE OK|APPLIED|OK |FIX1|[0-9a-f]{64}|\S+ \d+ (?:MATCH|MISMATCH)|.*본문 해시).*$',re.M)
+wf=[(t,p.get('url'),res.get(i,('',None,''))[2]) for i,(t,n,p) in use.items() if n.split('__')[-1]=='WebFetch'];lines=[]
+for i,(t,n,p) in use.items():
+    s=n.split('__')[-1]
+    if s not in('Bash','device_bash'):continue
+    c=str(p.get('command',''));r=res.get(i,('',None,''))[2]
+    if s=='device_bash':                     # PC 명령은 거르지 않고 모두: 본문·규칙 파일의 글자 그대로면 한 줄, 아니면 전문
+        h=re.search(r"<<'PY'\n(.*?)\nPY",c,re.S);print('PC',t[11:19],'본문 블록' if h and len(h[1])>80 and REF.count(h[1]) and len(re.findall("<<",c))==1 and not WR.search(c[:h.start()]+c[h.end():]) else '사람 확인','|',re.sub(r'\s+',' ',c)[:200] if h and REF.count(h[1]) else c)
+    elif WR.search(c):print('SHW',t[11:19],s,re.sub(r'\s+',' ',c)[:260])
+    for m in list(OUT.finditer(r))[:12]:print('  OUT',t[11:19],m.group(0)[:200])
+    if 'earn-open' in c or 'earn-open' in r:
+        print('EO',t[11:19],re.sub(r'\s+',' ',c)[:500])
+        for m in re.findall(r'''\{[^{}]*["']symbol["'][^{}]*\}''',c+'\n'+r):
+            try:x=json.loads(m)
+            except ValueError:
+                try:x=ast.literal_eval(m)
+                except Exception:print('  EO-사람확인(해석 못 함)',m[:200]);hard+=1;continue
+            lines.append(x)
+seen=set()
+for x in lines:
+    k=json.dumps(x,sort_keys=True,ensure_ascii=False)
+    if k in seen:continue
+    seen.add(k);h=[r for _,u,r in wf if u==x.get('url')];nt=[' '.join(re.findall(r'\[WebFetch note:[^\]]*\]|\(stored copy\)[^\n]{0,40}',r)) or 'none' for r in h];cl=lambda z:re.sub(r'\s+','',str(z))
+    print('EO대조',x.get('symbol'),'열지 않은 주소' if not h else '메모 같음' if any(cl(x.get('note'))==cl(z) for z in nt) else '메모 다름 '+str(nt)[:300],'|',x.get('url'),x.get('result'),x.get('opened_at'))
+if E:
+    ts=sorted(v[0] for v in E.values());print('시간(UTC)',ts[0],'~',ts[-1],'분',round((__import__('datetime').datetime.fromisoformat(ts[-1].replace('Z','+00:00'))-__import__('datetime').datetime.fromisoformat(ts[0].replace('Z','+00:00'))).total_seconds()/60,1))
+eo=len({json.dumps(x,sort_keys=True,ensure_ascii=False) for x in lines});why=[]
+if not E:why.append('읽은 사건 0건')
+if any(c[2] for c in more) and min((v[0] for v in ALL),default='9')>a:why.append('시작 시각보다 앞선 쪽까지 받지 않음')
+if [i for i in use if i not in res]:why.append('결과 없는 호출 있음')
+if hard:why.append(f'연 기록 {hard}줄 해석 못 함')
+if any(re.search('PressRelease|press',str(u)) for _,u,_ in wf) and not eo:why.append('회사 목록을 열었는데 연 기록 줄을 하나도 못 읽음')
+print('연 기록 줄',eo,'· 회사 목록으로 보이는 WebFetch',sum(bool(re.search('PressRelease|press|/news',str(u))) for _,u,_ in wf))
+print('완전성','미완 — '+' · '.join(why) if why else '받음(세션 하나씩 돌렸을 때만 믿는다)')
