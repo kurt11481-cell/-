@@ -23,6 +23,20 @@
           "what": "본문 v1 → v2(㉴ 사장 메모 줄 뺌·㉵ 기록 낡음 추가, 로더 fa5f1aea…, 본문 a826429e…) — 사장 카드 '승인: 비서 제안 v2 교체' 2026-12-05 10:34:30 KST, obs-shrink-1125"
         }
       ]
+    },
+    {
+      "name": "[그림자] 주간 팀장회의",
+      "trigger_id": "trig_015PKUQgv28B61RtsxMPbacA",
+      "cron": "CRON_TZ=Asia/Seoul 27 9 * * 0",
+      "model": "",
+      "body_path": "docs/claude/scheduled-prompts/room/ceo-weekly-shadow-body-v2.txt",
+      "body_sha256": "7f2e0c935a47266856fd578c3f4a45075e394d6c045d4f5ff2a2400b4c70dd29",
+      "changes": [
+        {
+          "at": "2026-12-22T14:36:53.528673Z",
+          "what": "그림자 만들기(로더 8ea2360d…, 본문 7f2e0c93…) — 사장 카드 '시험 예약 만들기' 2026-12-22 23:36:26 KST, ceo-to-room-1222"
+        }
+      ]
     }
   ],
   "removed": [
