@@ -1,0 +1,17 @@
+# finviz 종목 목록 — 출처: 회사PC docs/claude/card-evidence-registry.json symbols (2026-12-07 월요일 대조, 14개)
+# v0.7(11/27): CRWD 추가. 12/07: NET·NTSK·PANW 추가(등록부에는 있었으나 이 명단에 빠져 있었음). QQQ는 기준 지수로 도구가 따로 받는다 — 여기에 넣지 않는다.
+# 보유(holding)·관심(watch)만. 금액·수량 없음. 목록이 바뀌면 이 스레드가 이 파일을 고친다(매주 월요일 06:20 실행에서 대조).
+SOXL   # holding
+MVLL   # holding
+NBIS   # holding
+BE     # holding
+LITE   # holding
+MU     # watch
+DELL   # watch
+AMD    # watch
+PWR    # watch
+PLTR   # watch
+CRWD   # watch
+NET    # watch
+NTSK   # watch
+PANW   # watch

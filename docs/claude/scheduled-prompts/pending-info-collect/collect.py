@@ -599,11 +599,16 @@ def parse_finra_xlsx(data: bytes) -> list[tuple[str, float]]:
     import zipfile
     ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
     with zipfile.ZipFile(io.BytesIO(data)) as z:
-        strings = ["".join(t.text or "" for t in si.iter("{%s}t" % ns["m"]))
-                   for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", ns)]
+        strings = []                              # 공유 문자열 표가 없는 파일(inlineStr, 2026-12-10 FINRA 게시분)도 읽는다
+        if "xl/sharedStrings.xml" in z.namelist():
+            strings = ["".join(t.text or "" for t in si.iter("{%s}t" % ns["m"]))
+                       for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", ns)]
         sheet = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
     cells: dict[str, str] = {}
     for c in sheet.iter("{%s}c" % ns["m"]):
+        if c.get("t") == "inlineStr":
+            cells[c.get("r")] = "".join(t.text or "" for t in c.iter("{%s}t" % ns["m"]))
+            continue
         v = c.find("m:v", ns)
         if v is None or v.text is None:
             continue
@@ -634,7 +639,18 @@ def parse_cftc_psych(text: str) -> list[tuple[str, float]]:
                         (int(r["lev_money_positions_long"]) - int(r["lev_money_positions_short"])) / oi))
         except (KeyError, ValueError, TypeError):
             continue
-    return sorted(out)
+    return weekly_reports(out)
+
+
+def weekly_reports(rows: list[tuple[str, float]]) -> list[tuple[str, float]]:
+    """주마다 1개: 화요일 기준 보고, 없으면 그 주 마지막 기준일(사전 등록 6절). 2026-12-16부터 주 2회(월·수 기준)라 수요일 값이 남는다."""
+    week: dict = {}
+    for d, v in sorted(rows):
+        k = dt.date.fromisoformat(d).isocalendar()[:2]
+        if k in week and dt.date.fromisoformat(week[k][0]).weekday() == 1:
+            continue
+        week[k] = (d, v)
+    return sorted(week.values())
 
 
 def parse_nasdaq(text: str) -> list[tuple[str, float]]:

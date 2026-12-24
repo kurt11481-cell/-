@@ -32,7 +32,7 @@
 
 1. **숫자**: `C numbers --day today`. 0 = 정상, 2 = 일부 STALE(그래도 계속). 출력에 `STALE_STREAK <자료> <n>`이 있으면 끝에 이 스레드 1줄(4절).
 2. **점검**(v0.2부터 X보다 먼저 — X가 늦어져도 시나리오 점검 :45가 새 점검을 놓치지 않게): `C signals --day today`.
-   - `DATA_CHECK <D1|D2|D3|D4> …`(새로 열림) → 이 스레드에 1줄 + 시나리오 점검 담당 스레드에 같은 내용 전달(6절). 
+   - `DATA_CHECK <D1|D2|D3|D4> …`(새로 열림) → 이 스레드에 1줄 + 시나리오 점검 담당 스레드에 같은 내용 전달(6절 — 2026-12-05 07:26 KST부터 받는 곳은 예약 전용 스레드 '예약: 시나리오 확률 매일 점검 2' cmsg_0137MRzn9nuDvvQmVxm6WeX915QEiKiQ9QX3BjZ1HRqXc9, 앞 '예약: 시나리오 확률 매일 점검'(…99btnja…)과 옛 '선거 폭락…' 스레드로 보내지 않음). 
    - `DATA_CHECK_OPEN`(이미 열려 있음) → 글 없음(daily 파일에 남음).
    - `DATA_CHECK_OLD`(오늘 원자료 없음, 지난 원자료로 판정) → 글 없음(1의 STALE 알림이 맡음). `DATA_CHECK_SKIP` → 1줄.
    - `DATA_CHECK_CLOSED`(시나리오 점검이 닫음, 6절) → 글 없음. `JSONL_BAD_LINE <파일>` → 1줄(깨진 줄은 건너뛰고 계속).
@@ -117,3 +117,6 @@
 - (제안 v0.4, 승인 전) D1 단계 재알림 추가: 11/07 점검이 닫힌 뒤 HY가 +50bp 아래로 내려오지 않으면 더 벌어져도 새 점검이 안 열리던 틈(dc-loan-sale-1119 5절 4번)을 메운다. `step_bp` 25(미검증 숫자)·2관측일 연속. BBB·CCC는 문턱으로 쓰지 않고 daily 표에만 보인다(신용 띠 닫힌 질문·CCC 잡음). 한계: 넓은 HY 지수는 데이터센터 하위 업종만의 재평가(Fed 10월 의사록 언급)를 놓친다. 점검을 여는 알림이며 매매 규칙 아님.
 - **2026-11-19 11:5x KST v0.4 적용**: 사장 카드 '승인'(11:49 KST, proposal-v04-2026-11-19.md) → D1 단계 재알림(step_bp 25, 2관측일, ref_bp 88). 지시문 916a019a… 그대로(update_trigger 없음). collect.py bafa9b4c…·tests 34건. 되돌리기 rollback-v03/.
 - **v0.6(적용 2026-11-24 22:2x KST, 사장 카드 '적용' 22:18:50 cmsg_0137MRzn9nuDvvQmVxm6WeX9NheZYWmr43dkUpx8GyZi7t — collect.py 9e81bff0…·tests 4faae6c6… 65건·README 72828029…(이 줄 고치기 전))**: 순유동성 수집(WALCL·WDTGAL·RRPONTSYD) · FRED 받는 기간 420→1300일(3년 백분위용) · 주간 계열 STALE 14일(NFCI·WALCL·WDTGAL, 나머지 6일) · TGA 3년+ 이력(마감 잔액 행만) · daily '유동성·신용' 금액 표(bp 표와 따로) · D4 점검 열기 · 시험 48→64건. 지시문 916a019a… 그대로. 계기 사장 결정 카드 2026-11-24 21:56:46 KST '(나)'. 근거 proposal-v06-2026-11-24.md. 되돌리기 rollback-v05/.
+
+- 2026-12-24 고침(사장 지시 "원인 파악 및 해결하라"): FINRA xlsx가 12/10 게시분부터 공유 문자열 표(sharedStrings) 없이 inlineStr 형식이라 STALE(KeyError)였음. bin/collect.py parse_finra_xlsx가 두 형식을 모두 읽게 고침. 이전 판 = rollback-finra-1224/collect.py.
+- 2026-12-24 사장 카드 결정 "수요일 기준 (금요일 공개)": CFTC가 12/16부터 주 2회(월·수 기준) 공개 → S2 심리 단서는 주 1건(화요일 기준, 없으면 그 주 마지막 기준일 = 수요일)만 쓰고 D3 S2를 다시 켬(사전 등록 6절의 새 정의). weekly_reports(). 이전 판 = rollback-cftc-1224/.
