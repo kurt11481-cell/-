@@ -1,4 +1,4 @@
-"""engine-3x test 1: the prototype's checks (docs/claude/engine-3x/test_growth_engine.py, edition 5) on the ported module.
+"""engine-3x test 1: the prototype's checks (docs/claude/engine-3x/test_growth_engine.py, edition 6) on the ported module.
 
 The check lines are the prototype's, word for word, so the two files can be compared; only the frame is unittest and
 RULES (the prototype's example values) lives here, not in the company code. The two checks on real prices since 1995
@@ -37,6 +37,9 @@ def ev(s,d,v,x,p=None,u=None):   # u = 정책 값. 안 주면 시작 기록과 �
     same=RULES if s is None or g.start_problems(s) else s["rules"][-1]["values"]
     return g.evaluate(start=s,days=d,verdicts=v,today=x,prev=p,policy=u or same)
 CR=g.clean_rules(RULES)
+def ev6(s,d,v,x,cells=(),u=None):
+    same=RULES if s is None or g.start_problems(s) else s["rules"][-1]["values"]
+    return g.evaluate(start=s,days=d,verdicts=v,today=x,prev=cells[-1] if cells else None,policy=u or same,records=g.records_of(cells,CR))
 AB={"AA":.5,"BB":.4}
 NR = [("2026-12-31", "DOWN", None, True)]  # a DOWN close near the average
 
@@ -177,6 +180,84 @@ class PrototypeChecks(unittest.TestCase):
         q=[100.0]
         for i in range(60): q.append(q[-1]*(1.01 if i%2 else .99))
         t('폭 = 60일 하루 흔들림 x 배수, 자료가 모자라면 안 냄', g.limit_pct(q,1)==1.0 and g.limit_pct(q,.5)==.5 and g.limit_pct(q[1:],1) is None)
+
+    def test_what_was_announced_stays_when_its_data_goes_missing(self):
+        t = self.t
+        none=lambda r: not (r['ceiling_total'] or r['qqq_cap_exempt'] or r['gate_exempt_buy'] or r['measured_apart'] or r['buy'])
+        sold=[day(0,{"AA":1}),day(1,{},None)]
+        H=[day(0,{"AA":1}),day(1,{},None),day(2,{"TQQQ":10})]
+        # 6판에서 더한 것(따로 검사에서 나온 M1): 이미 나온 판정·멈춤·도달·팔기는 자료가 뒤에 빠져도 남는다
+        UD=[("2026-11-30","UP",None),("2026-12-31","DOWN",None)]; UX=[("2026-11-30","UP",None),("2026-12-31",None,"CLOSE_MISSING")]; XX=[("2026-11-30",None,"CLOSE_MISSING"),("2026-12-31",None,"CLOSE_MISSING")]
+        H3=H+[day(3,{"TQQQ":10})]; H4=H3+[day(4,{"TQQQ":10})]
+        c1=ev6(st(),H,UD,to(2,{"TQQQ":1.}))
+        for n,v in (('지난 종가 하나가 빠짐',UX),('종가 파일 전체를 못 씀',XX)):
+            r=ev6(st(),H3,v,to(3,{"TQQQ":1.},data_problems=['CLOSE_MISSING:QQQ']),[c1]); a=ev6(st(),H4,UD,to(4,{"TQQQ":1.}),[c1,r])
+            t('어제 월말 아래로 팔기가 나온 뒤 %s: 팔기·며칠째가 남고 상한 3.0이 안 열림, 돌아오면 3일째'%n, r['sell_all']==['TQQQ'] and r['due_day']==2 and r['ceiling_total'] is None and '앞서 나온 판정(아래)을 그대로' in r['line'] and a['due_day']==3 and a['sell_all']==['TQQQ'])
+        r=ev6(st(),H3,UX,to(3,{"TQQQ":1.}),[]); t('한 번도 못 잰 월말은 지금처럼 들고 기다리며 알림', r['ceiling_total']==3.0 and not r['switch_due'] and '월말 판정 없음' in r['line'])
+        DU=[("2026-11-30","DOWN",None),("2026-12-31","UP",None)]; DX=[("2026-11-30","DOWN",None),("2026-12-31",None,"CLOSE_MISSING")]
+        c2=ev6(st(),H,DU,to(2,{"TQQQ":1.})); r=ev6(st(),H3,DX,to(3,{"TQQQ":1.}),[c2]); a=ev6(st(),H3+[],DX,to(3,{"TQQQ":1.},.5),[c2])
+        t('앞달 아래, 지난달 위로 켠 뒤 지난 종가가 빠짐: 앞달 판정으로 잘못 팔지 않고, 더 사지도 않음', r['ceiling_total']==3.0 and not r['switch_due'] and '판정(위)을 그대로' in r['line'] and a['buy'] is None)
+        ZZ=lambda e:[day(0,{"AA":1}),day(1,{},None),day(2,{"TQQQ":10}),day(3,{"TQQQ":10},e)]
+        c3=ev6(st(),ZZ(39),U,to(3,{"TQQQ":1.})); r=ev6(st(),ZZ(None)+[day(4,{"TQQQ":10},45)],U,to(4,{"TQQQ":1.}),[c3])
+        t('끄는 선에 닿은 날의 총자산이 뒤에 빠져도 멈춤과 팔기가 남음', c3['halted_on']==S[3] and r['state']=='HALTED' and r['sell_all']==['TQQQ'] and r['due_day']==2 and r['ceiling_total'] is None)
+        Q9=[day(5,{},None),day(6,{"QQQ":9},45),day(7,{"QQQ":9},45)]
+        r=ev6(st(),ZZ(None)+[day(4,{"TQQQ":10},45)]+Q9,U,to(7,{"QQQ":1.}),[c3]); a=ev6(st(confirms=[{"kind":"REARM_NEW_BASE","date":S[7]}]),ZZ(None)+[day(4,{"TQQQ":10},45)]+Q9,U,to(7,{"QQQ":1.}),[c3])
+        t('판 뒤에 그날 총자산이 빠져도 3배를 다시 사라고 하지 않음, 사장이 새 기준으로 풀면 풀림', r['state']=='HALTED' and r['buy'] is None and a['buy']=='TQQQ' and a['stop_ratio']==1.0)
+        r=ev6(st(),ZZ(90)+[day(4,{"TQQQ":10},90)],U,to(4,{"TQQQ":1.}),[c3]); t('그날 값이 고쳐져 선 위가 되어도 멈춤은 사장이 풀 때까지 남음', r['state']=='HALTED')
+        GD=lambda e:[day(0,{"AA":1}),day(1,{},None),day(2,{"TQQQ":10}),day(3,{"TQQQ":10},e,tax_due=None),day(4,{"TQQQ":10},900,tax_due=None)]
+        sg=st(confirms=[{"kind":"GOAL_OK","date":S[4]}]); c4=ev6(sg,GD(1100),U,to(4,{"TQQQ":1.})); r=ev6(sg,GD(None)+[day(5,{"QQQ":9},900,tax_due=None)],U,to(5,{"QQQ":1.}),[c4]); t('목표 도달도 그날 값이 빠졌다고 풀리지 않음', c4['goal_on']==S[4] and r['state']=='GOAL' and r['buy'] is None)
+        r=ev6({"date":S[0]},[],UD[:1],to(4,{"TQQQ":1.}),[c3]); a=ev6(st(),[day(4,{"TQQQ":10})],U,to(4,{"TQQQ":1.}),[c3]); b=ev6(None,[],U,to(4,{"TQQQ":1.}),[c3]); t('시작 기록이 깨지거나 없어지거나 장부 앞부분을 못 읽어도 나온 팔기는 남고 상한 3.0도 3배 사기도 없음', none(r) and none(b) and all(x['sell_all']==['TQQQ'] and x['ceiling_total'] is None and x['buy']!='TQQQ' for x in (r,a,b)))
+        NU=UD+[(S[4],"UP",None)]; r=ev6(st(),H4,NU,to(4,{"TQQQ":1.}),[c1]); t('자료가 다 있는 새 판정이 위면 팔기를 거두고 그 말을 함', not r['sell_all'] and '팔기를 거둠' in r['line'])
+        sp=['SPLIT_SUSPECTED:TQQQ:'+S[3]]; c5=ev6(st(),ZZ(33),U,to(3,{"TQQQ":1.},data_problems=sp)); r=ev6(st(),ZZ(99)+[day(4,{"TQQQ":30},99)],U,to(4,{"TQQQ":1.}),[c5])
+        t('분할이 의심되는 날의 멈춤은 수량 확인을 앞세우고 굳히지 않음(분할을 적으면 풀림)', c5['state']=='HALTED' and c5['halted_on'] is None and '수량부터 확인' in c5['line'] and r['state']=='BOOST' and r['ceiling_total']==3.0)
+        on=ev(st(),sold,U,to(1,{},1)); xo=ev(st(),H,DN,to(2,{"TQQQ":1.}))
+        t('휴장 다음 날: 그 사이 멈춤·정지를 적었으면 사기를 거두고, 아니면 그대로, 팔기는 언제나 그대로', g.hold_over(on,st()) is on and all((lambda x: x['buy'] is None and not x['switch_due'] and '켜기 거둠' in x['line'])(g.hold_over(on,s)) for s in (st(paused=S[1]),st(stopped=S[1]),None,"UNREADABLE")) and g.hold_over(xo,st(stopped=S[2])) is xo and g.hold_over(None,None) is None)
+        c=g.carry(c3,S[4]); r=ev6(st(),ZZ(None)+[day(4,{"TQQQ":10},45),day(5,{"TQQQ":10},45)],U,to(5,{"TQQQ":1.}),[c]); t('계산을 마친 뒤 실패해 옮긴 칸의 멈춤도 이어 감', r['state']=='HALTED' and r['halted_on']==S[3])
+        BD=lambda es,lost=(): [day(0,{"AA":1})]+[day(j+1,{"TQQQ":10},None if j in lost else e) for j,e in enumerate(es)]     # 1일째에 산 것이 기준
+        def run6(es,lost,frm,s=None):   # frm일째부터 lost의 총자산이 빠짐
+            cc=[]
+            for k in range(1,len(es)+1): cc.append(ev6(s or st(),BD(es[:k],lost if k>=frm else ()),U,to(k,{"TQQQ":1.}),cc))
+            return cc
+        a=run6([100,70,55,39],(0,),3); b=run6([100,70,55,39],(0,1),4); z=run6([100,70,55,39],(),9)
+        t('끄는 선의 기준을 잡은 날의 총자산이 뒤에 빠져도 적힌 비율로 기준을 되살려 같은 날 멈춤', a[2]['stop_ratio']==.55 and all(x[3]['state']=='HALTED' and x[3]['stop_ratio']==.39 and x[3]['base_on']==S[1] for x in (a,b,z)))
+        a=run6([100,120,50,45,46],(0,),3); t('기준일이 빠졌다고 다른 날을 기준으로 삼아 잘못 멈추지 않음', all(x['state']=='BOOST' for x in a) and a[-1]['stop_ratio']==.46)
+        r=ev6(st(),BD([100,39],(0,)),U,to(2,{"TQQQ":1.}),[ev6(st(),BD([100]),U,to(1,{"TQQQ":1.}))]); t('기준도 비율도 되살릴 수 없으면 재지 않고 끄는 선을 못 잼을 알림', r['state']=='BOOST' and r['stop_ratio'] is None and '끄는 선을 못 잼' in r['line'])
+        sr=st(confirms=[{"kind":"REARM_NEW_BASE","date":S[4]}]); a=run6([100,39,40,50,45,19],(3,),6,sr); t('새 기준으로 다시 켠 날의 총자산이 빠져도 그 기준을 되살림', a[3]['base_on']==S[4] and a[5]['state']=='HALTED' and a[5]['stop_ratio']==.38)
+        GN=lambda e:[day(0,{"AA":1}),day(1,{"TQQQ":10},900,tax_due=None),day(2,{"TQQQ":10},e,tax_due=None)]
+        c6=ev6(st(),GN(1100),U,to(2,{"TQQQ":1.})); r=ev6(st(confirms=[{"kind":"GOAL_OK","date":S[3]}]),GN(None)+[day(3,{"TQQQ":10},950,tax_due=None)],U,to(3,{"TQQQ":1.}),[c6]); t('목표 근처였던 날의 총자산이 빠져도 사장의 세금 확인이 먹힘', c6['goal_near_on']==S[2] and r['state']=='GOAL' and r['sell_all']==['TQQQ'])
+        c7=ev6(None,[],DN,to(1,{"TQQQ":1.})); NW=DN+[(S[2],"UP",None)]; r=ev6(None,[],NW,to(2,{"TQQQ":1.}),[c7]); a=ev6(None,[],DN+[(S[2],None,"CLOSE_MISSING")],to(2,{"TQQQ":1.}),[c7]); b=ev6(None,[],U,to(4,{"TQQQ":1.}),[c3])
+        t('시작 기록 없이 든 3배: 새 월말이 위면 팔기를 거두고, 못 쟀거나 멈춤이 적혀 있으면 팔기가 남음', c7['sell_all']==['TQQQ'] and not r['sell_all'] and none(r) and a['sell_all']==b['sell_all']==['TQQQ'])
+        c8=ev6(st(),ZZ(39),U,to(3,{"TQQQ":1.},data_problems=['SPLIT_SUSPECTED:QQQ:'+S[2]])); c9=ev6(st(),ZZ(39),U,to(3,{"TQQQ":1.},data_problems=['CORPORATE_ACTIONS_INVALID'])); t('QQQ 분할 의심은 진짜 멈춤을 적는 것을 막지 않고, 분할 기록이 이상한 날은 굳히지 않음', c8['halted_on']==S[3] and c9['state']=='HALTED' and c9['halted_on'] is None)
+        r=ev6(st(),H,UX,to(2,{"TQQQ":1.}),[c1]); t('휴장 다음 날처럼 같은 세션을 다시 재는데 종가가 빠졌어도 앞 실행의 팔기가 남음', c1['session']==r['session'] and r['sell_all']==['TQQQ'] and r['due_day']==1 and r['ceiling_total'] is None)
+
+    def test_3000_runs_day_after_day_with_and_without_missing_data(self):
+        t = self.t
+        # 하루씩 이어 돌리기: 자료가 온전하면 기록이 있든 없든 같고, 뒤에 무작위로 빠져도 나온 팔기·멈춤이 안 사라지고 멈춘 엔진이 3배를 사라고 하지 않음
+        P6=random.Random(6); same6=bad6=seen6=blind6=0
+        for k in range(3000):
+            n=14; q,eq={"AA":1},100.0; full=[]; ms=[("2026-12-31",P6.choice(["UP","UP","DOWN"]),None),(S[5],P6.choice(["UP","DOWN"]),None),(S[10],P6.choice(["UP","DOWN"]),None)]
+            cells,plain_prev,gone_q,gone_m=[],None,set(),set(); lossy=k%2; s6=st()
+            for i in range(n):
+                eq=max(5.0,eq*P6.choice([1,1,1.05,.9,.75])); full.append(day(i,dict(q),round(eq,2)))
+                vs=[m for m in ms if m[0]<=S[i]]
+                if lossy and i>3 and P6.random()<.5: gone_q.add(P6.randrange(1,i)); gone_m.add(P6.choice(ms)[0])
+                if lossy and P6.random()<.2: gone_q,gone_m=set(),set()
+                old=[m for m in vs if m[0]!=S[i]]
+                ds=[dict(d,equity=None) if j in gone_q and j<i else d for j,d in enumerate(full)]; vv=[(m[0],None,"CLOSE_MISSING") if m in old and m[0] in gone_m else m for m in vs]
+                x=to(i,{a:.98 for a in q},.02 if q else 1); r=ev6(s6,ds,vv,x,cells)
+                if not lossy:
+                    z=ev(s6,ds,vv,x,plain_prev); plain_prev=z; same6+=json.dumps(z,sort_keys=True)!=json.dumps(r,sort_keys=True)
+                elif cells:
+                    w=cells[-1]; fresh_up=vs and vs[-1][0]==S[i]
+                    if 'TQQQ' in w['sell_all'] and 'TQQQ' in q and not fresh_up: seen6+=1; back=vv[-1][1]=='UP' and not w['halted_on']; bad6+='TQQQ' not in r['sell_all'] and not back
+                    if any(c['halted_on'] for c in cells): bad6+=r['buy']=='TQQQ' or r['ceiling_total'] is not None
+                    z=ev(s6,full,vs,x); near4=z['stop_ratio'] is not None and abs(z['stop_ratio']-.4)<.001                    # z = 자료가 하나도 안 빠졌을 때의 답
+                    if not near4: bad6+=bool(r['halted_on']) and not z['halted_on']; miss=bool(z['halted_on']) and not r['halted_on']; blind6+=miss; bad6+=miss and r['ceiling_total'] is not None and '끄는 선을 못 잼' not in (r['line'] or '')
+                    own=ev6(s6,ds,vv,x,cells+[json.loads(json.dumps(r))]); bad6+=any(own[f]!=r[f] for f in ('state','target','sell_all','buy','ceiling_total','halted_on','stop_ratio','base_on'))      # 같은 날 다시 돌려도 같음
+                cells.append(json.loads(json.dumps(r)))
+                if r['switch_due'] and P6.random()<.5:                         # 사장이 할 일대로 함(하루에 다 옮김)
+                    q={r['buy']:9} if r['buy'] else {a:b for a,b in q.items() if a not in r['sell_all']}
+        t('3천 번 이어 돌리기: 온전한 자료에서는 앞 판과 같고, 빠진 자료로는 나온 팔기·멈춤이 안 사라짐·없던 멈춤이 안 생김, 같은 날 두 번 돌려도 같음(팔기 이어진 날 %d, 끄는 선을 못 재 알린 날 %d)'%(seen6,blind6), same6==0 and bad6==0 and seen6>500)
 
     def test_renamed_products_and_ceiling_change_only_the_names(self):
         t = self.t

@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -41,6 +42,9 @@ START_FILE = "growth_engine_start.json"  # next to the portfolio state file
 DECISIONS_ROOT = "workspace/outputs/auto-core"
 DECISION_FILE = "decision.json"
 ALLOWED_SESSIONS = 3  # a purchase is the engine's when a normal result of the 3 sessions before it asked for it
+RECORD_DAYS = 400  # how far back the records go when a held boost product has no readable start record
+RECORD_KEYS = {"session", "names", "last_month_end", "target", "sell_all", "stop_ratio"}
+RECORD_DATES = ("halted_on", "goal_on", "goal_near_on", "base_on", "ratio_on")
 RULES_OK = "RULES_OK"
 RULE_KEYS = ("boost", "base", "ceiling_total", "sma_sessions", "near_average", "cash_left", "freed_days", "due_limit",
              "exit_order", "stop")
@@ -140,12 +144,13 @@ def split_suspects(symbol: str, closes: dict[str, Decimal], sessions: list[str])
 
 
 def verdict_list(closes: dict[str, Decimal], sessions: list[str], evaluation_session: str, before: str,
-                 rules: dict[str, Any]) -> list[tuple[str, str | None, str | None, bool]]:
-    """Month-end verdicts through the evaluation session from the last one measured before `before`; when none was
-    measured there, from the last month end before it (its reason stays visible)."""
+                 rules: dict[str, Any], records: dict[str, Any]) -> list[tuple[str, str | None, str | None, bool]]:
+    """Month-end verdicts through the evaluation session from the last one measured before `before` (one that an earlier
+    result recorded counts as measured); when none was measured there, from the last month end before it (its reason
+    stays visible)."""
     found = growth_engine.month_verdicts(closes, sessions, month_ends(sessions), evaluation_session, rules)
     earlier = [index for index, item in enumerate(found) if item[0] < before]
-    measured = [index for index in earlier if found[index][1] is not None]
+    measured = [index for index in earlier if growth_engine.seen(found[index], records)]
     return found[(measured or earlier or [0])[-1]:]
 
 
@@ -189,8 +194,12 @@ def review_inputs(*, section: dict[str, Any], start: Any, snapshots: list[dict[s
         for item in suspects if symbol == base else []:
             del series[base][item.rsplit(":", 1)[1]]  # an average over an unrecorded split is not a verdict
     valid_start = isinstance(start, dict) and not growth_engine.start_problems(start)
+    since = start["date"] if valid_start else ""
+    records = growth_engine.records_of(record_cells(
+        decisions_root, since or (date.fromisoformat(evaluation_session) - timedelta(days=RECORD_DAYS)).isoformat(),
+        evaluation_session) if valid_start or boost in holdings else [], rules, since)
     verdicts = verdict_list({} if invalid else series[base], calendar_sessions, evaluation_session,
-                            start["date"] if valid_start else evaluation_session, rules)
+                            since or evaluation_session, rules, records)
     allowed = allowed_sessions(
         [session for session in sessions if session >= start["date"]
          and boost in held(snapshot_for(snapshots, session) or {})] if valid_start else [],
@@ -200,39 +209,76 @@ def review_inputs(*, section: dict[str, Any], start: Any, snapshots: list[dict[s
         return build_days(start=start, rules=rules, sessions=sessions, snapshots=snapshots, closes=closes, lines=lines,
                           actions=actions, evaluation_session=evaluation_session, allowed=allowed) if valid_start else []
 
-    return {"section": section, "start": start, "verdicts": verdicts, "data_problems": problems, "days_of": days_of}
+    return {"section": section, "start": start, "verdicts": verdicts, "data_problems": problems, "days_of": days_of,
+            "records": records}
 
 
 # ---------------------------------------------------------------------------------------------
-# Facts of every session (days) and whether a purchase was asked for (allowed)
+# The earlier results: what they recorded (records) and whether a purchase was asked for (allowed)
+# ---------------------------------------------------------------------------------------------
+
+def _run_folders(decisions_root: Path) -> list[Path]:
+    return sorted((path for path in Path(decisions_root).glob("*") if _day(path.name) and path.is_dir()),
+                  key=lambda path: path.name)
+
+
+def _read_cell(folder: Path) -> dict[str, Any] | None:
+    """The growth_engine cell of <folder>/decision.json; None without one or when the file cannot be read."""
+    try:
+        cell = load_json(folder / DECISION_FILE).get("growth_engine")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return cell if isinstance(cell, dict) else None
+
+
+def _well_formed(cell: dict[str, Any]) -> bool:
+    """Whether growth_engine.records_of can read the cell. One broken cell is skipped and never ends the review."""
+    if not RECORD_KEYS <= cell.keys():
+        return False
+    names, month, ratio = cell["names"], cell["last_month_end"], cell["stop_ratio"]
+    return (_day(cell["session"]) is not None and isinstance(names, dict)
+            and all(isinstance(names.get(key), str) for key in ("boost", "base")) and type(names.get("sma_sessions")) is int
+            and isinstance(month, dict) and {"session", "verdict"} <= month.keys()
+            and (month["session"] is None or _day(month["session"]) is not None) and month["verdict"] in ("UP", "DOWN", None)
+            and (cell["target"] is None or isinstance(cell["target"], str)) and isinstance(cell["sell_all"], list)
+            and all(cell.get(key) is None or _day(cell[key]) is not None for key in RECORD_DATES)
+            and (ratio is None or type(ratio) in (int, float) and math.isfinite(ratio) and ratio >= 0))
+
+
+def record_cells(decisions_root: Path, first: str, evaluation_session: str) -> list[dict[str, Any]]:
+    """The earlier results' cells for growth_engine.records_of, in the order of their run days from `first` on: every one
+    that judged the evaluation session or an earlier one (after a U.S. holiday two runs judge the same session), the ones
+    carried over a failed day too."""
+    cells = [_read_cell(path) for path in _run_folders(decisions_root) if path.name >= first]
+    return [cell for cell in cells if cell is not None and _well_formed(cell) and cell["session"] <= evaluation_session]
+
+
+# ---------------------------------------------------------------------------------------------
+# Facts of every session (days)
 # ---------------------------------------------------------------------------------------------
 
 def allowed_sessions(wanted: list[str], sessions: list[str], decisions_root: Path, boost: str) -> dict[str, bool]:
     """{session: did the latest normal result of the 3 sessions before it point at the boost product}. A normal result
     is the growth_engine cell of <decisions_root>/<KST day>/decision.json with fresh true; an unreadable or missing one
-    is skipped, none at all is False. Only the run days that can hold such a result are read, each once."""
+    is skipped, none at all is False. When two runs judged the same session (after a U.S. holiday), the later run counts:
+    it may have withdrawn the purchase. Only the run days that can hold such a result are read, each once."""
     cells: dict[str, dict[str, Any] | None] = {}
 
     def cell_of(folder: Path) -> dict[str, Any] | None:
         if folder.name not in cells:
-            cells[folder.name] = None
-            try:
-                cell = load_json(folder / DECISION_FILE).get("growth_engine")
-            except (OSError, ValueError, AttributeError):
-                cell = None
-            if isinstance(cell, dict) and cell.get("fresh") is True and isinstance(cell.get("session"), str):
-                cells[folder.name] = cell
+            cell = _read_cell(folder)
+            good = cell is not None and cell.get("fresh") is True and isinstance(cell.get("session"), str)
+            cells[folder.name] = cell if good else None
         return cells[folder.name]
 
-    folders = sorted((path for path in Path(decisions_root).glob("*") if _day(path.name) and path.is_dir()),
-                     key=lambda path: path.name) if wanted else []
+    folders = _run_folders(decisions_root) if wanted else []
     found: dict[str, bool] = {}
     for session in wanted:
         window = [item for item in sessions if item < session][-ALLOWED_SESSIONS:]
         # The run that evaluates session S has a KST day after S and, for S before `session`, not after `session`.
         near = [cell_of(path) for path in folders if window and window[0] < path.name <= session]
         usable = [cell for cell in near if cell is not None and cell["session"] in window]
-        latest = max(usable, key=lambda cell: cell["session"], default=None)
+        latest = max(reversed(usable), key=lambda cell: cell["session"], default=None)  # the later run of a tie
         found[session] = latest is not None and latest.get("target") == boost
     return found
 

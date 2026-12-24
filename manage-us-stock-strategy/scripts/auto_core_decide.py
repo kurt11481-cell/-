@@ -88,6 +88,7 @@ POLICY_PATHS = {
 }
 ENGINE_ALERT = "ENGINE"  # engine-3x: the index engine's one line, always the first alert
 ENGINE_PAUSE = "GROWTH_ENGINE_ACTIVE"
+ENGINE_PREVIOUS_DAYS = 30  # an engine cell of an older run day is not carried (an engine that ended long ago)
 ENGINE_GATE1 = ("G1_RECONCILE_NOT_OK", "G1_BROKER_SNAPSHOT_MISSING", "G1_STATE_NOT_EQUAL_BROKER")
 NOT_FOR_ENTRY = "\ube44\uad50 \uc911(\uc785\ub825 \ub300\uc0c1 \uc544\ub2d8)"  # "\ube44\uad50 \uc911(\uc785\ub825 \ub300\uc0c1 \uc544\ub2d8)"
 
@@ -540,9 +541,10 @@ def decide(*, output_root: Path = AUTO_OUTPUT_ROOT, config_path: Path = core.CON
 
         return expected_completed_session((calendar_loader or _calendar)(now), now)
 
-    carry["engine"] = {  # engine-3x: the latest earlier cell, however old, and this run's one once it is made
-        "previous": next((item["growth_engine"] for _day, item in reversed(previous_all)
-                          if item is not None and item.get("growth_engine") is not None), None),
+    oldest = (date.fromisoformat(day) - timedelta(days=ENGINE_PREVIOUS_DAYS)).isoformat()
+    carry["engine"] = {  # engine-3x: the latest earlier cell of the last 30 days, and this run's one once it is made
+        "previous": next((item["growth_engine"] for run_day, item in reversed(previous_all)
+                          if run_day >= oldest and item is not None and item.get("growth_engine") is not None), None),
         "cell": None, "resolve": resolve_session}
     try:
         # 1 configuration, kill switch, provenance, profile alias.
@@ -668,7 +670,8 @@ def _run(*, decision: dict[str, Any], config: dict[str, Any], mode: str, provena
         return _no_new_session(decision=decision, carry=carry, previous=previous, previous_all=previous_all,
                                config=config, mode=mode, calendar=calendar, explained_path=explained_path,
                                committed_check=input_committed_check, repo=repo,
-                               output_root=output_root, output_directory=output_directory, day=day)
+                               output_root=output_root, output_directory=output_directory, day=day,
+                               start_path=growth_engine_inputs.start_path(paths["state"]))
     journal_path = paths["journal"]
     from portfolio_review_journal import load_journal
     journal_start = load_journal(journal_path)
@@ -1018,7 +1021,7 @@ def _committed_explained(path: Path, committed_check: Callable[[Path, Path], tup
 def _no_new_session(*, decision: dict[str, Any], carry: dict[str, Any], previous: dict[str, Any] | None,
                     previous_all: list[tuple[str, Any]], config: dict[str, Any], mode: str, calendar: dict[str, Any],
                     explained_path: Path, committed_check: Callable[[Path, Path], tuple[bool, str | None]], repo: Path,
-                    output_root: Path, output_directory: Path, day: str) -> dict[str, Any]:
+                    output_root: Path, output_directory: Path, day: str, start_path: Path) -> dict[str, Any]:
     """r3 R3-3: the evaluation session is the ledger source's (the latest record with f6_ran true): no U.S.
     session has closed since (a holiday before this run). Nothing new is judged: status OK, no ticket, no journal
     entry, no push, no broker read. The source's keys, attributed orders (r4 R4-1) and unclassified tickets are
@@ -1066,8 +1069,11 @@ def _no_new_session(*, decision: dict[str, Any], carry: dict[str, Any], previous
                          "\uadf8\ub300\ub85c(\uc8fc\ubb38\ud45c\u00b7\uc77c\uc9c0 \uc5c6\uc74c)"}],
         next_action_for_user=(_carried_entry_line(orders, open_tickets, calendar) if mode == "apply" and orders else None),
         next_action_for_cowork=None)
-    if source.get("growth_engine") is not None:  # engine-3x: the to-do is still open, its line is sent again
-        decision["growth_engine"] = copy.deepcopy(source["growth_engine"])
+    if source.get("growth_engine") is not None:
+        # engine-3x: the to-do is still open, its line is sent again; a switch-on is withdrawn when the start record
+        # was paused or stopped since, or cannot be read.
+        decision["growth_engine"] = growth_engine.hold_over(copy.deepcopy(source["growth_engine"]),
+                                                            growth_engine_inputs.read_start(start_path))
         engine_alert(decision, decision["growth_engine"]["line"])
     return _finish(decision, output_root, output_directory, carry)
 

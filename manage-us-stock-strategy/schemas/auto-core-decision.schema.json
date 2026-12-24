@@ -171,7 +171,8 @@
         "schema", "session", "fresh", "state", "target", "sell_all", "buy", "switch_due", "blocked", "last_month_end",
         "stop_ratio", "problems", "idle_cash", "ceiling_total", "measured_apart", "exposure_outside",
         "gate_exempt_buy", "suppress_new_buys", "qqq_cap_exempt", "due_day", "near_average", "limit_pct",
-        "holding_boost", "pending_buy", "names", "line", "order_authority", "quantity_authority", "execution_quantity"
+        "holding_boost", "pending_buy", "halted_on", "goal_on", "goal_near_on", "base_on", "ratio_on", "names", "line",
+        "order_authority", "quantity_authority", "execution_quantity"
       ],
       "properties": {
         "schema": {"const": "growth-engine/v1"},
@@ -207,6 +208,11 @@
         "limit_pct": {"type": "object", "additionalProperties": {"type": "number"}},
         "holding_boost": {"type": "boolean"},
         "pending_buy": {"type": ["string", "null"]},
+        "halted_on": {"type": ["string", "null"], "format": "date"},
+        "goal_on": {"type": ["string", "null"], "format": "date"},
+        "goal_near_on": {"type": ["string", "null"], "format": "date"},
+        "base_on": {"type": ["string", "null"], "format": "date"},
+        "ratio_on": {"type": ["string", "null"], "format": "date"},
         "names": {
           "type": "object",
           "additionalProperties": false,

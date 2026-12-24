@@ -132,10 +132,94 @@ sha256은 worktree의 파일 바이트(CRLF 포함) 기준이다.
 
 ## 9. 남은 걱정
 
-1. **2026-12-31은 월말로 세지 않는다.** 달력의 마지막 날이라 다음 거래일을 알 수 없다. 2027년 달력이 들어온 뒤에야 12월 판정이 나온다. 시작 전에 2027년 달력이 필요하다.
+1. 달력은 2027-12-31까지 있어 **2026-12-31을 월말로 센다.** 첫 판정은 2027-01-01 07:45 KST 실행에서, 엔진이 켜져 있을 때만 나온다. 달력 끝이라 못 세는 날은 2027-12-31이다. (고침 1에서 바로잡음)
 2. **실제 코어 실행으로는 확인하지 않았다**(실행 금지). 임시 폴더 시험과 스크래치 비교까지다. 새 가격 수집(TQQQ)도 돌려 보지 않았다.
 3. 앞 결과 찾기는 날짜 제한이 없다. 엔진을 끈 뒤 실패한 날에 아주 오래된 결과가 옮겨질 수 있다.
 4. 연결표의 끊김 세 줄(저녁 '줄이기 적기' 알림, 주문 전 점검 문서, 통합 점검 규칙)은 이 지시문 밖이라 그대로다. 시작 카드 전에 메워야 한다.
 5. 1995년 뒤 가격 확인 2개는 자료가 없어 건너뛰었다.
+
+# 고침 1 (2026-12-24)
+
+따로 한 검사가 FAIL로 낸 것(M1)과 같은 뿌리의 구멍(1b·2b·3b·4b·5b)을 고쳤다. **이미 나온 월말 판정·멈춤·목표 도달·TQQQ 팔기는 앞 결과(decision.json의 `growth_engine` 칸)에서 읽는다.** 그래서 지난 종가가 뒤에 빠져도 사라지지 않는다. 지시문은 `docs/claude/engine-3x-fix1-prompt.md` 1부, 부모 커밋은 `e50adaef84b37232dd56fc9aff8b41ee20536971`이다. 위 1~9절의 숫자와 해시는 그 커밋 때 것이다(9절 1번만 바로잡았다).
+
+## A. 바뀐 파일
+
+줄 수는 부모 커밋과 견준 것, sha256은 worktree의 파일 바이트(CRLF 포함) 기준이다.
+
+| 파일 | 더함 | 뺌 | sha256 |
+|---|---|---|---|
+| manage-us-stock-strategy/schemas/auto-core-decision.schema.json | 7 | 1 | 32efe9cb6b1fa966a2563618da622fb130de62786db1629a972e09087e98f85d |
+| manage-us-stock-strategy/schemas/portfolio-exposure-review.schema.json | 10 | 2 | 0958bb8fc52bc6fb7b46b487945f6f30abfb00dc9275b5b795dd30e450baee4a |
+| manage-us-stock-strategy/scripts/auto_core_decide.py | 13 | 7 | 7672aefbadce62f4f052f65dbe1f1accd253401806dfe8c1fbd679b7bd6336c8 |
+| manage-us-stock-strategy/scripts/growth_engine.py | 114 | 20 | cceebb7042beb40e8145a9a872c313ff8e366f6ee5ecf0f6f717958d46d116e4 |
+| manage-us-stock-strategy/scripts/growth_engine_inputs.py | 64 | 18 | 912ab9433eff7b3673019f422da27b82bc1495532a70edd0b621ceb2d12beee4 |
+| manage-us-stock-strategy/scripts/portfolio_exposure.py | 4 | 3 | 343c9363856af417d293232aced0ab9d85a88deaaf887e127c81c6584d33921c |
+| manage-us-stock-strategy/tests/test_growth_engine.py | 82 | 1 | 9c7b8cbdd274ba64775baebab9f9e353aef95299daad7df70e0d39be13f02dad |
+| manage-us-stock-strategy/tests/test_growth_engine_decide.py | 554 | 5 | 12a0055ef3971fc67efa79beff2affccd6f752275130dfefd66453d933262915 |
+| manage-us-stock-strategy/tests/test_growth_engine_review.py | 10 | 0 | 396e061ac27a042dd4316b3e5a5066e687a4d9d6e0e1e9b8b81359cda209dd82 |
+| docs/claude/engine-3x-report.md (이 파일) | — | — | 자기 해시는 적을 수 없음 |
+
+정책 파일 두 개, `.gitignore`, 회복 관문 문서, t2rc 두 파일은 그대로다.
+
+## B. 시험
+
+| 범위 | 앞 커밋 | 고친 뒤 | 새 실패 |
+|---|---|---|---|
+| `test_growth_engine*.py` | 74개, 통과 73 · 건너뜀 1 | 101개, 통과 100 · 건너뜀 1 | 0 |
+| `test_portfolio_exposure*.py` | 154개 OK | 154개 OK | 0 |
+| `test_run_portfolio_exposure_review*.py` | 36개 OK | 36개 OK | 0 |
+| `test_auto_core*` | 720개, 실패 1 · 건너뜀 1 | 720개, 실패 1 · 건너뜀 1 | 0 |
+| `test_t2rc*` | 23개 OK | 23개 OK | 0 |
+| `test_qqq_registration.py` | OK | 8개 OK | 0 |
+| `validate_schema_contracts.py` | PASS | PASS | — |
+
+- 실패 1개는 앞 커밋에도 있던 SOXL 등록부 해시(`test_real_registry_is_schema_valid_and_every_hash_matches`)다. 전체 시험은 2부 검사의 몫이라 돌리지 않았다. 1995년 뒤 가격 확인 2개는 여전히 자료가 없어 건너뛰었다.
+- 돌린 때는 10:13 KST, 파일별로 나란히 돌렸다.
+- **시제품 6판과 견줌**: 무작위 입력 288,000번에서 `evaluate`·`standing`·`carry`·`hold_over`·`records_of`의 산출이 모두 같았다.
+- **일부러 깨 보기**: 고친 곳을 한 줄씩 되돌린 사본 11벌을 새 시험이 모두 잡았다(처음에 놓친 하나, 시작일 앞 월말 판정의 시작점은 시험을 더한 뒤 다시 깨 보아 잡는 것을 확인했다).
+
+지시문의 '시험' 번호와 보는 곳(`test_growth_engine_decide.py`는 실제 decide를 실행일마다 이어 돌리고 실제 폰 알림 스크립트로 읽는다):
+
+| 번호 | 시험 |
+|---|---|
+| 1 (C1·C3·C4·C6·S2) | ExitStaysTests: `test_a_down_month_end_stays_when_its_closes_go_missing` · `test_a_touched_stop_line_stays_when_that_close_goes_missing` |
+| 2 (1b) | StaysAsItWasTests: `test_1b_*` 3개 |
+| 3 (2b·3b·4b, 표의 5b) | StaysAsItWasTests: `test_2b_*` · `test_3b_*` · `test_4b_*` 2개 · `test_5b_*` |
+| 4 | ExitStaysTests: `test_the_exit_goes_on_after_a_failed_day_and_a_missing_close` |
+| 5 | ExitStaysTests: `test_a_corrected_close_that_makes_the_month_end_up_withdraws_the_exit` |
+| 6 | HolidayTests 3개, `test_growth_engine_review.py`의 `test_the_later_run_of_the_same_session_counts` |
+| 7 | SuspectedSplitTests |
+| 8 | BrokenResultTests 2개 |
+| 9 | OffStaysOffTests 3개, 있던 OffTests |
+| 10 | WithoutStartTests 2개 |
+| 11 | `test_growth_engine.py`의 `test_3000_runs_day_after_day_with_and_without_missing_data`, `test_with_complete_data_the_records_change_nothing` |
+
+## C. 꺼짐 = 지금과 같음
+
+스크래치에 앞 커밋과 고친 판을 두 벌 두고, 본 저장소에서 베낀 자료로 decide를 `compare` 모드로 돌렸다. 실행일은 지시문의 3일(12/22·12/23·12/24)에 12/16~12/19를 더한 7일이다. 두 벌에 같은 시각을 넣었고, **decision.json과 S7 검토 파일이 7일 모두 바이트까지 같았다.** `growth_engine` 칸은 없다.
+
+- 7일 모두 주문표가 0건이라 주문표가 나오는 날은 이 비교에 없다(가짜 자료 시험 OffTests가 본다).
+- 12/16·12/17은 실제로는 HOLD였는데 비교에서는 두 벌 다 OK다. 베낀 상태가 지금 것이라서다.
+- 커밋 확인·키움 읽기·점수 매기기는 가짜로 넣었다. `apply` 길은 이 비교에 없다.
+
+## D. 시제품 6판과 달라진 곳
+
+판단 규칙은 달라진 곳이 없다. 앞 판과 같이 영어 설명과 이스케이프한 한글(scripts는 ASCII)로 옮겼고, 예시 값 묶음은 시험 파일에 있다.
+
+## E. 스스로 정한 곳
+
+1. **앞 결과는 시작일 당일 실행부터 읽는다.** 지시문 글자는 '시작일 뒤 실행일'이다. 당일 07:45에 나온 월말 판정을 빼면 다음 날 종가가 빠졌을 때 1b가 다시 생긴다. 옛 시작 기록의 멈춤·도달·기준은 날짜(`since`)로 걸러진다.
+2. **모양 확인**은 지시문의 다섯 칸에 `stop_ratio`와 날짜 칸 다섯을 더했다. 하나라도 이상하면 그 칸 전체를 건너뛴다.
+3. 시작 기록이 이상하고 TQQQ도 없으면 앞 결과를 읽지 않는다(지킬 팔기가 없다).
+4. 새 칸은 스키마에서 모두 필수다. 엔진이 실제로 켜진 적이 없어 옛 모양의 칸이 운영에 없다.
+5. 30일 제한은 정확히 30일 전 실행일까지 쓴다. 9절 3번의 걱정(날짜 제한 없음)은 이것으로 없어졌다.
+
+## F. 검사와 사장이 알아야 할 것
+
+1. **TQQQ를 들고 있는 동안 TQQQ의 지난 종가가 하나 빠지면, 그날 뒤로 끄는 선과 목표를 재지 못한다**(4b·5b). 기존 S7 검토선이 들고 있는 종목의 빠진 종가에서 멈추고(`portfolio_exposure.py`의 D5 규칙), 만들기 지시문 78행이 그 뒤 날의 총자산을 '모름'으로 두게 하기 때문이다. 이때는 적힌 비율이 있어도 기준을 되살릴 수 없다.
+   - 폰에는 날마다 '총자산 미확정이라 끄는 선을 못 잼'이 나간다. 종가가 돌아오면 그날로 거슬러 잰다. 그 사이 끄는 선에 닿아도 팔기는 늦게 나온다. 이미 적힌 멈춤·도달과 월말 '아래'의 팔기는 그대로 나온다.
+   - 그래서 지시문 시험 3의 '같은 날 멈춤'은 실제 decide로는 **TQQQ를 판 뒤**에만 성립한다. 시험은 두 경우를 나눠 적었다. 규칙은 바꾸지 않았다.
+2. 앞 결과 파일을 통째로 지우면 지킬 기록도 없어진다. TQQQ를 산 날 앞 3세션의 칸이 없으면 '할 일에 없던 3배'가 되는 것은 승인된 규칙 그대로다.
+3. 실제 코어 실행으로는 확인하지 않았다(실행 금지). 9절 2·4·5번은 그대로 남아 있다.
 
 BUILDER_STATUS: DONE

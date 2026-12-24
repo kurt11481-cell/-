@@ -364,6 +364,16 @@ class AllowedTests(WorldCase):
         (world.decisions / LAST / "decision.json").write_text("{broken", encoding="utf-8")
         self.assertFalse(self.allowed(world, LAST))     # unreadable: back to the QQQ result
 
+    def test_the_later_run_of_the_same_session_counts(self):
+        """Two runs judge one session after a U.S. holiday; the second may have withdrawn the purchase (or the exit)."""
+        for first, second in (("TQQQ", None), (None, "TQQQ")):
+            world = self.world()
+            for run_day, target in (("2026-10-06", first), ("2026-10-07", second)):
+                (world.decisions / run_day).mkdir()
+                write_json(world.decisions / run_day / "decision.json",
+                           {"growth_engine": {"session": "2026-10-05", "fresh": True, "target": target}})
+            self.assertEqual(self.allowed(world, "2026-10-07"), second == "TQQQ")
+
     def test_nothing_is_read_on_a_day_without_the_boost_product(self):
         world = self.world().start()
         with mock.patch.object(inputs, "load_json", side_effect=AssertionError("read")), \

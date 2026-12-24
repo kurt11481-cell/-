@@ -1,4 +1,5 @@
-"""engine-3x tests 2, 4-12, 14, 15, 17-19 through the decide run and the phone alert reader (docs/claude/engine-3x-builder-prompt.md).
+"""engine-3x tests 2, 4-12, 14, 15, 17-19 through the decide run and the phone alert reader (docs/claude/engine-3x-builder-prompt.md),
+and the tests of fix 1 (docs/claude/engine-3x-fix1-prompt.md) from RecordCase on.
 
 decide() runs in a temporary folder on synthetic data (TEST_ONLY) with a fixed clock and a fake read-only bridge; no
 network, no Kiwoom, nothing of the repository is written.
@@ -12,6 +13,7 @@ import re
 import subprocess
 import sys
 import unittest
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from unittest import mock
@@ -22,8 +24,10 @@ sys.path.insert(0, str(ROOT / "manage-us-stock-strategy/tests"))
 import test_auto_core_decide as base  # noqa: E402  (also puts scripts and fixtures on the path)
 import auto_core_rules as rules  # noqa: E402
 import growth_engine  # noqa: E402
+import growth_engine_inputs  # noqa: E402
 import helpers  # noqa: E402
-from test_growth_engine_review import DAYS, GOAL, LAST, RIDING, World, test_policy  # noqa: E402
+import portfolio_exposure as exposure  # noqa: E402
+from test_growth_engine_review import DAYS, GOAL, LAST, REVIEW_SCHEMA, RIDING, World, test_policy  # noqa: E402
 from validation_common import load_json, validate_instance, write_json  # noqa: E402
 
 READER = ROOT / "docs/claude/scheduled-prompts/auto-core-alert/read.py"
@@ -40,7 +44,7 @@ class EngineEnv(base.Env):
         if last[0] != world.evaluation:
             world.history = [*world.history, (world.evaluation, last[1], last[2])]  # the account read of the day
         super().__init__(holdings=dict(last[1]), cash=last[2], **kwargs)
-        self.world, self.bars = world, world.bars
+        self.world, self.bars, self.today = world, world.bars, RUN_DAY
         world.root, world.state, world.decisions = self.root, self.state, self.output
         self.alert = self.root / "alert_policy.json"
         write_json(self.alert, world.policy)
@@ -77,8 +81,8 @@ class EngineEnv(base.Env):
 
     def phone(self, *reruns) -> list[str]:
         """What the 08:50 alert prints for this run (the real reader script)."""
-        done = subprocess.run([sys.executable, "-X", "utf8", str(READER), RUN_DAY, "-",
-                               str(self.day_dir / "decision.json"), "-", *map(str, reruns)], capture_output=True, encoding="utf-8")
+        done = subprocess.run([sys.executable, "-X", "utf8", str(READER), self.today, "-",
+                               str(self.output / self.today / "decision.json"), "-", *map(str, reruns)], capture_output=True, encoding="utf-8")
         if done.returncode:
             raise AssertionError(done.stderr)
         return done.stdout.splitlines()
@@ -556,6 +560,551 @@ class WordsTests(EngineCase):
             cell = self.cell(env.run())
             self.assertEqual((cell["near_average"], cell["last_month_end"]["verdict"]), (near, "UP" if shift > 0 else "DOWN"))
             self.assertEqual("종가 확인 필요" in (cell["line"] or ""), near and shift > 0)
+
+
+AUGUST, SEPTEMBER = "2026-08-31", "2026-09-30"
+HOLE = "2026-09-15"  # a session inside the average of September, not of August
+CARRIED = "오늘 계산이 끝나지 않음"
+KEPT_WORDS = "월말 종가를 다시 못 재서(종가가 빠짐) 앞서 나온 판정(%s)을 그대로 씀"
+
+
+def path_of(points: dict[str, float]) -> list[float]:
+    """Closes of DAYS on straight lines between the points, with small alternating days."""
+    known = sorted((DAYS.index(day), value) for day, value in points.items())
+    out = []
+    for index in range(len(DAYS)):
+        before = max((item for item in known if item[0] <= index), default=known[0])
+        after = min((item for item in known if item[0] >= index), default=known[-1])
+        share = (index - before[0]) / (after[0] - before[0]) if after[0] > before[0] else 0
+        out.append(round((before[1] + (after[1] - before[1]) * share) * (1.001 if index % 2 else 0.999), 4))
+    return out
+
+
+QQQ_DOWN = {DAYS[0]: 400, "2026-09-14": 470, "2026-09-30": 430, LAST: 425}                      # August UP, September DOWN
+QQQ_BACK = {DAYS[0]: 480, "2026-08-31": 420, "2026-09-10": 425, "2026-09-30": 470, LAST: 480}   # August DOWN, September UP
+QQQ_UP = {DAYS[0]: 400, LAST: 500}
+TQQQ_CALM = {DAYS[0]: 90, "2026-09-01": 100, LAST: 105}
+# Bought at 100 on 09-02; the stop line (0.4) is touched on 09-22, afterwards the price is well above it.
+TQQQ_STOP = {DAYS[0]: 90, "2026-09-02": 100, "2026-09-11": 90, "2026-09-15": 72, "2026-09-17": 57, "2026-09-21": 43,
+             "2026-09-22": 37, "2026-09-23": 45, "2026-09-25": 58, LAST: 60}
+
+
+class Chain(EngineEnv):
+    """Real decide runs one after another in one folder: each run reads the decision.json files that the runs before it
+    wrote. day(session) is the run of the KST day after `session`; `gone` takes closes away for that run only."""
+
+    def __init__(self, *, qqq, tqqq=None, history, policy=None, start="2026-08-28", **fields):
+        world = World(policy=policy)
+        world.bars["QQQ"] = helpers.bars("QQQ", DAYS, path_of(qqq))
+        world.bars["TQQQ"] = helpers.bars("TQQQ", DAYS, path_of(tqqq or TQQQ_CALM))
+        self.whole, self.moves, self.begun = world.bars, list(history), (start, fields)
+        super().__init__(world)
+        if start:
+            world.start(start, **fields)
+
+    def confirm(self, kind, day):
+        start, fields = self.begun
+        self.begun = (start, {**fields, "confirms": [*fields.get("confirms", []), {"kind": kind, "date": day}]})
+        self.world.start(start, **self.begun[1])
+
+    def view(self, session, gone=(), marked=(), bars=None):
+        """The world as it is known after `session`."""
+        world = self.world
+        world.evaluation = session
+        world.bars = self.bars = {}
+        for symbol, item in (bars or self.whole).items():
+            days = [day for day in item["raw"]["sessions"] if day <= session and (symbol, day) not in gone]
+            world.bars[symbol] = helpers.bars(symbol, days, [item["raw"]["sessions"][day]["close"] for day in days])
+        world.unverified = {}
+        for symbol, day in marked:
+            world.unverified.setdefault(symbol, {})[day] = ["TEST_ONLY"]
+        past = [item for item in self.moves if item[0] <= session]
+        world.history = past if past[-1][0] == session else [*past, (session, *past[-1][1:])]
+
+    def day(self, session, *, gone=(), marked=(), bars=None, change=None, now=None, **overrides):
+        self.view(session, gone, marked, bars)
+        now = now or base._morning((date.fromisoformat(session) + timedelta(days=1)).isoformat())
+        self.today = (now + timedelta(hours=9)).date().isoformat()
+        folder, (_day, held, cash) = self.output / self.today, self.world.history[-1]
+        folder.mkdir(exist_ok=True)
+        write_json(self.state, {"holdings": held, "available_cash_usd": float(cash)})
+        write_json(folder / "result.json", {"status": "OK"})
+        write_json(folder / "reconcile.json", {"status": "OK", "fills": []})
+        write_json(folder / "kiwoom_broker_snapshot.shadow.json", {
+            "holdings": [{"ticker": symbol, "held_quantity": quantity} for symbol, quantity in held.items()],
+            "cash": {"order_available_cash": float(cash), "foreign_currency_deposit": float(cash)}})
+        research = load_json(self.research_root / RUN_DAY / "research-record.json")
+        research.update(record_day_kst=self.today, evaluation_session=session,
+                        written_at=(now - timedelta(minutes=50)).isoformat(), earnings={})
+        self.research_root.joinpath(self.today).mkdir(exist_ok=True)
+        write_json(self.research_root / self.today / "research-record.json", research)
+        if change:
+            change(self, folder)
+        return self.run(now=now, clock=lambda: now, sleeper=lambda _seconds: None, **overrides)
+
+    def exposure_runner(self, output_directory, earnings, proposals):
+        self.seen = self.world.review(proposals=proposals, earnings=earnings)
+        return {"review": self.seen, "path": None}
+
+    def decision_file(self, session) -> Path:
+        return self.output / (date.fromisoformat(session) + timedelta(days=1)).isoformat() / "decision.json"
+
+
+SWITCHED = [(DAYS[0], {"SOXL": 40}, "30000.00"), ("2026-09-01", {}, "34000.00"), ("2026-09-02", {"TQQQ": 335}, "300.00")]
+SWITCHED_LATE = [(DAYS[0], {"SOXL": 40}, "30000.00"), ("2026-10-01", {}, "34000.00"), ("2026-10-02", {"TQQQ": 325}, "300.00")]
+
+
+class RecordCase(EngineCase):
+    """Fix 1: what an earlier result said (a verdict, a stop, the goal, an exit) stays when its data goes missing later."""
+
+    def chain(self, **kwargs) -> Chain:
+        chain = Chain(**{"qqq": QQQ_DOWN, "history": SWITCHED, **kwargs})
+        self.addCleanup(chain.world.close)
+        self.addCleanup(chain.close)
+        return chain
+
+    def ran(self, chain, session, **kwargs):
+        """The cell of a real run that ended normally; the S7 review it was made from is schema-valid too."""
+        decision = chain.day(session, **kwargs)
+        self.assertNotEqual(decision["status"], "FAIL", decision["reasons"])
+        cell = self.cell(decision)
+        self.assertEqual((cell["session"], cell["fresh"]), (session, True))
+        self.assertEqual(validate_instance(chain.seen, REVIEW_SCHEMA), [])
+        chain.band = chain.seen["band"]["state"]
+        return cell
+
+    def exit_chain(self, **kwargs) -> Chain:
+        """Bought in September, the September month end is DOWN: the exit is on its first day."""
+        chain = self.chain(**kwargs)
+        self.assertEqual(self.ran(chain, AUGUST)["buy"], "TQQQ")
+        self.ran(chain, "2026-09-01")
+        riding = self.ran(chain, "2026-09-02")
+        self.assertEqual((riding["ceiling_total"], riding["base_on"], riding["ratio_on"], riding["stop_ratio"], chain.band),
+                         (3.0, "2026-09-02", "2026-09-02", 1.0, "ENGINE_BOOST"))
+        first = self.ran(chain, SEPTEMBER)
+        self.assertEqual((first["sell_all"], first["due_day"], first["last_month_end"]["verdict"]), (["TQQQ"], 1, "DOWN"))
+        return chain
+
+    def stop_chain(self, sessions=("2026-09-22",), **kwargs) -> Chain:
+        """Bought on 09-02, the stop line is touched on 09-22 while the trend stays UP."""
+        chain = self.chain(**{"qqq": QQQ_UP, "tqqq": TQQQ_STOP, **kwargs})
+        for session in (AUGUST, "2026-09-01", "2026-09-02", "2026-09-21"):
+            cell = self.ran(chain, session)
+        self.assertEqual((cell["state"], cell["halted_on"]), ("BOOST", None))
+        for session in sessions:
+            cell = self.ran(chain, session)
+        self.assertEqual((cell["state"], cell["halted_on"], cell["sell_all"], cell["due_day"]),
+                         ("HALTED", "2026-09-22", ["TQQQ"], len(sessions)))
+        return chain
+
+    def assert_exit(self, chain, cell, day):
+        self.assertEqual((cell["sell_all"], cell["due_day"], cell["ceiling_total"]), (["TQQQ"], day, None), cell["line"])
+        self.assertNotEqual(cell["buy"], "TQQQ")
+        self.assertNotEqual(chain.band, "ENGINE_BOOST")
+        self.assertIsNone(chain.seen["engine"]["ceiling_total"])
+        self.assertIn("%d일째" % day, self.first_push(chain, "TQQQ(종가에 무조건) 모두 팔기"))
+
+
+def without(*items):
+    return {"gone": set(items)}
+
+
+class ExitStaysTests(RecordCase):
+    """Tests 1 and 4 (the judge's C1, C3, C4, C6 and S2)."""
+
+    def suspected_split(self, chain):
+        """Every QQQ close before a session inside the average is twice as high and no split is recorded."""
+        bars = copy.deepcopy(chain.whole)
+        for day, bar in bars["QQQ"]["raw"]["sessions"].items():
+            if day < HOLE:
+                bar["close"] *= 2
+        return {"bars": bars}
+
+    def holes(self, chain):
+        return {"C1 one close not verified": {"marked": [("QQQ", HOLE)]}, "C3 one close missing": without(("QQQ", HOLE)),
+                "C4 no QQQ close at all": without(*(("QQQ", day) for day in DAYS)), "C6 suspected split": self.suspected_split(chain)}
+
+    def test_a_down_month_end_stays_when_its_closes_go_missing(self):
+        chain = self.exit_chain()
+        saved = {path: path.read_bytes() for path in chain.output.glob("*/decision.json")}
+        for name, hole in self.holes(chain).items():
+            with self.subTest(name):
+                for path in chain.output.glob("*/decision.json"):  # every case starts from the same earlier results
+                    path.unlink() if path not in saved else path.write_bytes(saved[path])
+                cell = self.ran(chain, "2026-10-01", **hole)
+                self.assertEqual((cell["last_month_end"]["verdict"], chain.seen["engine"]["kept_verdict"]), (None, "DOWN"))
+                self.assert_exit(chain, cell, 2)
+                self.assert_exit(chain, self.ran(chain, "2026-10-02"), 3)  # the data is back
+
+    def test_a_touched_stop_line_stays_when_that_close_goes_missing(self):
+        chain = self.stop_chain()
+        cell = self.ran(chain, "2026-09-23", **without(("TQQQ", "2026-09-22")))
+        self.assertEqual((cell["state"], cell["halted_on"]), ("HALTED", "2026-09-22"))
+        self.assert_exit(chain, cell, 2)
+        self.assert_exit(chain, self.ran(chain, "2026-09-24"), 3)
+
+    def test_the_exit_goes_on_after_a_failed_day_and_a_missing_close(self):
+        def kill(env, _folder):
+            write_json(env.config, {**load_json(env.config), "kill_switch": True})
+
+        def t1(_env, folder):
+            write_json(folder / "result.json", {"status": "FAIL"})
+
+        for name, change in (("kill switch", kill), ("T1 FAIL", t1)):
+            with self.subTest(name):
+                chain = self.exit_chain()
+                config = chain.config.read_bytes()
+                carried = self.cell(chain.day("2026-10-01", change=change))
+                self.assertEqual((carried["fresh"], carried["sell_all"], carried["due_day"]), (False, ["TQQQ"], 2))
+                self.assertIn(CARRIED, carried["line"])
+                chain.config.write_bytes(config)
+                self.assert_exit(chain, self.ran(chain, "2026-10-02", **without(("QQQ", HOLE))), 3)
+
+    def test_a_corrected_close_that_makes_the_month_end_up_withdraws_the_exit(self):
+        """Test 5: a verdict measured again wins over the recorded one."""
+        chain = self.exit_chain()
+        bars = copy.deepcopy(chain.whole)
+        bars["QQQ"]["raw"]["sessions"][SEPTEMBER]["close"] = Decimal("480")
+        cell = self.ran(chain, "2026-10-01", bars=bars)
+        self.assertEqual((cell["sell_all"], cell["target"], cell["last_month_end"]["verdict"]), ([], "TQQQ", "UP"))
+        self.first_push(chain, "앞서 알린 TQQQ 팔기를 거둠, 오늘 자료로는 들고 감")
+
+
+class StaysAsItWasTests(RecordCase):
+    """Tests 2 and 3 (1b, 2b, 3b, 4b and 5b)."""
+
+    def test_1b_an_up_month_end_stays_when_a_close_goes_missing(self):
+        chain = self.chain(qqq=QQQ_BACK, history=SWITCHED_LATE)
+        self.assertEqual(self.ran(chain, AUGUST)["last_month_end"]["verdict"], "DOWN")
+        self.assertEqual(self.ran(chain, SEPTEMBER)["buy"], "TQQQ")
+        self.ran(chain, "2026-10-01"), self.ran(chain, "2026-10-02")
+        for session in ("2026-10-05", "2026-10-06"):
+            cell = self.ran(chain, session, **without(("QQQ", HOLE)))
+            self.assertEqual((cell["sell_all"], cell["buy"], cell["target"], chain.seen["engine"]["kept_verdict"]),
+                             ([], None, "TQQQ", "UP"), cell["line"])
+            self.first_push(chain, KEPT_WORDS % "위")
+
+    def test_1b_a_recorded_month_end_before_the_start_stays_the_first_one(self):
+        chain = self.chain(start="2026-09-09")
+        self.ran(chain, "2026-09-09")
+        cell = self.ran(chain, "2026-09-10", **without(("QQQ", "2026-08-20")))
+        self.assertEqual([item[0] for item in chain.seen["engine"]["verdicts"]], [AUGUST])
+        self.assertEqual((cell["last_month_end"]["verdict"], chain.seen["engine"]["kept_verdict"]), (None, "UP"))
+        self.assertIsNone(cell["buy"])  # a kept verdict never switches on
+
+    def test_1b_an_exit_says_which_verdict_it_uses(self):
+        chain = self.exit_chain()
+        self.ran(chain, "2026-10-01", **without(("QQQ", HOLE)))
+        self.first_push(chain, KEPT_WORDS % "아래")
+
+    def test_2b_a_stop_stays_after_the_sale_until_the_owner_takes_a_new_base(self):
+        history = [*SWITCHED, ("2026-09-23", {}, "15000.00"), ("2026-09-24", {"QQQ": 30}, "1000.00")]
+        chain = self.stop_chain(history=history)
+        self.ran(chain, "2026-09-23")
+        hole = without(("TQQQ", "2026-09-22"))
+        # The loss itself opens a review line that pauses every purchase; without that pause only the stop is left.
+        no_pause = mock.patch.object(exposure, "engine_pause_reasons", return_value=[])
+        no_pause.start()
+        self.addCleanup(no_pause.stop)
+        for session in ("2026-09-24", "2026-09-25"):
+            cell = self.ran(chain, session, **hole)
+            self.assertEqual((cell["state"], cell["halted_on"], cell["sell_all"], cell["target"]),
+                             ("HALTED", "2026-09-22", [], "QQQ"), cell["line"])
+            self.assertNotEqual(cell["buy"], "TQQQ")
+        chain.confirm("REARM_NEW_BASE", "2026-09-28")
+        cell = self.ran(chain, "2026-09-28", **hole)
+        self.assertEqual((cell["state"], cell["halted_on"], cell["base_on"], cell["buy"]),
+                         ("BOOST", None, "2026-09-28", "TQQQ"), cell["line"])
+
+    def goal_chain(self, answered="2026-09-11", **kwargs):
+        """The total passes the goal only on 09-10; no tax amount is known, so the owner's GOAL_OK decides."""
+        tqqq = {DAYS[0]: 90, "2026-09-02": 100, "2026-09-09": 110, "2026-09-10": 125, "2026-09-11": 110, LAST: 112}
+        history = [*SWITCHED, ("2026-09-14", {}, "36500.00"), ("2026-09-15", {"QQQ": 75}, "1000.00")]
+        chain = self.chain(**{"qqq": QQQ_UP, "history": history, **kwargs}, tqqq=tqqq, goal="40000")
+        for session in (AUGUST, "2026-09-01", "2026-09-02"):
+            self.ran(chain, session)
+        cell = self.ran(chain, "2026-09-10")
+        self.assertEqual((cell["goal_near_on"], cell["goal_on"], cell["sell_all"]), ("2026-09-10", None, []))
+        self.assertIn("목표 근처, 세금 확인 필요", cell["line"])
+        chain.confirm("GOAL_OK", answered)
+        return chain
+
+    def test_3b_a_reached_goal_stays_after_the_sale(self):
+        chain = self.goal_chain()
+        cell = self.ran(chain, "2026-09-11")
+        self.assertEqual((cell["state"], cell["goal_on"], cell["sell_all"]), ("GOAL", "2026-09-11", ["TQQQ"]))
+        self.ran(chain, "2026-09-14")
+        for gone in (["2026-09-11"], ["2026-09-10"], ["2026-09-10", "2026-09-11"]):
+            cell = self.ran(chain, "2026-09-15", **without(*(("TQQQ", day) for day in gone)))
+            self.assertEqual((cell["state"], cell["goal_on"], cell["sell_all"]), ("GOAL", "2026-09-11", []), cell["line"])
+            self.assertNotEqual(cell["buy"], "TQQQ")
+            chain.decision_file("2026-09-15").unlink()
+
+    # 4b and 5b. The S7 review lines stop at the first missing close of a symbol that is still held (rule D5), so every
+    # later total is unconfirmed too: while the boost product is held the engine says each day that it cannot measure,
+    # and judges the days again when the close is back. After the sale only that one day is left out.
+
+    SOLD_AGAIN = [("2026-10-01", {}, "17300.00"), ("2026-10-02", {"QQQ": 40}, "300.00")]
+
+    def test_4b_the_stop_line_keeps_its_base_when_that_close_goes_missing_after_the_sale(self):
+        """The day after the purchase is far above the base (a base taken there stops too early) or below it (never)."""
+        for name, next_day, last_price, halted in (("no stop", 130, 372, None), ("stop", 80, 305, "2026-10-06")):
+            qqq = {**QQQ_DOWN, "2026-10-02": 425, "2026-10-05": 372, "2026-10-06": last_price, LAST: last_price}
+            tqqq = {DAYS[0]: 90, "2026-09-02": 100, "2026-09-03": next_day, "2026-09-04": 95, LAST: 50}
+            answers = []
+            for hole in ({}, without(("TQQQ", "2026-09-02"))):
+                chain = self.chain(qqq=qqq, tqqq=tqqq, history=[*SWITCHED, *self.SOLD_AGAIN])
+                for session in (AUGUST, "2026-09-01", "2026-09-02", "2026-09-03", SEPTEMBER, "2026-10-01", "2026-10-02"):
+                    cell = self.ran(chain, session)
+                    self.assertIsNone(cell["halted_on"])
+                cells = [self.ran(chain, session, **hole) for session in ("2026-10-05", "2026-10-06", "2026-10-07")]
+                answers.append([(cell["state"], cell["halted_on"], cell["base_on"], cell["stop_ratio"], cell["line"]) for cell in cells])
+            with self.subTest(name):
+                self.assertEqual(answers[0], answers[1])
+                self.assertEqual([item[1:3] for item in answers[0]],
+                                 [(None, "2026-09-02"), (halted, "2026-09-02"), (halted, "2026-09-02")])
+
+    def test_4b_while_the_boost_product_is_held_it_says_that_the_stop_line_is_not_measured(self):
+        higher = {**TQQQ_STOP, "2026-09-03": 130, "2026-09-04": 100, "2026-09-22": 45}
+        for name, tqqq, halted in (("no stop", higher, None), ("stop", TQQQ_STOP, "2026-09-22")):
+            with self.subTest(name):
+                chain = self.chain(qqq=QQQ_UP, tqqq=tqqq)
+                for session in (AUGUST, "2026-09-01", "2026-09-02", "2026-09-03", "2026-09-18"):
+                    self.ran(chain, session)
+                for session in ("2026-09-21", "2026-09-22"):
+                    cell = self.ran(chain, session, **without(("TQQQ", "2026-09-02")))
+                    self.assertEqual((cell["halted_on"], cell["sell_all"], cell["buy"], cell["base_on"]), (None, [], None, None))
+                    self.first_push(chain, "총자산 미확정이라 끄는 선을 못 잼")
+                cell = self.ran(chain, "2026-09-23")  # the close is back: judged on its own day
+                self.assertEqual((cell["halted_on"], cell["base_on"], cell["sell_all"]),
+                                 (halted, "2026-09-02", ["TQQQ"] if halted else []))
+
+    def test_5b_the_owners_goal_answer_counts_although_the_day_near_the_goal_is_gone(self):
+        hole = without(("TQQQ", "2026-09-10"))
+        history = [*SWITCHED, ("2026-10-01", {}, "36500.00"), ("2026-10-02", {"QQQ": 85}, "300.00")]
+        chain = self.goal_chain(qqq=QQQ_DOWN, history=history, answered="2026-10-05")
+        for session in (SEPTEMBER, "2026-10-01", "2026-10-02"):
+            self.ran(chain, session)
+        cell = self.ran(chain, "2026-10-05", **hole)
+        self.assertEqual((cell["state"], cell["goal_on"]), ("GOAL", "2026-10-05"), cell["line"])
+        chain = self.goal_chain()
+        cell = self.ran(chain, "2026-09-11", **hole)  # still held: no confirmed total, so not decided and said
+        self.assertEqual((cell["goal_on"], cell["buy"]), (None, None))
+        self.first_push(chain, "총자산 미확정")
+        self.assertEqual(self.ran(chain, "2026-09-14")["goal_on"], "2026-09-11")
+
+    def test_with_complete_data_the_records_change_nothing(self):
+        """Test 11 on the real runs: the review without the earlier results' records is the same to the letter."""
+        cases = (self.exit_chain(), "2026-10-01"), (self.stop_chain(), "2026-09-23"), (self.goal_chain(), "2026-09-11")
+        for chain, session in cases:
+            self.ran(chain, session)
+            with_records = json.dumps(chain.world.review(), sort_keys=True)
+            with mock.patch.object(growth_engine_inputs, "record_cells", return_value=[]):
+                self.assertEqual(json.dumps(chain.world.review(), sort_keys=True), with_records)
+
+
+class HolidayTests(RecordCase):
+    """Test 6: a day without a new session."""
+
+    def quiet(self, env, **overrides):
+        folder = env.output / KST_DAYS[0]
+        folder.mkdir()
+        for name in ("result.json", "reconcile.json", "kiwoom_broker_snapshot.shadow.json"):
+            (folder / name).write_bytes((env.day_dir / name).read_bytes())
+        decision = env.run(now=base._morning(KST_DAYS[0]), **overrides)
+        self.assertTrue(decision["no_new_session"])
+        env.today = KST_DAYS[0]
+        return decision
+
+    def changes(self):
+        return {"pause": lambda env: env.world.start(paused=LAST), "stop": lambda env: env.world.start(stopped=LAST),
+                "broken": lambda env: growth_engine_inputs.start_path(env.state).write_text("{", encoding="utf-8"),
+                "gone": lambda env: growth_engine_inputs.start_path(env.state).unlink()}
+
+    def test_a_switch_on_is_withdrawn_when_the_start_record_changed(self):
+        for name, change in self.changes().items():
+            with self.subTest(name):
+                env = self.env()
+                self.assertEqual(self.cell(env.run())["buy"], "TQQQ")
+                change(env)
+                cell = self.cell(self.quiet(env))
+                self.assertEqual((cell["buy"], cell["sell_all"], cell["target"], cell["switch_due"]), (None, [], None, False))
+                self.assertNotIn("TQQQ 사기", self.first_push(env, "켜기 거둠, TQQQ를 사지 않음"))
+                # A purchase made anyway in the next session is not the engine's any more.
+                self.assertFalse(growth_engine_inputs.allowed_sessions(
+                    ["2026-10-12"], [*DAYS, "2026-10-12"], env.output, "TQQQ")["2026-10-12"])
+
+    def test_an_exit_and_an_unchanged_record_are_sent_again_as_they_are(self):
+        for name, change in {**self.changes(), "nothing": lambda env: None}.items():
+            with self.subTest(name):
+                env = self.riding(up=False)
+                first = self.cell(env.run())
+                self.assertEqual(first["sell_all"], ["TQQQ"])
+                change(env)
+                self.assertEqual(self.cell(self.quiet(env)), first)
+                self.first_push(env, "TQQQ(종가에 무조건) 모두 팔기")
+        env = self.env()
+        first = self.cell(env.run())
+        self.assertEqual(self.cell(self.quiet(env)), first)
+
+    def test_the_review_of_that_day_knows_the_exit_of_the_day_before(self):
+        chain = self.exit_chain()
+        chain.view(SEPTEMBER, gone={("QQQ", HOLE)})  # the same session judged again, now with a close missing
+        review = chain.world.review()
+        self.assertEqual((review["engine"]["verdicts"][-1][1], review["engine"]["kept_verdict"]), (None, "DOWN"))
+        self.assertEqual((review["engine"]["riding"], review["engine"]["off"], review["engine"]["ceiling_total"]), (False, True, None))
+        self.assertNotEqual(review["band"]["state"], "ENGINE_BOOST")
+
+
+class SuspectedSplitTests(RecordCase):
+    """Test 7: the boost product splits 3:1 and the split is not recorded on the first day."""
+
+    def test_nothing_of_the_day_is_made_permanent(self):
+        chain = self.chain(qqq=QQQ_UP, history=[*SWITCHED, ("2026-09-23", {"TQQQ": 1005}, "300.00")])
+        for day, bar in chain.whole["TQQQ"]["raw"]["sessions"].items():
+            if day >= "2026-09-22":
+                bar["close"] = round(bar["close"] / 3, 4)
+        for session in (AUGUST, "2026-09-01", "2026-09-02", "2026-09-21"):
+            self.ran(chain, session)
+        cell = self.ran(chain, "2026-09-22")
+        self.assertEqual((cell["state"], cell["sell_all"]), ("HALTED", ["TQQQ"]), cell["line"])
+        self.assertEqual([cell[key] for key in ("halted_on", "goal_on", "goal_near_on", "base_on", "ratio_on")], [None] * 5)
+        self.first_push(chain, "분할 의심, 팔기 전에 보유 수량부터 확인")
+        chain.world.actions = {"status": "OK", "actions": [
+            {"symbol": "TQQQ", "effective_session": "2026-09-22", "new_shares": 3, "old_shares": 1}]}
+        cell = self.ran(chain, "2026-09-23")
+        self.assertEqual((cell["state"], cell["halted_on"], cell["sell_all"]), ("BOOST", None, []), cell["line"])
+        self.first_push(chain, "앞서 알린 TQQQ 팔기를 거둠")
+
+
+class BrokenResultTests(RecordCase):
+    """Test 8: one decision.json of the earlier days cannot be read or has another shape."""
+
+    ODD = {"no names": {"names": None}, "other names": {"names": {"boost": "TQQQ"}}, "session": {"session": 20260930},
+           "odd session": {"session": "yesterday"}, "month end": {"last_month_end": "2026-09-30"},
+           "month end day": {"last_month_end": {"session": 9, "verdict": "UP", "reason": None}},
+           "verdict": {"last_month_end": {"session": "2026-09-30", "verdict": ["UP"], "reason": None}},
+           "target": {"target": ["QQQ"]}, "sell_all": {"sell_all": None}, "ratio": {"stop_ratio": "0.9"},
+           "ratio true": {"stop_ratio": True}, "halted_on": {"halted_on": 7}, "base_on": {"base_on": ["2026-09-02"]}}
+
+    def broken(self, path):
+        """Each way to break the file, one after another; the file is as before afterwards."""
+        before = path.read_bytes()
+        cell = load_json(path)["growth_engine"]
+        for name, content in {"unreadable": b"{broken", "a list": b"[]", "no cell": b"{}", "cell is text": b'{"growth_engine": "x"}'}.items():
+            path.write_bytes(content)
+            yield name
+        for name, change in self.ODD.items():
+            write_json(path, {"growth_engine": {**cell, **change}})
+            yield name
+        for key in growth_engine_inputs.RECORD_KEYS:
+            write_json(path, {"growth_engine": {name: value for name, value in cell.items() if name != key}})
+            yield "without " + key
+        path.unlink()
+        yield "no file"
+        path.write_bytes(before)
+
+    def test_one_broken_result_does_not_change_the_answer(self):
+        down = self.exit_chain()
+        self.ran(down, "2026-10-01")
+        stop = self.stop_chain(("2026-09-22", "2026-09-23"))
+        # Not the 3 sessions before the purchase: without them it is a boost product nobody asked for (approved rule).
+        for chain, session, hole, files in (
+                (down, "2026-10-02", ("QQQ", HOLE), ("2026-09-02", SEPTEMBER, "2026-10-01")),
+                (stop, "2026-09-24", ("TQQQ", "2026-09-22"), ("2026-09-02", "2026-09-21", "2026-09-22", "2026-09-23"))):
+            chain.view(session, gone={hole})
+            whole = chain.world.review()["engine"]
+            self.assertEqual((whole["off"], whole["riding"], whole["alien"], whole["ceiling_total"]), (True, False, False, None))
+            for day in files:
+                for name in self.broken(chain.decision_file(day)):
+                    with self.subTest(f"{day} {name}"):
+                        self.assertEqual(chain.world.review()["engine"], whole)
+
+    def test_a_real_run_after_a_broken_result(self):
+        for content in ("{broken", '{"growth_engine": {"session": "2026-10-01"}}'):
+            with self.subTest(content):
+                chain = self.exit_chain()
+                self.ran(chain, "2026-10-01")
+                chain.decision_file(SEPTEMBER).write_text(content, encoding="utf-8")
+                self.assert_exit(chain, self.ran(chain, "2026-10-02", **without(("QQQ", HOLE))), 3)
+
+
+class OffStaysOffTests(EngineCase):
+    """Test 9: no start record and no boost product, with engine cells of an engine that ended."""
+
+    def test_earlier_cells_are_not_read_while_off(self):
+        env = self.env(start=False)
+        env.write_good_news()
+        plain = env.run()
+        env.earlier(DAYS[-3], target="TQQQ", buy="TQQQ", state="BOOST")
+        env.exit_asked()
+        for path in env.output.glob("*/decision.json"):  # only the engine's cell is new to the run
+            if path.parent.name != RUN_DAY:
+                write_json(path, {**load_json(path), "f6_ran": False, "attributed_orders": []})
+        with mock.patch.object(growth_engine_inputs, "record_cells", side_effect=AssertionError("read")), \
+                mock.patch.object(growth_engine_inputs, "allowed_sessions", side_effect=AssertionError("read")), \
+                mock.patch.object(growth_engine, "standing", side_effect=AssertionError("asked")):
+            decision = env.run()
+        self.assertNotEqual(decision["status"], "FAIL", decision["reasons"])
+        self.assertNotIn("growth_engine", decision)
+        self.assertEqual([alert for alert in decision["alerts"] if alert["code"] == "ENGINE"], [])
+        self.assertEqual((decision["tickets"], decision["exposure"]), (plain["tickets"], plain["exposure"]))
+
+    def test_an_old_cell_does_not_come_back_on_a_day_without_a_result(self):
+        def kill(env):
+            write_json(env.config, {**load_json(env.config), "kill_switch": True})
+
+        def t1(env):
+            write_json(env.day_dir / "result.json", {"status": "FAIL"})
+
+        # The runs of 2026-09-09 and 2026-09-10 are 31 and 30 days before RUN_DAY.
+        for session, kept in (("2026-09-08", False), ("2026-09-09", True)):
+            for change in (kill, t1):
+                with self.subTest(session=session, change=change.__name__):
+                    env = self.env(start=False)
+                    env.exit_asked(session)
+                    change(env)
+                    decision = env.run()
+                    self.assertEqual(decision["status"], "HOLD")
+                    self.assertEqual("growth_engine" in decision, kept)
+                    self.assertEqual(any(alert["code"] == "ENGINE" for alert in decision["alerts"]), kept)
+
+    def test_the_day_after_a_holiday_reads_no_start_record_while_off(self):
+        env = self.env(start=False)
+        env.exit_asked("2026-09-08")
+        self.assertNotIn("growth_engine", env.run())
+        with mock.patch.object(growth_engine_inputs, "read_start", side_effect=AssertionError("read")):
+            decision = HolidayTests.quiet(self, env)
+        self.assertEqual(decision["status"], "OK", decision["reasons"])
+        self.assertNotIn("growth_engine", decision)
+        self.assertEqual([alert for alert in decision["alerts"] if alert["code"] == "ENGINE"], [])
+
+
+class WithoutStartTests(RecordCase):
+    """Test 10: a boost product held without a start record."""
+
+    def held(self) -> Chain:
+        chain = self.chain(qqq=QQQ_BACK, history=[(DAYS[0], {"TQQQ": 335}, "300.00")], start=None)
+        for day, session in enumerate((AUGUST, "2026-09-01"), 1):
+            cell = self.ran(chain, session)
+            self.assertEqual((cell["sell_all"], cell["due_day"], cell["ceiling_total"]), (["TQQQ"], day, None), cell["line"])
+        return chain
+
+    def test_a_new_month_end_up_withdraws_the_exit(self):
+        chain = self.held()
+        self.assertEqual(self.ran(chain, "2026-09-02", **without(("QQQ", "2026-08-20")))["sell_all"], ["TQQQ"])
+        cell = self.ran(chain, SEPTEMBER)
+        self.assertEqual((cell["sell_all"], cell["ceiling_total"], cell["last_month_end"]["verdict"]), ([], None, "UP"))
+        self.first_push(chain, "앞서 알린 TQQQ 팔기를 거둠")
+
+    def test_a_recorded_stop_keeps_the_exit(self):
+        chain = self.held()
+        path = chain.decision_file("2026-09-01")
+        record = load_json(path)
+        record["growth_engine"].update(halted_on="2026-09-01", state="HALTED")
+        write_json(path, record)
+        cell = self.ran(chain, SEPTEMBER)
+        self.assertEqual((cell["sell_all"], cell["ceiling_total"], cell["last_month_end"]["verdict"]), (["TQQQ"], None, "UP"))
 
 
 if __name__ == "__main__":

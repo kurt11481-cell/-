@@ -1397,8 +1397,8 @@ def build_exposure_review(*, policy: dict[str, Any], evaluation_session: str, ca
                        hold window that has ended use it (hwm-fix); without it such a session fails closed.
     session_bounds     {session: {"core_open_at", "core_close_at"}} from the session calendar rows; needed for
                        the same revaluation.
-    engine             growth_engine_inputs.review_inputs (engine-3x): section, start, verdicts, data_problems and
-                       days_of(review lines). None = no index engine: the review is the same as without this argument
+    engine             growth_engine_inputs.review_inputs (engine-3x): section, start, verdicts, data_problems, records
+                       and days_of(review lines). None = no index engine: the review is the same as without this argument
                        (no `engine` key). Only while the engine stands at its boost product is the band taken from the
                        weights outside it; a boost product the engine did not ask for gets no exemption.
     """
@@ -1488,7 +1488,8 @@ def build_exposure_review(*, policy: dict[str, Any], evaluation_session: str, ca
         broker_captures=broker_captures, session_bounds=session_bounds)
     stand = None if engine is None else growth_engine.standing(
         start=engine["start"], days=engine["days_of"](lines), verdicts=engine["verdicts"], held=sorted(holdings),
-        session=evaluation_session, data_problems=engine["data_problems"], policy=engine["section"])
+        session=evaluation_session, data_problems=engine["data_problems"], policy=engine["section"],
+        records=engine["records"])
     outside, outside_exposure, reduce_weights = weights, None, weights
     if stand is not None and stand["apart"]:
         outside = {symbol: weight for symbol, weight in weights.items() if symbol != stand["rules"]["boost"]}

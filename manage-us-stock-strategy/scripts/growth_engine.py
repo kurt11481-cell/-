@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Index engine (growth engine): the pure state calculation. Rules: docs/claude/engine-3x-proposal-2026-12-22.md
-section 2; ported from the reviewed prototype docs/claude/engine-3x/growth_engine.py (edition 5).
+section 2; ported from the reviewed prototype docs/claude/engine-3x/growth_engine.py (edition 6).
 
 Pure functions only: no file, clock, network or broker access, and no quantity or amount in any result.
-Nothing is stored. The state is counted again from the start record and the facts of every session (days).
+Nothing is stored. The state is counted again from the start record and the facts of every session (days). What was
+already announced (month-end verdicts, a stop, the goal, an open exit) is read from the earlier results' cells (records),
+so a close or a total that goes missing later does not undo it. With complete data the answer is the same with or without
+records. A verdict that can be measured again wins over the recorded one; a stop and the goal stay until the owner
+releases them, whatever that day's total becomes later.
 
 Call order: (1) month_verdicts  month-end trend verdicts
             (2) replay          has the engine bought, stop line, goal (past sessions)
@@ -11,6 +15,8 @@ Call order: (1) month_verdicts  month-end trend verdicts
                                 exposure review uses it and keeps it as JSON)
             (4) todo            today's to-do line, after the exposure review and the gate (the auto-core)
             (5) carry           moves the previous result on a day whose calculation did not finish
+                hold_over       moves it on a day without a new session (the day after a holiday)
+                records_of      the records from the earlier results' cells
 evaluate = (3) + (4).
 
 Every changeable value (instruments, exposure ceiling, average length, exit order, deadline, stop line) comes from the
@@ -41,7 +47,10 @@ WORDS = {
     "CLOSE_MISSING": "\uc885\uac00\uac00 \ube60\uc9d0",
     "NO_MONTH_END": "\uc6d4\ub9d0 \uc790\ub8cc \uc5c6\uc74c",
     "RULES_CHANGED": "\uc124\uc815\uac12\uc774 \uc2dc\uc791 \uae30\ub85d\uacfc \ub2e4\ub984, \uc0ac\uc7a5 \ud655\uc778 \ud544\uc694",
+    "SPLIT_SUSPECTED": "\ubd84\ud560 \uc758\uc2ec, \ud314\uae30 \uc804\uc5d0 \ubcf4\uc720 \uc218\ub7c9\ubd80\ud130 \ud655\uc778",
 }
+NO_RECORDS: dict[str, Any] = {  # without any earlier result
+    "verdicts": {}, "halted": (), "goal": (), "near": (), "base": (), "ratios": {}, "exit_open": False}
 SIGMA_CLOSES = 61  # 60 daily returns, the same window as the order tickets' sigma60
 
 
@@ -130,17 +139,23 @@ def month_verdicts(closes: dict[str, Decimal], sessions: list[str], month_ends: 
     return out
 
 
+def seen(verdict: Any, records: dict[str, Any]) -> str | None:
+    """The verdict of a month end: the one measured now, else the one an earlier result recorded, else None."""
+    return verdict[1] or records["verdicts"].get(verdict[0])
+
+
 def replay(start: dict[str, Any], days: list[dict[str, Any]], verdicts: list[Any],
-           rules: dict[str, Any]) -> dict[str, Any]:
+           rules: dict[str, Any], records: dict[str, Any] = NO_RECORDS) -> dict[str, Any]:
     """Session by session from the start date. verdicts: every month-end verdict from the last one measured before the
     start date on. days: every session from the start date (or the session before it) without a gap - session,
     qty {symbol: split-adjusted quantity} (None = unreadable), equity (confirmed total or None), deposit, tax_due (or
     None), allowed (did the latest normal result of the 3 sessions before that session point at the boost product;
-    False when there is none or it cannot be read)."""
+    False when there is none or it cannot be read). records: records_of the earlier results."""
     boost, base_etf = rules["boost"], rules["base"]
     s: dict[str, Any] = {
         "ever": False, "direction": None, "unplanned": None, "halted": None, "goal": None, "goal_near": None,
-        "ratio": None, "stop_unmeasured": False, "stopped_done": False, "freed": False, "mixed": False, "problems": []}
+        "ratio": None, "ratio_on": None, "base_on": None, "stop_unmeasured": False, "stopped_done": False,
+        "freed": False, "mixed": False, "problems": []}
 
     def dates(kind: str) -> list[str]:  # a confirmation written on a holiday counts from the next session
         return sorted(item["date"] for item in start.get("confirms", []) if item["kind"] == kind)
@@ -151,10 +166,22 @@ def replay(start: dict[str, Any], days: list[dict[str, Any]], verdicts: list[Any
     known, vi, base, q, b, cut, missing, read = None, 0, None, 0, 0, None, None, False
     # Without the first part of the ledger neither a purchase nor a stop is known.
     gap = start["date"] if days and days[0]["session"] > start["date"] else None
+    blind = False  # the total of the day the base value was taken on went missing: the base value is not known
+
+    def remember(day: str, total: Any) -> None:  # a stop and the goal stay although that day cannot be measured again
+        if day < start["date"]:
+            return
+        for key in ("halted", "goal"):
+            if day in records[key] and not s[key]:
+                s[key] = day
+        if day in records["near"] and total is None:
+            s["goal_near"] = day
+
     for n, d in enumerate(days):
         while vi < len(verdicts) and verdicts[vi][0] <= d["session"]:
-            known, vi = verdicts[vi][1] or known, vi + 1
+            known, vi = seen(verdicts[vi], records) or known, vi + 1
         if d["qty"] is None:
+            remember(d["session"], None)
             missing = d["session"]  # counted together on the next session that has quantities
             if not read:
                 gap = gap or d["session"]
@@ -188,11 +215,20 @@ def replay(start: dict[str, Any], days: list[dict[str, Any]], verdicts: list[Any
         eq, stop = d["equity"], [value for day, value in stops if day <= d["session"]][-1]
         if base is not None and d.get("deposit"):
             base += d["deposit"]
+        # The turn to take a new base value: the first one, or the owner's release of a stop.
+        anew = s["ever"] and (base is None and not blind or bool(s["halted"]) and any(
+            s["halted"] <= day <= d["session"] for day in rearm))
+        if anew and eq is None and d["session"] in records["base"]:
+            base, s["halted"], blind = None, None, True  # it was taken on this day: no other day replaces it
         if eq is not None and s["ever"]:
-            if base is None or s["halted"] and any(s["halted"] <= day <= d["session"] for day in rearm):
-                base, s["halted"] = eq, None
-            s["ratio"] = eq / base
-            if stop is not None and s["ratio"] <= stop and not s["halted"]:
+            if anew:
+                base, s["halted"], s["base_on"], blind = eq, None, d["session"], False
+            elif blind and d["session"] in records["ratios"]:  # the recorded ratio of this day gives it back
+                base = eq / Decimal(str(records["ratios"][d["session"]]))
+                s["base_on"], blind = max(day for day in records["base"] if day <= d["session"]), False
+            if not blind:
+                s["ratio"], s["ratio_on"] = eq / base, d["session"]
+            if not blind and stop is not None and s["ratio"] <= stop and not s["halted"]:
                 s["halted"] = d["session"]
             if not s["goal"] and s["goal_near"] and any(s["goal_near"] <= day <= d["session"] for day in goal_ok):
                 s["goal"] = d["session"]
@@ -201,7 +237,8 @@ def replay(start: dict[str, Any], days: list[dict[str, Any]], verdicts: list[Any
                     s["goal_near"] = d["session"]
                 elif eq - d["tax_due"] >= start["goal"]:
                     s["goal"] = d["session"]
-        s["stop_unmeasured"] = bool(s["ever"] and eq is None and not s["halted"] and stop is not None)
+        remember(d["session"], eq)
+        s["stop_unmeasured"] = bool(s["ever"] and (eq is None or blind) and not s["halted"] and stop is not None)
         if s["halted"] or s["goal"] or known == "DOWN":
             s["direction"] = None  # a left-over share does not make it stand at the boost product again
         if start.get("stopped") and d["session"] >= start["stopped"] and not q and b:
@@ -237,19 +274,21 @@ def start_problems(start: Any) -> list[str]:
 
 
 def standing(*, start: Any, days: list[dict[str, Any]], verdicts: list[Any], held: list[str], session: str,
-             data_problems: Any = (), policy: Any) -> dict[str, Any]:
+             data_problems: Any = (), policy: Any, records: dict[str, Any] | None = None) -> dict[str, Any]:
     """policy: the policy section as it is. verdicts: built with rules_in_force's sma_sessions. held: the names of the
-    last confirmed holdings (known even when the total is not). No amount is returned."""
+    last confirmed holdings (known even when the total is not). records: records_of the earlier results. No amount is
+    returned."""
     rules, changed = rules_in_force(start, policy, session)
     boost = rules["boost"]
     has_boost, problems = boost in held, list(data_problems) + changed
     s, confirms, stopped, paused = None, [], False, False
-    known = next((item[1] for item in reversed(verdicts) if item[1]), None)  # the last measured verdict (for the exit)
+    records = records or NO_RECORDS
+    known = next((found for found in (seen(item, records) for item in reversed(verdicts)) if found), None)  # for the exit
     if start is not None:
         bad = start_problems(start)
         problems += bad
         if not bad:  # an odd start record only counts as present; its values are not used
-            s = replay(start, days, verdicts, rules)
+            s = replay(start, days, verdicts, rules, records)
             problems += s["problems"]
             confirms = [item for item in start.get("confirms", []) if item["date"] <= session]
             stopped, paused = bool(start.get("stopped")), bool(start.get("paused"))
@@ -258,7 +297,13 @@ def standing(*, start: Any, days: list[dict[str, Any]], verdicts: list[Any], hel
     # A boost product the engine did not ask for: no exemption, only its exit is announced.
     alien = has_boost and (s is None or not s["ever"] or bool(s["unplanned"]))
     ever = bool(s and s["ever"])
-    off = bool(s and (s["halted"] or s["goal"])) or stopped or known == "DOWN"
+    # An exit announced before is not withdrawn while the start record or the ledger cannot be read. A boost product held
+    # without a start record is free again once a month end is measured UP and no stop or goal was recorded.
+    free = (start is None and bool(verdicts) and verdicts[-1][1] == "UP"
+            and not records["halted"] and not records["goal"])
+    lost = s is None and not free or bool(s) and any(item.startswith("LEDGER_MISSING") for item in s["problems"])
+    off = (bool(s and (s["halted"] or s["goal"])) or stopped or known == "DOWN"
+           or lost and has_boost and records["exit_open"])
     riding = has_boost and not alien and s["direction"] == boost and not off
     apart = ever and not alien and not (stopped and s["stopped_done"] and not has_boost)
     return {
@@ -266,6 +311,7 @@ def standing(*, start: Any, days: list[dict[str, Any]], verdicts: list[Any], hel
         "stopped": stopped, "ever": ever, "alien": alien, "off": off, "apart": apart, "riding": riding,
         "ceiling_total": float(rules["ceiling_total"]) if riding else None, "qqq_cap_exempt": apart,
         "verdicts": [list(item) for item in verdicts],
+        "kept_verdict": seen(verdicts[-1], records) if verdicts and not verdicts[-1][1] else None,
         "thesis_ok_on": max((item["date"] for item in confirms if item["kind"] == "THESIS_OK"), default=None)}
 
 
@@ -326,6 +372,8 @@ def todo(at: dict[str, Any], today: dict[str, Any], prev: dict[str, Any] | None 
     was, said = prev or {}, []
     # The switch-on announced before is withdrawn today.
     pulled = boost in (was.get("buy"), was.get("pending_buy")) and buy != boost and not at["riding"]
+    # The exit announced before is withdrawn today.
+    dropped = has_boost and was.get("target") == base and boost in was.get("sell_all", ()) and boost not in sell
 
     def new(name: str) -> bool:
         return due or month_end or was.get("state") != name
@@ -359,6 +407,8 @@ def todo(at: dict[str, Any], today: dict[str, Any], prev: dict[str, Any] | None 
         said.append("\uc6d4\ub9d0 \uc885\uac00\uac00 \ud3c9\uade0\uc5d0 \uac00\uae4c\uc6c0, \uc885\uac00 \ud655\uc778 \ud544\uc694")
     if pulled:
         said.append("\ucf1c\uae30 \uac70\ub460, %s\ub97c \uc0ac\uc9c0 \uc54a\uc74c(%s)" % (boost, ", ".join(blocked)))
+    if dropped:
+        said.append("\uc55e\uc11c \uc54c\ub9b0 %s \ud314\uae30\ub97c \uac70\ub460, \uc624\ub298 \uc790\ub8cc\ub85c\ub294 \ub4e4\uace0 \uac10" % boost)
     if problems:
         said.append("\uc0c1\ud0dc \ubaa8\ub984: " + ", ".join(dict.fromkeys(say(item) for item in problems)))
     if halted and new("HALTED"):
@@ -372,9 +422,18 @@ def todo(at: dict[str, Any], today: dict[str, Any], prev: dict[str, Any] | None 
     if idle and (at["riding"] or month_end or not has_base or not was.get("idle_cash")):
         said.append("\ub0a8\uc740 \ud604\uae08\uc740 \uae30\ub2e4\ub9bc")
     if present and last[1] is None and state != "OFF":
-        said.append("\uc6d4\ub9d0 \ud310\uc815 \uc5c6\uc74c(%s)" % say(last[2]))
+        said.append("\uc6d4\ub9d0 \uc885\uac00\ub97c \ub2e4\uc2dc \ubabb \uc7ac\uc11c(%s) \uc55e\uc11c \ub098\uc628 \ud310\uc815(%s)\uc744 \uadf8\ub300\ub85c \uc500"
+                    % (say(last[2]), "\uc704" if at["kept_verdict"] == "UP" else "\uc544\ub798")
+                    if at["kept_verdict"] else "\uc6d4\ub9d0 \ud310\uc815 \uc5c6\uc74c(%s)" % say(last[2]))
     if state == "WAIT" and month_end:
         said.append("\ub300\uae30: " + ", ".join(blocked))
+    # The next days' records. With a suspected split of the boost product or an invalid split record the quantity may be
+    # wrong, and with it the total: nothing of that day is made permanent.
+    firm = s is not None and not any(
+        item.startswith("SPLIT_SUSPECTED:%s:" % boost) or item == "CORPORATE_ACTIONS_INVALID" for item in problems)
+    kept = {name: s[key] if firm else None for name, key in (
+        ("halted_on", "halted"), ("goal_on", "goal"), ("goal_near_on", "goal_near"), ("base_on", "base_on"),
+        ("ratio_on", "ratio_on"))}
     return {
         "schema": SCHEMA, "session": today["session"], "fresh": True, "state": state, "target": ask, "sell_all": sell,
         "buy": buy, "switch_due": due, "blocked": blocked,
@@ -383,7 +442,7 @@ def todo(at: dict[str, Any], today: dict[str, Any], prev: dict[str, Any] | None 
         "near_average": near, "ceiling_total": at["ceiling_total"], "measured_apart": at["apart"],
         "gate_exempt_buy": base if buy == base else None, "suppress_new_buys": at["apart"] or state == "BOOST",
         "qqq_cap_exempt": at["qqq_cap_exempt"], "line": "\uc9c0\uc218 \uc5d4\uc9c4: " + " / ".join(said) if said else None,
-        "limit_pct": pct, "holding_boost": has_boost, "pending_buy": None,
+        "limit_pct": pct, "holding_boost": has_boost, "pending_buy": None, **kept,
         "names": {"boost": boost, "base": base, "exit": EXIT_WORDS[rules["exit_order"]],
                   "due_limit": rules["due_limit"], "sma_sessions": rules["sma_sessions"]},
         "order_authority": False, "quantity_authority": "none", "execution_quantity": None}
@@ -423,7 +482,42 @@ def carry(prev: dict[str, Any] | None, session: str | None) -> dict[str, Any] | 
                 line="\uc9c0\uc218 \uc5d4\uc9c4: " + " / ".join(said) if said else None)
 
 
+def hold_over(prev: dict[str, Any] | None, start: Any) -> dict[str, Any] | None:
+    """Moves a result as it is on a day without a new session (the day after a holiday). Only a switch-on is withdrawn
+    when the owner paused or stopped the engine since, or when the start record cannot be read."""
+    if not prev or prev["buy"] != prev["names"]["boost"]:
+        return prev
+    if isinstance(start, dict) and not start_problems(start) and not start.get("paused") and not start.get("stopped"):
+        return prev
+    boost = prev["names"]["boost"]
+    return dict(prev, target=boost if prev["holding_boost"] else None, sell_all=[], buy=None, switch_due=False, due_day=0,
+                limit_pct={}, pending_buy=None,
+                line="\uc9c0\uc218 \uc5d4\uc9c4: \ucf1c\uae30 \uac70\ub460, %s\ub97c \uc0ac\uc9c0 \uc54a\uc74c(\uc2dc\uc791 \uae30\ub85d\uc774 \uba48\ucda4\uc774\uac70\ub098 \uc774\uc0c1\ud568)" % boost)
+
+
+def records_of(cells: list[dict[str, Any]], rules: dict[str, Any], since: str = "") -> dict[str, Any]:
+    """What the earlier results recorded. cells: their growth_engine cells in the order of their run days, of sessions up
+    to the one judged today, the cells carried over a failed day too. since: the start date; a stop, goal, base value or
+    ratio of an earlier session belongs to an ended start record."""
+    out: dict[str, Any] = {"verdicts": {}, "halted": set(), "goal": set(), "near": set(), "base": set(), "ratios": {},
+                           "exit_open": False}
+    for cell in cells:
+        names, month = cell["names"], cell["last_month_end"]
+        if (names["base"], names["sma_sessions"]) == (rules["base"], rules["sma_sessions"]) and (
+                month["session"] and month["verdict"]):
+            out["verdicts"][month["session"]] = month["verdict"]
+        if names["boost"] != rules["boost"]:
+            continue
+        for key, name in (("halted", "halted_on"), ("goal", "goal_on"), ("near", "goal_near_on"), ("base", "base_on")):
+            if cell.get(name) and cell[name] >= since:
+                out[key].add(cell[name])
+        if cell.get("ratio_on") and cell["ratio_on"] >= since and cell["stop_ratio"]:
+            out["ratios"][cell["ratio_on"]] = cell["stop_ratio"]
+        out["exit_open"] = cell["target"] == names["base"] and names["boost"] in cell["sell_all"]
+    return out
+
+
 def evaluate(*, start: Any, days: list[dict[str, Any]], verdicts: list[Any], today: dict[str, Any],
-             prev: dict[str, Any] | None = None, policy: Any) -> dict[str, Any]:
+             prev: dict[str, Any] | None = None, policy: Any, records: dict[str, Any] | None = None) -> dict[str, Any]:
     return todo(standing(start=start, days=days, verdicts=verdicts, held=today["held"], session=today["session"],
-                         data_problems=today.get("data_problems") or (), policy=policy), today, prev)
+                         data_problems=today.get("data_problems") or (), policy=policy, records=records), today, prev)
