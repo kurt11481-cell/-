@@ -26,14 +26,16 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+import growth_engine
+import growth_engine_inputs
 from apply_user_confirmed_broker_snapshot import default_ledger_path, ledger_status
 from corporate_actions import (
     FILE_NAME as CORPORATE_ACTIONS_FILE, STATUS_INVALID, STATUS_MISSING, STATUS_OK, validate_corporate_actions,
 )
 from kiwoom_broker_shadow import PROPOSAL_SCHEMA_VERSION, proposal_content_hash
 from portfolio_exposure import (
-    LATEST_SESSION_STATUS, ExposureError, build_exposure_review, exposure_config, exposure_display_block,
-    render_exposure_line,
+    LATEST_SESSION_STATUS, ExposureError, build_exposure_review, exposure_config, exposure_display_block, held,
+    render_exposure_line, snapshot_for,
 )
 from portfolio_review_journal import DEFAULT_JOURNAL_PATH, load_journal
 from regular_session_close_history import (
@@ -505,7 +507,8 @@ def run(args: argparse.Namespace) -> tuple[dict[str, Any], Path]:
         if output_root == blocked or blocked in output_root.parents:
             raise ReviewRunError("OUTPUT_ROOT_PROTECTED")
     corporate_actions_path = Path(args.closes_root) / CORPORATE_ACTIONS_FILE
-    watched = [state_path, policy_path, ledger_path, journal_path, corporate_actions_path]
+    engine_start_path = growth_engine_inputs.start_path(state_path)
+    watched = [state_path, policy_path, ledger_path, journal_path, corporate_actions_path, engine_start_path]
     before = [_hash_or_none(path) for path in watched]
 
     policy = load_json(policy_path)
@@ -536,6 +539,14 @@ def run(args: argparse.Namespace) -> tuple[dict[str, Any], Path]:
                        if isinstance(quantity, int) and quantity > 0)
     symbols.update(symbol for symbol, card in cards.items() if card.get("action") == "ADD")
     symbols.update(str(item.get("symbol")) for item in proposals or [] if isinstance(item, dict) and item.get("symbol"))
+    # engine-3x: without a start record and a held boost product nothing more is read (off = as before).
+    engine_policy = config["growth_engine"]
+    engine_start = None if engine_policy is None else growth_engine_inputs.read_start(engine_start_path)
+    engine_on = growth_engine_inputs.engine_on(engine_policy, engine_start,
+                                               held(snapshot_for(snapshots, session) or {}))
+    if engine_on:
+        engine_rules, _changed = growth_engine.rules_in_force(engine_start, engine_policy, session)
+        symbols.update((engine_rules["boost"], engine_rules["base"]))
     closes, unverified, history_report = load_close_histories(sorted(symbols), Path(args.closes_root), calendar)
     corporate_actions = load_corporate_actions(Path(args.closes_root), calendar_sessions)
     journal = load_journal(journal_path)
@@ -566,12 +577,16 @@ def run(args: argparse.Namespace) -> tuple[dict[str, Any], Path]:
         # A review built from anything but the production files is labelled on every display line.
         "non_default_inputs": non_default,
     }
+    engine = growth_engine_inputs.review_inputs(
+        section=engine_policy, start=engine_start, snapshots=snapshots, closes=closes, unverified=unverified,
+        corporate_actions=corporate_actions, calendar_sessions=calendar_sessions, evaluation_session=session,
+        repo_root=REPO_ROOT, decisions_root=evidence_root / growth_engine_inputs.DECISIONS_ROOT) if engine_on else None
     review = build_exposure_review(
         policy=policy, evaluation_session=session, calendar_sessions=calendar_sessions, snapshots=snapshots,
         snapshot_reasons=snapshot_reasons, closes=closes, close_unverified=unverified, journal=journal,
         cards=cards, earnings=earnings, proposals=proposals, inputs=inputs, evaluation_reasons=session_reasons,
         corporate_actions=corporate_actions, generated_at=generated_at, broker_captures=captures,
-        session_bounds=session_bounds(calendar))
+        session_bounds=session_bounds(calendar), engine=engine)
     errors = validate_instance(review, REVIEW_SCHEMA)
     if errors:
         raise ReviewRunError("EXPOSURE_REVIEW_SCHEMA_FAILED:" + ";".join(errors[:5]))

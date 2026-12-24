@@ -7,7 +7,8 @@
     "SOXX",
     "GRID",
     "SPY",
-    "QQQ"
+    "QQQ",
+    "TQQQ"
   ],
   "decision_mode": "apply",
   "decision_compare_days_required": 5,

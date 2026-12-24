@@ -163,6 +163,74 @@
         }
       }
     },
+    "growth_engine": {
+      "description": "engine-3x (growth-engine/v1): the index engine's state and to-do of the day. Only with a start record, a held boost product, or an earlier cell to carry on a failed day. A to-do line, not an order ticket: no amount, no quantity.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema", "session", "fresh", "state", "target", "sell_all", "buy", "switch_due", "blocked", "last_month_end",
+        "stop_ratio", "problems", "idle_cash", "ceiling_total", "measured_apart", "exposure_outside",
+        "gate_exempt_buy", "suppress_new_buys", "qqq_cap_exempt", "due_day", "near_average", "limit_pct",
+        "holding_boost", "pending_buy", "halted_on", "goal_on", "goal_near_on", "base_on", "ratio_on", "names", "line",
+        "order_authority", "quantity_authority", "execution_quantity"
+      ],
+      "properties": {
+        "schema": {"const": "growth-engine/v1"},
+        "session": {"type": ["string", "null"], "format": "date"},
+        "fresh": {"type": "boolean"},
+        "state": {"enum": ["OFF", "WAIT", "BOOST", "BASE", "SWITCHING", "HALTED", "GOAL", "UNKNOWN"]},
+        "target": {"type": ["string", "null"]},
+        "sell_all": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "buy": {"type": ["string", "null"]},
+        "switch_due": {"type": "boolean"},
+        "blocked": {"type": "array", "items": {"type": "string"}},
+        "last_month_end": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["session", "verdict", "reason"],
+          "properties": {
+            "session": {"type": ["string", "null"], "format": "date"},
+            "verdict": {"enum": ["UP", "DOWN", null]},
+            "reason": {"type": ["string", "null"]}
+          }
+        },
+        "stop_ratio": {"type": ["number", "null"]},
+        "problems": {"type": "array", "items": {"type": "string"}},
+        "idle_cash": {"type": "boolean"},
+        "ceiling_total": {"type": ["number", "null"]},
+        "measured_apart": {"type": "boolean"},
+        "exposure_outside": {"type": ["number", "null"]},
+        "gate_exempt_buy": {"type": ["string", "null"]},
+        "suppress_new_buys": {"type": "boolean"},
+        "qqq_cap_exempt": {"type": "boolean"},
+        "due_day": {"type": "integer", "minimum": 0},
+        "near_average": {"type": "boolean"},
+        "limit_pct": {"type": "object", "additionalProperties": {"type": "number"}},
+        "holding_boost": {"type": "boolean"},
+        "pending_buy": {"type": ["string", "null"]},
+        "halted_on": {"type": ["string", "null"], "format": "date"},
+        "goal_on": {"type": ["string", "null"], "format": "date"},
+        "goal_near_on": {"type": ["string", "null"], "format": "date"},
+        "base_on": {"type": ["string", "null"], "format": "date"},
+        "ratio_on": {"type": ["string", "null"], "format": "date"},
+        "names": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["boost", "base", "exit", "due_limit", "sma_sessions"],
+          "properties": {
+            "boost": {"type": "string", "minLength": 1},
+            "base": {"type": "string", "minLength": 1},
+            "exit": {"type": "string", "minLength": 1},
+            "due_limit": {"type": "integer", "minimum": 1},
+            "sma_sessions": {"type": "integer", "minimum": 1}
+          }
+        },
+        "line": {"type": ["string", "null"]},
+        "order_authority": {"const": false},
+        "quantity_authority": {"const": "none"},
+        "execution_quantity": {"type": "null"}
+      }
+    },
     "registry_flags": {"type": "array", "items": {"type": "string"}},
     "t1_mismatch": {"type": "string"},
     "next_action_for_user": {"type": ["string", "null"]},

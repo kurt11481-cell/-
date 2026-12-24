@@ -162,3 +162,4 @@ workspace/outputs/manual-portfolio-analysis/
 # gemini-d2 queue and sent copies stay local (gemini-d2share)
 docs/claude/_gemini-d2-queue/
 workspace/outputs/gemini-d2/
+stock-strategy-system/growth_engine_start.json
