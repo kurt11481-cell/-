@@ -405,13 +405,13 @@
     },
     "BE": {
       "role": "holding",
-      "card_doc": "docs/claude/holding-card-BE-2026-11-06.md",
-      "card_section": "## 1. BE 보유 카드 v2 (Bloom Energy, NYSE)",
-      "section_sha256": "ff5d37d9855b4b24cba2f1c9f6139f28dc0fea8de0828e2027a621a296405ae0",
+      "card_doc": "docs/claude/holding-cards-BE-LITE-2026-12-24.md",
+      "card_section": "## 1. BE 보유 카드 v3 (Bloom Energy, NYSE)",
+      "section_sha256": "71840ddc1dcb3ba3b590fb76b4425bc28a7dbdaee7f2b156117b93fa92044df2",
       "accepted": {
-        "text": "2026-11-06 보유 카드 v2 수락(사장 결정 카드 '갱신본 수락 (HOLD)', 13:27 KST, 판단 HOLD; 10/22 Q3 8-K 가이던스 상향 반영, 공식 테제 훼손 사실 없어 date 유지 — 관심 카드 cardStatus 수락 2026-10-02)",
+        "text": "2026-12-24 보유 카드 v3 수락(사장 결정 카드 '둘 다 새 카드로 바꾸기', 12:33:33 KST, 판단 HOLD; BE8·R5·BE3 다시 쓰기 — NTT DATA 900MW 계약 11/05·10-Q 전문 반영, kill ①~④ 미충족, 공식 테제 훼손 사실 없어 date 유지 — 관심 카드 cardStatus 수락 2026-10-02)",
         "date": "2026-10-02",
-        "source": "docs/claude/holding-card-BE-2026-11-06.md:4"
+        "source": "docs/claude/holding-cards-BE-LITE-2026-12-24.md:4"
       },
       "card_action": "HOLD",
       "trim_target_weight": null,
@@ -503,7 +503,7 @@
           "strength": "strong",
           "direction": "+",
           "as_of": "2026-10-22",
-          "source": "docs/claude/holding-card-BE-2026-11-06.md:37",
+          "source": "docs/claude/holding-cards-BE-LITE-2026-12-24.md:44",
           "quote": "공식(Bloom Q3 2026 8-K 2026-10-22 EX-99.1): 매출 $1,235.8M(+138.1%), non-GAAP 총이익률 34.5%, non-GAAP EPS $0.94. FY26 가이던스 상향: 매출 $4.4~4.6B, non-GAAP EPS $3.10~3.40"
         },
         {
@@ -511,9 +511,9 @@
           "e1_kind": "valuation",
           "strength": "weak",
           "direction": "-",
-          "as_of": "2026-11-05",
-          "source": "docs/claude/holding-card-BE-2026-11-06.md:36",
-          "quote": "가격 $167.45(11/5 잠정 종가) ÷ FY26 non-GAAP EPS 가이던스 $3.10~3.40 = 약 49~54배(산술)"
+          "as_of": "2026-12-23",
+          "source": "docs/claude/holding-cards-BE-LITE-2026-12-24.md:43",
+          "quote": "가격 $217.42(12/23 근사 종가) ÷ FY26 non-GAAP EPS 가이던스 $3.10~3.40 = 약 64~70배(산술)"
         },
         {
           "id": "BE-SE3",
@@ -521,18 +521,18 @@
           "strength": "weak",
           "direction": "-",
           "as_of": "2026-11-05",
-          "source": "docs/claude/holding-card-BE-2026-11-06.md:38",
+          "source": "docs/claude/holding-cards-BE-LITE-2026-12-24.md:45",
           "quote": "10/22 실적 8-K 뒤 10/23 $193.30·10/26 $203.98이 발표 전일 종가 $217.77 아래, 11/5 $167.45(-16.44%, 잠정)"
         }
       ],
       "kill_refs": [
         {
           "id": "BE2",
-          "source": "docs/claude/holding-card-BE-2026-11-06.md:53"
+          "source": "docs/claude/holding-cards-BE-LITE-2026-12-24.md:60"
         },
         {
           "id": "BE-KILL",
-          "source": "docs/claude/holding-card-BE-2026-11-06.md:40"
+          "source": "docs/claude/holding-cards-BE-LITE-2026-12-24.md:47"
         }
       ],
       "known_events": []
@@ -955,13 +955,13 @@
     },
     "LITE": {
       "role": "holding",
-      "card_doc": "docs/claude/holding-cards-LITE-SOXL-2026-11-17.md",
-      "card_section": "## 2. LITE 보유 카드 v3 (Lumentum Holdings, NASDAQ — Marvell 합병 대기)",
-      "section_sha256": "e9a4d931429baac86f571dc29aa78442a37d90bcff496f5f94faa6abdd9040f4",
+      "card_doc": "docs/claude/holding-cards-BE-LITE-2026-12-24.md",
+      "card_section": "## 2. LITE 보유 카드 v4 (Lumentum Holdings, NASDAQ — Marvell 합병 대기)",
+      "section_sha256": "a75b50232684ca90f52af4bccb3f0d7ce7ab94ed2b06e47f4a76270e8dcaecc4",
       "accepted": {
-        "text": "2026-11-17 보유 카드 v3 수락(사장 결정 카드 '갱신본 수락 (HOLD)', 13:01:04 KST, 판단 HOLD; R5 고점 검토·LT8 다시 쓰기 — Marvell 8-K 11/12·합병 425 5건 반영, 공식 테제 훼손 사실 없어 date 유지 — 관심 카드 cardStatus 수락 2026-10-03)",
+        "text": "2026-12-24 보유 카드 v4 수락(사장 결정 카드 '둘 다 새 카드로 바꾸기', 12:33:33 KST, 판단 HOLD; LT8·M1·R5 다시 쓰기 — 424B3 12/22 주주총회 2027-02-10 03:00 KST·Marvell 8-K 12/01 반영, kill ①~⑦ 미충족, 공식 테제 훼손 사실 없어 date 유지 — 관심 카드 cardStatus 수락 2026-10-03)",
         "date": "2026-10-03",
-        "source": "docs/claude/holding-cards-LITE-SOXL-2026-11-17.md:4"
+        "source": "docs/claude/holding-cards-BE-LITE-2026-12-24.md:4"
       },
       "card_action": "HOLD",
       "trim_target_weight": null,
@@ -1045,7 +1045,7 @@
           "strength": "strong",
           "direction": "+",
           "as_of": "2026-11-02",
-          "source": "docs/claude/holding-cards-LITE-SOXL-2026-11-17.md:53",
+          "source": "docs/claude/holding-cards-BE-LITE-2026-12-24.md:83",
           "quote": "공식(Lumentum 8-K 2026-11-02 EX-99.1): FQ1 FY27 매출 $1,262.6M(+136.5%), non-GAAP 영업이익률 42.3%, FQ2 가이던스 매출 $1.575~1.625B·영업이익률 45.0~46.0%"
         },
         {
@@ -1054,18 +1054,18 @@
           "strength": "weak",
           "direction": "-",
           "as_of": "2026-11-03",
-          "source": "docs/claude/holding-cards-LITE-SOXL-2026-11-17.md:54",
+          "source": "docs/claude/holding-cards-BE-LITE-2026-12-24.md:84",
           "quote": "11/2 실적 8-K·Marvell 합병 8-K(LITE 1주=MRVL 4.500주) 뒤 11/2 종가 $684.40(−18.59%)·11/3 $680.16, 발표 전일 10/30 $840.70 아래"
         }
       ],
       "kill_refs": [
         {
           "id": "LT3",
-          "source": "docs/claude/holding-cards-LITE-SOXL-2026-11-17.md:70"
+          "source": "docs/claude/holding-cards-BE-LITE-2026-12-24.md:100"
         },
         {
           "id": "LITE-KILL",
-          "source": "docs/claude/holding-cards-LITE-SOXL-2026-11-17.md:56"
+          "source": "docs/claude/holding-cards-BE-LITE-2026-12-24.md:86"
         }
       ],
       "known_events": []
