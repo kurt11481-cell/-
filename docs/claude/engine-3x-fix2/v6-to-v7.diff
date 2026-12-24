@@ -1,0 +1,101 @@
+diff --git a/growth_engine.py b/growth_engine.py
+--- a/growth_engine.py
++++ b/growth_engine.py
+@@ -1 +1 @@
+-"""지수 엔진의 상태 계산(시제품 6판, 회사 코드 아님). 변경안 = docs/claude/engine-3x-proposal-2026-12-22.md 2절.
++"""지수 엔진의 상태 계산(시제품 7판, 회사 코드 아님). 변경안 = docs/claude/engine-3x-proposal-2026-12-22.md 2절.
+@@ -5,0 +6 @@
++7판(2026-12-24, 다시 검사의 참고 1·2·5): 분할이 의심되는 상품을 든 날의 값은 상품이 무엇이든 굳히지 않는다 · 평균 날 수를 바꾼 날 종가가 빠져도 앞서 나온 팔기를 거두지 않는다 · 끄는 선을 못 잰 지 며칠째이고 왜인지 알린다.
+@@ -36 +37,16 @@ WORDS = {"BOOST_WITHOUT_START": "시작 기록 없이 3배를 들고 있음", "B
+-NO_RECORDS = {"verdicts": {}, "halted": (), "goal": (), "near": (), "base": (), "ratios": {}, "exit_open": False}      # 앞 결과가 없을 때
++NO_RECORDS = {"verdicts": {}, "halted": (), "goal": (), "near": (), "base": (), "ratios": {}, "exit_open": False, "old": {}}      # 앞 결과가 없을 때
++
++
++KEPT = (("halted_on", "halted"), ("goal_on", "goal"), ("goal_near_on", "goal_near"), ("base_on", "base_on"), ("ratio_on", "ratio_on"))      # 다음 날의 records가 되는 날짜 칸
++WHY = {"HOLD": "입출금이나 매도 대금 확인을 기다림", "NO_CONFIRMED_SNAPSHOT": "잔고 대조가 없음", "HELD_SESSION_NOT_REVALUABLE": "그날 총자산을 다시 재지 못함", "SPLIT": "분할 뒤 잔고 대조가 아직 없음", "BASE": "켠 날의 총자산이 빠짐"}
++
++
++def why_unmeasured(code, rules):
++    """총자산을 못 잰 까닭 한 도막. code = "<까닭>:<날짜>:<종목들>"(노출 검토가 멈춘 까닭 그대로). 종목 이름은 적지 않는다(알림 도구가 확인 대기 종목의 글자가 든 줄을 지운다)."""
++    kind, day, names = (str(code or "").split(":", 2) + ["", ""])[:3]
++    if kind == "EQUITY_GAP":
++        parts = names.split(",")
++        who = ["3배 상품"] * (rules["boost"] in parts) + ["1배 상품"] * (rules["base"] in parts)
++        text = "·".join(who) + " 종가가 빠짐" if len(who) == len(parts) else WHY["SPLIT"] if "SPLIT_RECONCILIATION_REQUIRED" in names else "종가나 현금이 빠짐"
++    else: text = WHY.get(kind, "장부 확인 필요")
++    return (day + " " if len(day) == 10 else "") + text
+@@ -112 +128 @@ def replay(start, days, verdicts, rules, records=NO_RECORDS):
+-    days는 시작일이나 그 앞 거래일부터 빠짐없이: session, qty{종목: 분할 맞춘 수량}(못 읽으면 None), equity(확정 총자산 또는 None), deposit, tax_due(또는 None),
++    days는 시작일이나 그 앞 거래일부터 빠짐없이: session, qty{종목: 분할 맞춘 수량}(못 읽으면 None), equity(확정 총자산 또는 None), deposit, tax_due(또는 None), why(선택. 총자산이 None인 까닭),
+@@ -117 +133 @@ def replay(start, days, verdicts, rules, records=NO_RECORDS):
+-         "stop_unmeasured": False, "stopped_done": False, "freed": False, "mixed": False, "problems": []}
++         "stop_unmeasured": 0, "stop_why": None, "stopped_done": False, "freed": False, "mixed": False, "problems": []}
+@@ -123,0 +140 @@ def replay(start, days, verdicts, rules, records=NO_RECORDS):
++    dark = None                                       # 끄는 선을 못 재기 시작한 날의 차례
+@@ -172 +189,2 @@ def replay(start, days, verdicts, rules, records=NO_RECORDS):
+-        s["stop_unmeasured"] = bool(s["ever"] and (eq is None or blind) and not s["halted"] and stop is not None)
++        if not (s["ever"] and (eq is None or blind) and not s["halted"] and stop is not None): dark = None
++        else: dark, s["stop_why"] = n if dark is None else dark, "BASE" if blind and eq is not None else d.get("why")
+@@ -174,0 +193,2 @@ def replay(start, days, verdicts, rules, records=NO_RECORDS):
++    s["stop_unmeasured"] = 0 if dark is None else len(days) - dark                                  # 며칠째(거래일) 못 쟀나
++    if dark is None: s["stop_why"] = None
+@@ -203 +223,3 @@ def standing(*, start, days, verdicts, held, session, data_problems=(), policy,
+-    known = next((seen(v, records) for v in reversed(verdicts) if seen(v, records)), None)     # 마지막으로 나온 판정(끄기에 씀)
++    # 마지막으로 나온 판정이 '아래'면 끈다. 평균 날 수를 바꾼 뒤 새 평균으로 아직 못 잰 월말은 옛 평균의 판정도 본다(둘 가운데 하나라도 아래면 끈다)
++    first = lambda of: next((x for x in map(of, reversed(verdicts)) if x), None)
++    known = "DOWN" if "DOWN" in (first(lambda v: seen(v, records)), first(lambda v: seen(v, records) or records["old"].get(v[0]))) else None
+@@ -208,0 +231,4 @@ def standing(*, start, days, verdicts, held, session, data_problems=(), policy,
++            # 분할이 의심되는 날부터 그 상품을 들고 있던 날의 총자산은 수량이 틀렸을 수 있다. 그런 날의 값이 섞이면 오늘은 하나도 굳히지 않는다
++            split = [p.split(":")[1:] for p in data_problems if p.startswith("SPLIT_SUSPECTED:")]
++            doubt = {d["session"] for d in days if any((d["qty"] or {}).get(x) and since <= d["session"] for x, since in split)}
++            s["loose"] = any(s[f] in doubt for _, f in KEPT)
+@@ -290 +316,2 @@ def todo(at, today, prev=None):
+-    if at["riding"] and s["stop_unmeasured"]: said.append("총자산 미확정이라 끄는 선을 못 잼")
++    if at["riding"] and s["stop_unmeasured"]:
++        said.append("총자산 미확정이라 끄는 선을 못 잼" + (", %d거래일째" % s["stop_unmeasured"] if s["stop_unmeasured"] > 1 else "") + ("(%s)" % why_unmeasured(s["stop_why"], rules) if s["stop_why"] else ""))
+@@ -300,3 +327,2 @@ def todo(at, today, prev=None):
+-            # 다음 날의 records가 된다. 분할 의심(추세 위 상품)이나 분할 기록 이상인 날의 총자산은 수량이 틀렸을 수 있어 굳히지 않는다
+-            **{k: None if s is None or any(p.startswith("SPLIT_SUSPECTED:%s:" % boost) or p == "CORPORATE_ACTIONS_INVALID" for p in problems) else s[f]
+-               for k, f in (("halted_on", "halted"), ("goal_on", "goal"), ("goal_near_on", "goal_near"), ("base_on", "base_on"), ("ratio_on", "ratio_on"))},
++            # 다음 날의 records가 된다. 총자산이 틀렸을 수 있는 날(standing의 loose, 분할 기록 이상)의 값은 굳히지 않는다
++            **{k: None if s is None or s["loose"] or "CORPORATE_ACTIONS_INVALID" in problems else s[f] for k, f in KEPT},
+@@ -341 +367 @@ def records_of(cells, rules, since=""):
+-    out = {"verdicts": {}, "halted": set(), "goal": set(), "near": set(), "base": set(), "ratios": {}, "exit_open": False}
++    out = {"verdicts": {}, "halted": set(), "goal": set(), "near": set(), "base": set(), "ratios": {}, "exit_open": False, "old": {}}
+@@ -344 +370,3 @@ def records_of(cells, rules, since=""):
+-        if (n["base"], n["sma_sessions"]) == (rules["base"], rules["sma_sessions"]) and m["session"] and m["verdict"]: out["verdicts"][m["session"]] = m["verdict"]
++        if n["base"] == rules["base"] and m["session"] and m["verdict"]:
++            if n["sma_sessions"] == rules["sma_sessions"]: out["verdicts"][m["session"]] = m["verdict"]
++            else: out["old"][m["session"]] = m["verdict"]                                              # 다른 평균 날 수로 나온 판정
+diff --git a/test_growth_engine.py b/test_growth_engine.py
+--- a/test_growth_engine.py
++++ b/test_growth_engine.py
+@@ -225,0 +226,28 @@ r=ev6(st(),H,UX,to(2,{"TQQQ":1.}),[c1]); t('휴장 다음 날처럼 같은 세
++# 7판에서 더한 것(다시 검사의 참고 1·2·5)
++DD=("halted_on","goal_on","goal_near_on","base_on","ratio_on")
++SQ=lambda i: ['SPLIT_SUSPECTED:QQQ:'+S[i]]
++QH=H+[day(3,{},None),day(4,{"QQQ":9},90),day(5,{"QQQ":9},30)]                      # QQQ로 돌아와 있다가 5일째 QQQ가 둘로 나뉨, 수량은 아직 옛것이라 총자산이 틀림
++q1=ev6(st(),QH,DN,to(5,{"QQQ":1.},data_problems=SQ(5))); q2=ev6(st(),QH+[day(6,{"QQQ":18},90)],DN,to(6,{"QQQ":1.},data_problems=SQ(5)),[q1]); q3=ev6(st(),QH[:-1]+[day(5,{"QQQ":18},None),day(6,{"QQQ":18},90),day(7,{"QQQ":18},91)],DN,to(7,{"QQQ":1.}),[q1,q2])
++t('QQQ를 든 날 QQQ 분할이 의심되면 그날 멈춤을 굳히지 않고, 분할을 적으면 저절로 풀림', q1['state']=='HALTED' and q1['halted_on'] is None and q1['ratio_on'] is None and q2['halted_on'] is None and q3['state']=='BASE' and q3['halted_on'] is None and q3['ratio_on']==S[7])
++q4=ev6(st(),QH+[day(6,{},80)],DN,to(6,{},1,data_problems=SQ(5)),[q1]); t('그 뒤 QQQ를 팔아 아무것도 안 들고 있어도 그날의 틀린 멈춤은 굳히지 않음', q4['state']=='HALTED' and q4['halted_on'] is None)
++q5=ev6(st(),QH[:-1]+[day(5,{"QQQ":9},30)],DN,to(5,{"QQQ":1.},data_problems=['SPLIT_SUSPECTED:TQQQ:'+S[5]])); q6=ev6(st(),QH,DN,to(5,{"QQQ":1.},data_problems=['SPLIT_SUSPECTED:TQQQ:'+S[3]])); t('안 들고 있는 상품의 분할 의심은 진짜 멈춤을 적는 것을 막지 않음(어느 쪽이든)', q5['halted_on']==q6['halted_on']==S[5])
++HT=ZZ(39)+[day(4,{"TQQQ":10},39)]; q7=ev6(st(),HT,U,to(4,{"TQQQ":1.},data_problems=['SPLIT_SUSPECTED:TQQQ:'+S[4]]),[c3]); q8=ev6(st(),ZZ(None)+[day(4,{"TQQQ":10},None),day(5,{"TQQQ":10},45)],U,to(5,{"TQQQ":1.}),[c3,q7]); t('분할이 의심되기 앞날에 나온 멈춤은 앞 결과에 적힌 대로 남음', q7['state']=='HALTED' and all(q7[k] is None for k in DD) and q8['state']=='HALTED' and q8['halted_on']==S[3])
++q9=json.loads(json.dumps(g.standing(start=st(),days=QH,verdicts=DN,held=["QQQ"],session=S[5],data_problems=SQ(5),policy=g.RULES))); t('굳히지 않는다는 표시는 노출 검토 결과(JSON)에 남아 decide로 넘어감', q9['replay']['loose'] is True)
++R150=RU(sma_sessions=150); s150=st(rules=[{"date":S[0],"values":RU()},{"date":S[3],"values":R150}]); C150=g.clean_rules(R150)
++def ev150(d,v,x,cells): return g.evaluate(start=s150,days=d,verdicts=v,today=x,prev=cells[-1],policy=R150,records=g.records_of(cells,C150))
++XN=[("2026-11-30",None,"CLOSE_MISSING"),("2026-12-31",None,"CLOSE_MISSING")]
++m1=ev150(H3,XN,to(3,{"TQQQ":1.}),[c1]); m2=ev150(H4,XN,to(4,{"TQQQ":1.}),[c1,m1]); m3=ev150(H4,U,to(4,{"TQQQ":1.}),[c1,m1]); m4=ev150(H4,DN,to(4,{"TQQQ":1.}),[c1,m1])
++t('평균 날 수를 바꾼 날 종가가 빠져도 나와 있던 팔기가 이어지고 상한 3.0이 안 열림', all(x['sell_all']==['TQQQ'] and x['ceiling_total'] is None and x['buy']!='TQQQ' for x in (m1,m2)) and (m1['due_day'],m2['due_day'])==(2,3) and '월말 판정 없음' in m1['line'])
++t('새 평균으로 재지면 그 답을 씀: 위면 거두고 알림, 아래면 이어짐', not m3['sell_all'] and m3['ceiling_total']==3.0 and '팔기를 거둠' in m3['line'] and m4['sell_all']==['TQQQ'] and m4['due_day']==3)
++u1=ev6(st(),H,U,to(2,{"TQQQ":1.})); m5=ev150(H3,XN,to(3,{"TQQQ":1.}),[u1]); m6=ev150(H3,XN,to(3,{"TQQQ":1.}),[c1,u1]); t('옛 평균으로 마지막 판정이 위였으면 없던 팔기를 만들지 않음', not m5['switch_due'] and not m6['switch_due'] and m5['ceiling_total']==3.0)
++m7=ev150(H3+[day(4,{},100)],XN,to(4,{},1),[c1,m1]); t('평균을 바꾼 날 종가가 빠진 채 판 다음 날에도 QQQ 사기가 이어짐', m7['buy']=='QQQ'==m7['gate_exempt_buy'] and m7['due_day']==3)
++OV=[("2026-11-30","DOWN",None),("2026-12-31","UP",None)]; sh=st(rules=s150["rules"],confirms=[{"kind":"REARM_NEW_BASE","date":S[4]}]); h1=ev6(st(),H,OV,to(2,{"TQQQ":1.})); h0=ev6(st(),H,OV[:1],to(1,{"AA":1.})); h2=ev6(st(),H+[day(3,{"TQQQ":10},39)],OV,to(3,{"TQQQ":1.}),[h0,h1])
++m8=g.evaluate(start=sh,days=H+[day(3,{"TQQQ":10},39),day(4,{"TQQQ":10},39)],verdicts=XN,today=to(4,{"TQQQ":1.}),prev=h2,policy=R150,records=g.records_of([h0,h1,h2],C150)); t('멈춤을 풀고 평균도 바꾼 날 종가가 빠져도, 더 오래된 월말의 아래를 끌어와 팔라고 하지 않음', h2['state']=='HALTED' and m8['state']=='BOOST' and not m8['switch_due'])
++dw=lambda i,why,q=None: dict(day(i,q or {"TQQQ":10},None),why=why)
++G5='EQUITY_GAP:%s:TQQQ'%S[3]
++w1=ev6(st(),H+[dw(3,G5)],U,to(3,{"TQQQ":1.},None)); w3=ev6(st(),H+[dw(3,G5),dw(4,G5),dict(day(5,{}),qty=None),dw(6,G5)],U,to(6,{"TQQQ":1.},None)); w0=ev6(st(),H+[dw(3,G5),day(4,{"TQQQ":10})],U,to(4,{"TQQQ":1.}))
++t('끄는 선을 못 잰 지 며칠째이고 어느 날 무엇이 빠졌는지 알림, 재지면 사라짐', '끄는 선을 못 잼(%s 3배 상품 종가가 빠짐)'%S[3] in w1['line'] and '끄는 선을 못 잼, 4거래일째(%s 3배 상품'%S[3] in w3['line'] and '못 잼' not in (w0['line'] or ''))
++wn=lambda why: ev6(st(),H+[dw(3,why)],U,to(3,{"TQQQ":1.},None))['line'].split('끄는 선을 못 잼')[1]
++t('까닭마다 쉬운 말, 다른 종목·영문 코드·종목 이름은 안 적음', [wn(x) for x in ('EQUITY_GAP:%s:BB,TQQQ'%S[3],'EQUITY_GAP:%s:QQQ,TQQQ'%S[3],'EQUITY_GAP:%s:SPLIT_RECONCILIATION_REQUIRED:TQQQ:%s'%(S[3],S[3]),'HOLD','NO_CONFIRMED_SNAPSHOT:'+S[3],'HELD_SESSION_NOT_REVALUABLE:%s:X'%S[3],'POST_ACTIVATION_REVISION_WITHOUT_LEDGER_ENTRY:12',None)]==
++  ['(%s 종가나 현금이 빠짐)'%S[3],'(%s 3배 상품·1배 상품 종가가 빠짐)'%S[3],'(%s 분할 뒤 잔고 대조가 아직 없음)'%S[3],'(입출금이나 매도 대금 확인을 기다림)','(%s 잔고 대조가 없음)'%S[3],'(%s 그날 총자산을 다시 재지 못함)'%S[3],'(장부 확인 필요)',''])
++wb=ev6(st(),BD([100,39,38],(0,)),U,to(3,{"TQQQ":1.}),[ev6(st(),BD([100]),U,to(1,{"TQQQ":1.}))]); t('기준을 잃은 때는 켠 날 때문이라고 알림', '끄는 선을 못 잼, 3거래일째(켠 날의 총자산이 빠짐)' in wb['line'])
