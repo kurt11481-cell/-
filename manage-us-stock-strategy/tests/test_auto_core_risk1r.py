@@ -48,7 +48,9 @@ GOLDEN = {
     # enter-window: enterWindow 시작 문구만 바뀜(test_auto_core_enter_window GoldenCauseTests로 확인)
     "sell": "18633988ed376dbcc8b1053009cf6f9f480f6715307211177774fb11165879d6",
     # enter-window: enterWindow 시작 문구만 바뀜(test_auto_core_enter_window GoldenCauseTests로 확인)
-    "pwr": "2aabe270157c4d8a401b10d1606874ccba4220a2206e1c7728614653595404c1",
+    # buy-joint: one buy a day (PWR's ticket gone, its ONE_BUY_PER_DAY row, the end of MU's reason);
+    # docs/claude/buy-joint-report.md (e)
+    "pwr": "502f33a76d9d9a182b3228573e7ae6ea2b520ecd3f608d3671b6ce757c95b4e3",
     # enter-window: enterWindow 시작 문구만 바뀜(test_auto_core_enter_window GoldenCauseTests로 확인)
     # close-confirm-e: priceCalc band·hold 추가(매수 lo/hi = 판정 유지 구간) — test_auto_core_hold_range HoldCauseTests로 확인
     "decide_compare": "6d24251698e869aaab0aea56603a1a60adffb63ea278320d540af232bcc550d2",

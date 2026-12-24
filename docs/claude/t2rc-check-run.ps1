@@ -13,7 +13,7 @@ param(
 # (LF-normalized) and the result says ORACLE_SHA_MISMATCH (a calculator change needs a new pin and Judge confirmation, prereg C1).
 # No retry. Exit code = calculator exit code (0 MATCH or NOT_CHECKED, 2 MISMATCH, 1 error); 3 = runner cannot start.
 
-$ExpectedOracleSha256 = "678c19cc0aeb5cebc833d2983d31eb407930b17b6fa59a2c80257941048ba8ff"
+$ExpectedOracleSha256 = "9ac95e39ceda44f26e32e3a7124386f896e35bca8294e2e44479a762dc118741"
 
 $ErrorActionPreference = "Stop"
 if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {

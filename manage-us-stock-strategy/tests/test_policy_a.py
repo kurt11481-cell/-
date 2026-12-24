@@ -357,8 +357,9 @@ class TicketPathTests(unittest.TestCase):
     qty = step_quantity(delta, chosen step), DEADBAND when qty x reference < equity x 0.02."""
 
     @staticmethod
-    def run_soxl(holdings=None):
-        scenario = tickets_tests.Scenario(facts=True, earnings=True, holdings=holdings)
+    def run_soxl(holdings=None, facts=True):
+        """facts=False: MU has no new fact, so SOXL is the only buy (buy-joint: one buy ticket a day)."""
+        scenario = tickets_tests.Scenario(facts=facts, earnings=True, holdings=holdings)
         scenario.bars["SOXL"] = helpers.bars("SOXL", tickets_tests.DAYS, tickets_tests.soxl_two_new_cues())
         got = {"steps": []}
         original_plan, original_choose = tk.plan, tk.choose_step
@@ -407,7 +408,7 @@ class TicketPathTests(unittest.TestCase):
         self.assertTrue(all(item["reasons"] == [CAP_REASON] for item in above))
 
     def test_i2_amount_at_or_above_the_minimum_gives_a_ticket_within_the_cap(self):
-        result, got = self.run_soxl(holdings={"SOXL": 1})
+        result, got = self.run_soxl(holdings={"SOXL": 1}, facts=False)
         amount, minimum, current, target, equity = self.code_amount(got)
         self.assertEqual(target, Decimal("0.1"))
         self.assertGreaterEqual(amount, minimum)
@@ -418,7 +419,7 @@ class TicketPathTests(unittest.TestCase):
 
     def test_i3_same_input_with_the_cap_at_one_gives_the_ticket(self):
         with policy_file_copy(cap=True):
-            result, got = self.run_soxl()
+            result, got = self.run_soxl(facts=False)
         self.assertEqual(len(self.soxl_buys(result)), 1, result["planned"]["blocked"])
         amount, minimum, _current, target, _equity = self.code_amount(got)
         self.assertGreater(target, Decimal("0.1"))

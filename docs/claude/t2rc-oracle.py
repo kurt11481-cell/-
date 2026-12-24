@@ -64,7 +64,7 @@ STEP_FRAC = {"0": (0, 1), "1/3": (1, 3), "1/2": (1, 2), "1": (1, 1)}
 WEIGHT_STEP = Decimal("0.001")   # builder prompt F5 grid
 EXPOSURE_TARGET = 1.55     # alert_policy target_exposure (read again from policy at run time)
 V_WINDOW, V_MIN = 252, 60  # alert_policy sox_equivalent window_sessions / minimum_sessions
-REQ_PRODUCTS = ("BE", "MU", "NBIS", "DELL", "AMD", "SOXL", "TQQQ", "DRAM", "PWR", "LITE")  # rule file 3) buy-req (2)
+REQ_PRODUCTS = ("BE", "MU", "NBIS", "DELL", "AMD", "SOXL", "TQQQ", "DRAM", "PWR", "LITE", "PLTR", "CRWD", "PANW")  # rule file 3) buy-req (2)
 RREC_LOOKBACK = 60          # R-REC1 doc 1 / rule file 2-3 (4): most recent event within 60 sessions
 RREC_CLOSE_SESSIONS = 20    # R-REC1 doc 2: time decay 20 sessions + RG2
 
@@ -1258,7 +1258,7 @@ class Context:
 
 
 def circuit_for_session(ctx, eval_session, held, members, reg, watch_members, facts, s7_add, s7_reduce, mult_of, c7_facts=None,
-                        *, isolated=frozenset()):
+                        *, isolated=frozenset(), put_off=frozenset()):
     """Circuit open set (design 1 (1), builder D5/F4). Returns (open list, per-symbol detail).
     isolated: watch-only symbols T1 isolated (t1_isolated); status ISOLATED, no buy or sell judgement (like the core)."""
     out, detail = [], {}
@@ -1295,9 +1295,10 @@ def circuit_for_session(ctx, eval_session, held, members, reg, watch_members, fa
         d["indicators"] = ind.snapshot(i)
         ev_b = evidence(sym, "buy", g_t, g_p, entry, rstat, facts, d["triggers"])
         d["buy"] = ev_b
-        buy_open = ev_b["new_basis_met"] or (sym in s7_add and ev_b["basis_met"])
+        buy_open = ev_b["new_basis_met"] or ((sym in s7_add or sym in put_off) and ev_b["basis_met"])
         if buy_open:
-            out.append({"symbol": sym, "side": "buy", "trigger": "NEW_EVIDENCE" if ev_b["new_basis_met"] else "S7_ADD"})
+            out.append({"symbol": sym, "side": "buy", "trigger": "NEW_EVIDENCE" if ev_b["new_basis_met"] else
+                        "S7_ADD" if sym in s7_add else "PUT_OFF"})
         if is_held:
             ev_s = evidence(sym, "sell", g_t, g_p, entry, rstat, facts, d["triggers"])
             d["sell"] = ev_s
@@ -1610,7 +1611,8 @@ def cmd_check(args):
                 if f.get("fact_id") not in seen:
                     seen.add(f.get("fact_id")); c7_facts.append(f)
     opened, detail = circuit_for_session(ctx, ev, set(held), set(members), reg, wm, facts, s7_add, s7_reduce,
-                                         lambda s: mult_of(s) or 1, c7_facts, isolated=isolated)
+                                         lambda s: mult_of(s) or 1, c7_facts, isolated=isolated,
+                                         put_off=put_off_buys(prev_dec, cal, ev))
     core = {(c["symbol"], c["side"]) for c in dec.get("candidates") or []}
     mine = {(c["symbol"], c["side"]) for c in opened}
     res["c1"] = {"oracle_open": sorted([list(x) for x in mine]), "core_candidates": sorted([list(x) for x in core]),
@@ -1646,9 +1648,12 @@ def cmd_check(args):
     suppressed = engine_suppressed(dec)
     if suppressed:
         res["growth_engine_suppressed"] = True   # engine-3x: the core issued no buy because of the index engine
+    first_buy = one_buy(env, res["tickets"])   # also on an engine day: two buys are wrong whatever the reason
     for (sym, side) in sorted(mine - issued):
         if suppressed and side == "buy":
             continue
+        if side == "buy" and sym != first_buy and any(s == "buy" for _, s in issued):
+            continue   # buy-joint: the one buy of the day went to one ranked before it
         chk = ticket_check(env, {"ticker": sym, "side": side})
         if chk.get("should_exist") and (chk["items"].get("qty") or {}).get("oracle", 0) > 0:
             leaks.append({"symbol": sym, "side": side, "qty": chk["items"]["qty"]["oracle"], "price": chk["items"]["price"]["oracle"]})
@@ -1704,6 +1709,45 @@ def apply_gap_guard(res, gap):
         x["match"] = False
 
 
+def put_off_buys(prev_dec, cal, ev):
+    """buy-joint: the buys the decision of the previous session put off (one buy a day). An older one does not count, a
+    damaged row is left out."""
+    d = prev_dec or {}
+    if d.get("f6_ran") is not True or not d.get("evaluation_session") or cal.next_session(d["evaluation_session"]) != ev:
+        return frozenset()
+    found = set()
+    for b in d["blocked"] if isinstance(d.get("blocked"), list) else []:
+        if isinstance(b, dict) and b.get("side") == "buy" and isinstance(b.get("symbol"), str) \
+                and isinstance(b.get("reasons"), list) and "ONE_BUY_PER_DAY" in b["reasons"]:
+            found.add(b["symbol"])
+    return frozenset(found)
+
+
+def one_buy(env, checked):
+    """buy-joint: every buy ticket is sized on the whole cash, so a day may have one. Two or more: none of them matches.
+    Returns the buy this oracle would issue itself (more strong evidence, more weak kinds, the code): only that one can
+    be a leak while another buy is issued."""
+    buys = [x for x in checked if x.get("side") == "buy"]
+    if len(buys) > 1:
+        for x in buys:
+            x.setdefault("items", {})["one_buy"] = {"core_buys": len(buys), "match": False}
+            x["match"] = False
+    wanted = []
+    for sym, side in env["open"]:
+        chk = ticket_check(env, {"ticker": sym, "side": side}) if side == "buy" else {}
+        if chk.get("should_exist") and (chk["items"].get("qty") or {}).get("oracle", 0) > 0:
+            b = env["detail"][sym]["buy"]
+            wanted.append((-len(b["strong"]), -len(b["weak_kinds"]), sym))
+    return min(wanted)[2] if wanted else None
+
+
+def buys_shown(dec):
+    """buy-joint: the buys the 08:50 alert counts: today's tickets and the orders carried on the dashboard."""
+    rows = [(t.get("ticket_id"), t.get("side")) for t in dec.get("tickets") or []]
+    rows += [(o.get("id"), o.get("side")) for o in (dec.get("dashboard") or {}).get("orders") or []]
+    return {key for key, side in rows if side == "buy"}
+
+
 def c3_record(repo, day, dec, checked, leaks=()):
     """Prereg C3 / M3: after T2 is on, the first ticket of each direction needs a recorded match before the alert may send
     the entry guide. confirmed_before = an earlier apply-mode check of this oracle recorded a matched ticket of that side.
@@ -1725,15 +1769,20 @@ def c3_record(repo, day, dec, checked, leaks=()):
                 and r.get("oracle_sha256") == sha256_lf(os.path.abspath(__file__))):
             prev.append((dd, r))
     for side in ("buy", "sell"):
+        # buy-joint: two buys use the same cash, so nothing opens that side (neither today's match nor an earlier one)
+        closed = side == "buy" and len(buys_shown(dec)) > 1
         today = [x for x in checked if x.get("side") == side]
         before = [dd for dd, r in prev if (((r.get("c3") or {}).get(side) or {}).get("today_all_match") is True
                                            and any(t.get("side") == side and t.get("match") for t in r.get("tickets") or []))]
+        if closed:
+            before = []
         # a day with a leak of that side (the oracle would have issued a ticket the core did not) does not confirm it
-        all_match = bool(today) and all(x.get("match") for x in today) and not any(l.get("side") == side for l in leaks)
+        all_match = bool(today) and all(x.get("match") for x in today) and not any(l.get("side") == side for l in leaks) \
+            and not closed
         out[side] = {"tickets_today": len(today), "tickets": [x.get("ticket_id") for x in today],
-                     "matched": [x.get("ticket_id") for x in today if x.get("match")],
+                     "matched": [x.get("ticket_id") for x in today if x.get("match") and not closed],
                      "today_all_match": all_match, "confirmed_before": before[:1],
-                     "entry_allowed": (not today) or bool(before) or all_match}
+                     "entry_allowed": not closed and ((not today) or bool(before) or all_match)}
     out["decision_mode"] = dec.get("decision_mode")
     return out
 
@@ -1872,6 +1921,8 @@ def w_star(env, w, sym):
     exempt = set(policy.get("single_stock_cap_exempt") or [])
     target_E = float(policy.get("target_exposure", EXPOSURE_TARGET))
     m = mult_of(sym)
+    lev = policy.get("leveraged_3x_weight_cap") or {}   # policy-a: the 3x products together (a missing section = no room)
+    bound, lev_cap = fnum(lev.get("applies_to_nominal_multiplier_gte")), fnum(lev.get("max_weight_sum"))
     best = None
     if w is not None and m is not None and all(mult_of(s) is not None for s in w):
         rest = sum(x for s, x in w.items() if s != sym)
@@ -1882,6 +1933,10 @@ def w_star(env, w, sym):
             ww = dict(w); ww[sym] = wv
             N = sum(mult_of(s) * x for s, x in ww.items())
             V, _ = compute_V(ctx.ser, ww, ev)
+            if bound is None or lev_cap is None:
+                break
+            if m >= bound and sum(x for s, x in ww.items() if mult_of(s) >= bound) > lev_cap + 1e-12:
+                break
             if V is not None and N <= target_E and V <= target_E and (sym in exempt or m * wv <= cap):
                 best = wv
     return best

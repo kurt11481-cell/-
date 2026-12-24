@@ -330,7 +330,7 @@ class FullPathTests(E4Mixin, unittest.TestCase):  # H2
         # meets the basis, so the full path makes no SOXL proposal and neither path has a SOXL ticket.
         import test_policy_a  # policy-a: real policy copy with the 3x cap 1.0 and the old add_default
         self.enterContext(test_policy_a.policy_file_copy(cap=True, old_add_default=True))
-        scenario = tickets_tests.Scenario()
+        scenario = tickets_tests.Scenario(facts=False)  # buy-joint: one buy a day, so SOXL is the only one opened
         scenario.bars["SOXL"] = helpers.bars("SOXL", DAYS, tickets_tests.soxl_two_new_cues())
         probe = Probe(scenario)
         self.assert_full_path(probe, "SOXL", "buy")
@@ -530,6 +530,7 @@ def base_plan(ctx):
         if ticket:
             tickets.append(ticket)
     tickets = tk._limit_daily(tickets, config, blocked)
+    tickets = tk._one_buy(ctx, tickets, blocked)  # buy-joint (user decision 2026-12-24): not part of the split checked here
     reduce_plan = list((review or {}).get("recommendations", {}).get("reduce") or [])
     sells = [ticket for ticket in tickets if ticket["side"] == "sell"]
     for ticket in sells:
