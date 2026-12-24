@@ -121,3 +121,4 @@ decision: "Q1 a · Q2 a · Q3 a · Q4 a (사장 원문 \"1. 결정 duet-1022: Q1
   - Q2 a: duet-k1(결정 원장 K-1) planned — 개발 자리가 빌 때(Q1 개발 항목 뒤, 또는 다른 진행 작업이 끝나 자리가 먼저 비면). T4 ⑤ 법률팀 정리 안건과 R3d를 넘겨받음.
   - Q3 a: duet-interface-contract-2026-10-22.md(6절 계약 + 1주 시험 조건) 작성 · duet-trial waiting(Duet이 사장 계정에서 열림) · secretary-projects next에 "Duet 우선, 불가 시 대안" 1줄.
   - Q4 a: 권한·한도 대기열 duet-q4-coreinput(① 자동 코어 입력 문서 보호) → duet-q4-recon(② 대조 확인 코드 경로 유지·폐지 판단, R3b) 순서로 planned 등록. cal-2027과는 착수 조건이 먼저 채워지는 순, 한 번에 1개. 각 항목은 착수 때 승인 1줄 + 병합 결정 1번.
+- **2026-12-24 10:00:32 KST 사장 결정 카드 '닫기(새 장부 안 만듦)'** (카드 cmsg_0137MRzn9nuDvvQmVxm6WeX9Cv3BtPfUiEuz3AStaHcswN, 물음 "'사장 결정을 한 곳에만 적는 장부' 일을 닫을까요?"): Q2 a의 K-1 결정 원장(duet-k1)을 만들지 않고 닫음. 까닭 = 2026-10-25에 만든 active-decisions.md가 결정 id·시각·원문 위치를 모아 적고 있음. K-1 커밋에 묶였던 CLAUDE.md 글자 정리(R3d, single-channel-redesign 6절 4곳, 코드 지도 줄)는 2027-01-06 월례 대조(textbook-monthly-1223)에서 따로 여쭘. 이 답은 CLAUDE.md를 고치는 승인이 아님.
