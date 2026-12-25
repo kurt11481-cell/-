@@ -1,5 +1,6 @@
 # Offsite backup (InvestmentV2-OffsiteBackup, daily 23:50): A) pushes the current branch to origin, B) writes a dated
-# zip of the untracked record files to the OneDrive folder, then writes one result file read by the 05:50 host status check.
+# zip of the untracked record files and the uncommitted docs/claude files to the OneDrive folder, then writes one
+# result file read by the 05:50 host status check.
 # Does: one push of the current branch to the same branch name on origin (never main, never a detached HEAD), a zip
 # copy outside the repository, deletion of old YYYY-MM-DD.zip files in the backup folder only.
 # Does not: no broker call, no web call, no forced push, does not commit, does not modify tracked files, does not
@@ -24,11 +25,22 @@ $ErrorActionPreference = "Stop"
 $secretNamePattern = '^(\.env.*|.*\.(pem|key|p12|pfx|ppk)|credentials.*\.json|secrets.*\.json|tokens?\.json|id_(rsa|dsa|ecdsa|ed25519).*)$'
 $dailyZipPattern = '^\d{4}-\d{2}-\d{2}\.zip$'
 $branchNamePattern = '^[A-Za-z0-9._/-]+$'
-# Folders under workspace\outputs copied whole. Left out on purpose: official-event-intake (large, can be fetched
-# again from the official sources), activation, dev-runs, and the private inputs folder (may hold account data).
+# Folders under workspace\outputs copied to the zip, except the subfolders in $outputExcludedPrefixes: the gemini logs
+# and the llm runner folder are written by 10-minute tasks that also run at 23:50 (a locked file turns the status to
+# WARN and could block their file swap); probe and r1-trial are measurements of this PC, of no use on a new one.
 $outputFolders = @("auto-core", "regular-session-closes", "research-records", "journal-scores", "decisions",
-    "reconciliation", "exposure-review", "holding-cards", "status", "host-status")
+    "reconciliation", "exposure-review", "holding-cards", "status", "host-status", "secretary", "pre-open",
+    "ic-core-values", "llm", "gemini", "next-sandisk-weekly")
+$outputExcludedPrefixes = @("workspace/outputs/gemini/logs/", "workspace/outputs/gemini/probe/",
+    "workspace/outputs/gemini/r1-trial/", "workspace/outputs/llm/runner/")
+# Reviewed and left out on purpose: official-event-intake is large and can be fetched again from the official sources;
+# the others are not needed to restore the records. The private inputs folder is not copied either (it may hold account
+# data). A recently changed folder that is in neither list is only named in copy.unlisted, never copied.
+$outputLeftOut = @("official-event-intake", "activation", "dev-runs", "backup", "docs-commit", "gemini-d2",
+    "room-shadow")
+$unlistedMaxAgeDays = 30
 $stateExcludedPrefixes = @("stock-strategy-system/.tmp_skill_validation/", "stock-strategy-system/skill-staging/")
+$docsExcludedPrefixes = @("docs/claude/.obsidian/", "docs/claude/_to_delete/")
 
 function ConvertTo-OneLine {
     param([string]$Text)
@@ -181,6 +193,46 @@ function Invoke-PushStage {
     return $push
 }
 
+function Test-ExcludedPrefix {
+    # Path uses forward slashes, relative to the repository.
+    param([string]$Path, $Prefixes)
+    foreach ($prefix in $Prefixes) {
+        if ($Path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+function Add-ListedFiles {
+    # Adds the files of one git path list to $Plan and counts the skipped ones. Writes nothing to the pipeline.
+    param($Plan, $RelativePaths, $ExcludedPrefixes, [string]$Label, $Copy, $Notes)
+    $hidden = 0
+    foreach ($relative in $RelativePaths) {
+        $normalized = $relative -replace '\\', '/'
+        if (Test-ExcludedPrefix -Path $normalized -Prefixes $ExcludedPrefixes) { continue }
+        if (Test-SecretPath -RelativePath $normalized) { $Copy.skipped_secret_files++; continue }
+        $source = Join-Path $resolvedRepository ($normalized -replace '/', '\')
+        $info = New-Object System.IO.FileInfo($source)
+        if (-not $info.Exists) { continue }
+        # Hidden files are left out so the count matches Get-ChildItem and Compress-Archive (no -Force).
+        if (($info.Attributes -band [System.IO.FileAttributes]::Hidden) -ne 0) { $hidden++; continue }
+        [void]$Plan.Add([ordered]@{ source = $info.FullName; relative = ($normalized -replace '/', '\'); length = $info.Length })
+    }
+    if ($hidden -gt 0) { [void]$Notes.Add("hidden files left out: " + $hidden + " (" + $Label + ")") }
+}
+
+function Add-UnlistedFolders {
+    # Names the recently changed folders directly under workspace\outputs that are in neither list. Copies nothing.
+    param($Copy, $Notes)
+    $outputsRoot = Join-Path $resolvedRepository "workspace\outputs"
+    if (-not [System.IO.Directory]::Exists($outputsRoot)) { return }
+    $oldest = $nowUtc.AddDays(-$unlistedMaxAgeDays)
+    foreach ($directory in @(Get-ChildItem -LiteralPath $outputsRoot -Directory)) {
+        if ($outputFolders -contains $directory.Name -or $outputLeftOut -contains $directory.Name) { continue }
+        if ($directory.LastWriteTimeUtc -ge $oldest) { [void]$Copy.unlisted.Add($directory.Name) }
+    }
+    if ($Copy.unlisted.Count -gt 0) { [void]$Notes.Add("output folders not listed: " + $Copy.unlisted.Count) }
+}
+
 function Get-CopyPlan {
     # Returns the files to copy as (source, relative) pairs and fills the missing and skip counters of $copy.
     param($Copy, $Notes)
@@ -193,22 +245,17 @@ function Get-CopyPlan {
         $untracked = Invoke-GitCapture -ArgumentText "-c core.quotePath=false ls-files --others --exclude-standard stock-strategy-system"
         $ignored = Invoke-GitCapture -ArgumentText "-c core.quotePath=false ls-files --others --ignored --exclude-standard stock-strategy-system"
         if ($untracked.exit_code -ne 0 -or $ignored.exit_code -ne 0) { throw "untracked file list of stock-strategy-system not read" }
-        $relativePaths = @(@(Get-PathList -Result $untracked) + @(Get-PathList -Result $ignored) | Select-Object -Unique)
-        $hidden = 0
-        foreach ($relative in $relativePaths) {
-            $normalized = $relative -replace '\\', '/'
-            $excluded = $false
-            foreach ($prefix in $stateExcludedPrefixes) { if ($normalized.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { $excluded = $true } }
-            if ($excluded) { continue }
-            if (Test-SecretPath -RelativePath $normalized) { $Copy.skipped_secret_files++; continue }
-            $source = Join-Path $resolvedRepository ($normalized -replace '/', '\')
-            $info = New-Object System.IO.FileInfo($source)
-            if (-not $info.Exists) { continue }
-            # Hidden files are left out so the count matches Get-ChildItem and Compress-Archive (no -Force).
-            if (($info.Attributes -band [System.IO.FileAttributes]::Hidden) -ne 0) { $hidden++; continue }
-            [void]$plan.Add([ordered]@{ source = $info.FullName; relative = ($normalized -replace '/', '\'); length = $info.Length })
-        }
-        if ($hidden -gt 0) { [void]$Notes.Add("hidden files left out: " + $hidden) }
+        $statePaths = @(@(Get-PathList -Result $untracked) + @(Get-PathList -Result $ignored) | Select-Object -Unique)
+        Add-ListedFiles -Plan $plan -RelativePaths $statePaths -ExcludedPrefixes $stateExcludedPrefixes -Label "stock-strategy-system" -Copy $Copy -Notes $Notes
+    }
+    if (-not [System.IO.Directory]::Exists((Join-Path $resolvedRepository "docs\claude"))) {
+        [void]$Copy.missing.Add("docs/claude")
+    } else {
+        # New and edited documents that are not committed yet; files blocked by .gitignore stay out.
+        $uncommitted = Invoke-GitCapture -ArgumentText "-c core.quotePath=false ls-files --others --modified --exclude-standard docs/claude"
+        if ($uncommitted.exit_code -ne 0) { throw "uncommitted file list of docs/claude not read" }
+        $docsPaths = @(Get-PathList -Result $uncommitted | Select-Object -Unique)
+        Add-ListedFiles -Plan $plan -RelativePaths $docsPaths -ExcludedPrefixes $docsExcludedPrefixes -Label "docs/claude" -Copy $Copy -Notes $Notes
     }
     foreach ($folder in $outputFolders) {
         $folderPath = Join-Path $resolvedRepository ("workspace\outputs\" + $folder)
@@ -218,6 +265,7 @@ function Get-CopyPlan {
         }
         foreach ($file in @(Get-ChildItem -LiteralPath $folderPath -Recurse -File)) {
             $relative = $file.FullName.Substring($resolvedRepository.Length).TrimStart('\')
+            if (Test-ExcludedPrefix -Path ($relative -replace '\\', '/') -Prefixes $outputExcludedPrefixes) { continue }
             if (Test-SecretPath -RelativePath $relative) { $Copy.skipped_secret_files++; continue }
             [void]$plan.Add([ordered]@{ source = $file.FullName; relative = $relative; length = $file.Length })
         }
@@ -229,6 +277,7 @@ function Invoke-CopyStage {
     $copy = [ordered]@{
         state = "FAIL"; path = $null; bytes = 0; files = 0; entries = 0; kept = 0
         deleted = (New-Object System.Collections.ArrayList); missing = (New-Object System.Collections.ArrayList)
+        unlisted = (New-Object System.Collections.ArrayList)
         skipped_secret_files = 0; locked_files = 0; onedrive_running = $false; note = ""
     }
     $notes = New-Object System.Collections.ArrayList
@@ -253,6 +302,7 @@ function Invoke-CopyStage {
         $temporaryZip = Join-Path $BackupRoot ($dateKst + ".tmp.zip")
         $copy.path = Hide-OneDrivePath $zipPath
 
+        Add-UnlistedFolders -Copy $copy -Notes $notes
         $plan = @(Get-CopyPlan -Copy $copy -Notes $notes)
         if ($plan.Count -eq 0) {
             $copy.state = "FAIL"
@@ -357,6 +407,7 @@ try {
     $copy = Invoke-CopyStage
     $copy.deleted = $copy.deleted.ToArray()
     $copy.missing = $copy.missing.ToArray()
+    $copy.unlisted = $copy.unlisted.ToArray()
 
     $passStates = @("OK", "SKIPPED")
     $status = "OK"

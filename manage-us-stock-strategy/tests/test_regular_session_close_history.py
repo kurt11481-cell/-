@@ -198,9 +198,42 @@ class CloseHistoryTests(unittest.TestCase):
         document["result"]["result_list"][0]["extra"] = "x"
         with self.assertRaisesRegex(rsch.CloseHistoryError, "PAGE_ROW_KEYS_INVALID"):
             self.build(self.pages_dir("T9", {"p1.json": document}), "T9")
-        folder = self.pages_dir("T8", {"p1.json": page(good), "p2.json": page(good)})
-        with self.assertRaisesRegex(rsch.CloseHistoryError, "PAGE_DUPLICATE"):
-            self.build(folder, "T8")
+
+    def test_identical_page_is_counted_once(self) -> None:
+        good = [("20260930160000", "3"), ("20260930153000", "3"), ("20260929153000", "2")]
+        folder = self.pages_dir("TEST", {"p1.json": page(good)})
+        single = self.build(folder, "TEST")
+        shutil.copyfile(folder / "p1.json", folder / "p2.json")
+        doubled = self.build(folder, "TEST")
+        self.assertEqual(doubled, single)
+        self.assertEqual([item["file_name"] for item in doubled["pages"]], ["p1.json"])
+        self.assertEqual(rsch.history_errors(doubled, pages_dir=folder), [])
+
+    def test_update_continues_after_an_identical_page(self) -> None:
+        folder = self.pages_dir("TEST", {"p1.json": page([
+            ("20260929160000", "2"), ("20260929153000", "2"), ("20260928153000", "1"), ("20260928150000", "1")])})
+        output = self.tmp / "history" / "TEST.close-history.json"
+        arguments = ["build", "--symbol", "TEST", "--exchange", "NASDAQ", "--pages-dir", str(folder),
+                     "--calendar", str(CALENDAR), "--output", str(output)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rsch.main(arguments), 0)
+            shutil.copyfile(folder / "p1.json", folder / "p2.json")
+            self.assertEqual(rsch.main(arguments + ["--update"]), 0)
+            self.assertEqual(rsch.closes_by_session(json.loads(output.read_text(encoding="utf-8"))),
+                             {"2026-09-28": "1", "2026-09-29": "2"})
+            (folder / "p3.json").write_text(json.dumps(page(
+                [("20260930160000", "3"), ("20260930153000", "3"), ("20260929153000", "2")])), encoding="utf-8")
+            self.assertEqual(rsch.main(arguments + ["--update"]), 0)
+        history = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(rsch.closes_by_session(history), {"2026-09-28": "1", "2026-09-29": "2", "2026-09-30": "3"})
+        self.assertEqual([item["file_name"] for item in history["pages"]], ["p1.json", "p3.json"])
+
+    def test_conflicting_page_after_identical_pages_is_still_rejected(self) -> None:
+        rows = [("20260930160000", "3"), ("20260930153000", "3"), ("20260929153000", "2")]
+        changed = [("20260930160000", "3"), ("20260930153000", "3.01"), ("20260929153000", "2")]
+        folder = self.pages_dir("TEST", {"p1.json": page(rows), "p2.json": page(rows), "p3.json": page(changed)})
+        with self.assertRaisesRegex(rsch.CloseHistoryError, "PAGE_ROWS_CONFLICT:20260930153000"):
+            self.build(folder, "TEST")
 
     def test_tampered_history_or_page_is_detected(self) -> None:
         folder = self.sample_dir()

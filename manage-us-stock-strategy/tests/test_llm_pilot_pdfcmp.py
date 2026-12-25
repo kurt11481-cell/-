@@ -728,8 +728,11 @@ class PdfcmpTests(unittest.TestCase):
         for word in ("environ", "zoneinfo", "subprocess", "import requests", "urllib", "fallbacks",
                      "advisor", "socket", "http.client", "auto_core", "kiwoom"):
             self.assertNotIn(word, text, word)
-        self.assertNotIn(b"\r\n", SCRIPT.read_bytes())
-        self.assertNotIn(b"\r\n", Path(__file__).read_bytes())
+        # stored as LF, but a Windows checkout may turn every line into CRLF: only mixed line endings are wrong
+        for path in (SCRIPT, Path(__file__)):
+            data = path.read_bytes()
+            self.assertIn(data.count(b"\r\n"), (0, data.count(b"\n")), path.name)
+            self.assertNotIn(b"\r", data.replace(b"\r\n", b"\n"), path.name)
         # the PDF folder is only read: no write, move or delete call names in the script
         for word in ("write_bytes", "unlink(", "rename(", "rmtree", "shutil", "os.remove"):
             if word == "unlink(":

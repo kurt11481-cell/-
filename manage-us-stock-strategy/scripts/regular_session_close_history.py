@@ -16,7 +16,8 @@ Page time labels come in two forms and both are accepted: the old form puts over
 date as hours 24-27, and from 2026-12-08 Kiwoom gives bars starting at 20:00 ET or later the next business
 date as bus_dt; a page that mixes the two forms is rejected.
 
-build   pages -> history file (create-only; --update may extend it but never change an earlier close)
+build   pages -> history file (create-only; --update may extend it but never change an earlier close);
+        pages with identical bytes are counted once, under the first file name
 verify  recompute page hashes and the history hash of an existing history file
 """
 
@@ -239,7 +240,7 @@ def build_history(*, symbol: str, exchange: str, page_paths: list[Path], calenda
             raise CloseHistoryError(f"PAGE_FOLDER_SYMBOL_MISMATCH:{Path(path).name}")
         page = parse_page(Path(path))
         if page["sha256"] in seen_hashes:
-            raise CloseHistoryError(f"PAGE_DUPLICATE:{page['file_name']}")
+            continue  # the same response saved twice (e.g. collected again on a market holiday) adds nothing
         seen_hashes.add(page["sha256"])
         # The newest bar of a file may still be forming; a bar counts only when a later bar exists.
         for row in page["rows"][1:]:

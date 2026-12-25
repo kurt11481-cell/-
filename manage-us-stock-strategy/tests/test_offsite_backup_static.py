@@ -33,7 +33,13 @@ REQUIRED_IN_BACKUP = (
     "read_only_repo",
 )
 OUTPUT_FOLDERS = ["auto-core", "regular-session-closes", "research-records", "journal-scores", "decisions",
-                  "reconciliation", "exposure-review", "holding-cards", "status", "host-status"]
+                  "reconciliation", "exposure-review", "holding-cards", "status", "host-status",
+                  "secretary", "pre-open", "ic-core-values", "llm", "gemini", "next-sandisk-weekly"]
+OUTPUT_EXCLUDED_PREFIXES = ["workspace/outputs/gemini/logs/", "workspace/outputs/gemini/probe/",
+                            "workspace/outputs/gemini/r1-trial/", "workspace/outputs/llm/runner/"]
+DOCS_EXCLUDED_PREFIXES = ["docs/claude/.obsidian/", "docs/claude/_to_delete/"]
+OUTPUT_LEFT_OUT = ["official-event-intake", "activation", "dev-runs", "backup", "docs-commit", "gemini-d2",
+                   "room-shadow"]
 
 
 def code_lines(text: str) -> str:
@@ -158,6 +164,80 @@ class OffsiteBackupScriptTests(unittest.TestCase):
                       self.text)
         self.assertIn("Get-ChildItem -LiteralPath $folderPath -Recurse -File", self.text)
         self.assertNotRegex(self.code, r"Get-ChildItem[^\n]*-Force")
+
+    def list_values(self, name: str) -> list[str]:
+        match = re.search(r"^\$%s = @\((.*?)\)$" % name, self.text, flags=re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(match, name)
+        return re.findall(r'"([^"]+)"', match.group(1))
+
+    def function_text(self, name: str) -> str:
+        start = self.text.index("function %s {" % name)
+        return self.text[start:self.text.index("\n}\n", start) + 3]
+
+    def test_exclusion_lists_are_exact(self):
+        self.assertEqual(self.list_values("outputExcludedPrefixes"), OUTPUT_EXCLUDED_PREFIXES)
+        self.assertEqual(self.list_values("docsExcludedPrefixes"), DOCS_EXCLUDED_PREFIXES)
+        self.assertEqual(self.list_values("outputLeftOut"), OUTPUT_LEFT_OUT)
+        self.assertEqual(set(self.list_values("outputLeftOut")) & set(self.list_values("outputFolders")), set())
+
+    def test_uncommitted_docs_are_listed_without_ignored_files(self):
+        self.assertEqual(self.code.count(
+            '"-c core.quotePath=false ls-files --others --modified --exclude-standard docs/claude"'), 1)
+        docs_commands = [command for command in re.findall(r'-ArgumentText\s+\(?"([^"]+)"', self.code)
+                         if "docs/claude" in command]
+        self.assertEqual(len(docs_commands), 1)
+        self.assertNotIn("--ignored", docs_commands[0])
+        plan = self.function_text("Get-CopyPlan")
+        self.assertIn('if ($uncommitted.exit_code -ne 0) { throw "uncommitted file list of docs/claude not read" }', plan)
+        self.assertIn('[void]$Copy.missing.Add("docs/claude")', plan)
+        # Both git lists go through the one shared loop, each with its own prefixes.
+        self.assertEqual(re.findall(r"Add-ListedFiles -Plan \$plan -RelativePaths \$(\w+) -ExcludedPrefixes \$(\w+)", plan),
+                         [("statePaths", "stateExcludedPrefixes"), ("docsPaths", "docsExcludedPrefixes")])
+
+    def test_prefix_and_secret_checks_run_before_a_file_is_planned(self):
+        plan = self.function_text("Get-CopyPlan")
+        loop = plan[plan.index("foreach ($folder in $outputFolders)"):]
+        prefix_check = loop.index("-Prefixes $outputExcludedPrefixes) { continue }")
+        self.assertLess(loop.index("$relative = $file.FullName"), prefix_check)
+        self.assertLess(prefix_check, loop.index("$plan.Add("))
+        self.assertLess(loop.index("Test-SecretPath -RelativePath $relative"), loop.index("$plan.Add("))
+        shared = self.function_text("Add-ListedFiles")
+        steps = [shared.index(part) for part in (
+            "-Prefixes $ExcludedPrefixes) { continue }", "Test-SecretPath -RelativePath $normalized",
+            "if (-not $info.Exists) { continue }", "[System.IO.FileAttributes]::Hidden", "[void]$Plan.Add(")]
+        self.assertEqual(steps, sorted(steps))
+        self.assertIn("[System.StringComparison]::OrdinalIgnoreCase", self.function_text("Test-ExcludedPrefix"))
+
+    def test_unlisted_folders_are_named_only(self):
+        stage = self.function_text("Invoke-CopyStage")
+        fields = stage[stage.index("$copy = [ordered]@{"):stage.index("$notes = New-Object")]
+        self.assertIn("unlisted = (New-Object System.Collections.ArrayList)", fields)
+        self.assertLess(stage.index("Add-UnlistedFolders -Copy $copy -Notes $notes"), stage.index("if ($DryRun)"))
+        self.assertIn("$copy.unlisted = $copy.unlisted.ToArray()", self.code)
+        finder = self.function_text("Add-UnlistedFolders")
+        self.assertIn("$outputFolders -contains $directory.Name -or $outputLeftOut -contains $directory.Name", finder)
+        self.assertIn("$directory.LastWriteTimeUtc -ge $oldest", finder)
+        self.assertIn("$unlistedMaxAgeDays = 30", self.code)
+        self.assertIn('"output folders not listed: " + $Copy.unlisted.Count', finder)
+        self.assertNotIn("$plan", finder.lower())
+        status_rule = re.search(r"^    if \(\$passStates [^\n]*$", self.text, flags=re.MULTILINE)
+        self.assertIsNotNone(status_rule)
+        self.assertNotIn("unlisted", status_rule.group(0))
+
+    def test_left_out_folders_are_not_copied(self):
+        for name in ("gemini-d2", "private_inputs"):
+            with self.subTest(name=name):
+                self.assertNotIn(name, self.list_values("outputFolders"))
+
+    def test_functions_accept_empty_lists_and_write_no_output(self):
+        # A Mandatory parameter rejects the empty plan of the first call and would stop the whole backup.
+        self.assertNotIn("mandatory", self.text.lower())
+        for name in ("Add-ListedFiles", "Add-UnlistedFolders"):
+            body = self.function_text(name)
+            with self.subTest(function=name):
+                self.assertEqual(len(re.findall(r"\.Add\(", body)),
+                                 len(re.findall(r"\[void\]\$\w+(?:\.\w+)?\.Add\(", body)))
+                self.assertNotRegex(body, r"Write-Output|return [^}\s]")  # a bare "return" gives no value
 
     def test_zip_verified_before_rename_and_retention_limited(self):
         stage = self.text[self.text.index("function Invoke-CopyStage"):self.text.index("$workDirectory = $null")]
