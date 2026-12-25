@@ -65,7 +65,8 @@ INDEX_ETFS = ("SOXL", "TQQQ", "DRAM", "QQQ")
 PARKING_ETFS = ("QQQ",)
 # Rule file 2-3) (1): not in the policy multipliers but counted as 1x in N (user-approved stocks, MVLL's base).
 ONE_X_UNREGISTERED = ("PWR", "LITE", "MRVL")
-ALLOWED_NO_TICKET = ("DEADBAND", "LOT_ZERO", "CASH_ZERO", "REGRET_ZERO", "G2B_CAP")
+ONE_BUY = "ONE_BUY_PER_DAY"  # buy-joint: _one_buy
+ALLOWED_NO_TICKET = ("DEADBAND", "LOT_ZERO", "CASH_ZERO", "REGRET_ZERO", "G2B_CAP", ONE_BUY)
 AUTHORITY = {"order_authority": False, "quantity_authority": "ORDER_TICKET_HUMAN_ENTRY", "execution_quantity": None}
 SIDE_NAMES = {"sell": "\ub9e4\ub3c4", "buy": "\ub9e4\uc218"}  # Korean side names in ust21150 slby_tp_nm
 LOC_TYPE = "Limit On Close"  # ust21150 frgn_trde_tp of a LOC order (measurements 2026-10-10)
@@ -778,6 +779,7 @@ def plan(ctx: dict[str, Any]) -> dict[str, Any]:
     # other callers have no hold_eval and keep priceCalc as before).
     if ctx.get("hold_eval") is not None:
         tickets = _with_hold_ranges(ctx, tickets, blocked)
+    tickets = _one_buy(ctx, tickets, blocked)
     reduce_plan = list((review or {}).get("recommendations", {}).get("reduce") or [])
     sells = [ticket for ticket in tickets if ticket["side"] == "sell"]
     for ticket in sells:
@@ -832,15 +834,19 @@ def _plan_buy(ctx: dict[str, Any], row: dict[str, Any], add_symbols: set[str], g
     to). close-confirm e: hold_range calls it again with the ctx of another close and that ctx's row."""
     symbol = row["code"]
     evidence = ctx["evidence"][symbol]["buy"]
-    opened = evidence["new_basis_met"] or (symbol in add_symbols and evidence["basis_met"])
+    # buy-joint: a buy the one-a-day rule put off yesterday opens again while its evidence still meets the basis.
+    put_off = symbol in (ctx.get("put_off_buys") or ())
+    opened = evidence["new_basis_met"] or ((symbol in add_symbols or put_off) and evidence["basis_met"])
     if not opened:
         return None
     candidates.append({"symbol": symbol, "side": "buy", "trigger": "NEW_EVIDENCE" if evidence["new_basis_met"]
-                       else "S7_ADD_RECOMMENDATION"})
+                       else "S7_ADD_RECOMMENDATION" if symbol in add_symbols else ONE_BUY})
     # r2 R2-1: without an OK research record of the day every buy (index ETFs included) is blocked.
     research = [f"RESEARCH_RECORD_NOT_OK:{ctx['research_block']}"] if ctx["research_block"] is not None else []
     # coreinput: an uncommitted or missing docs/claude judgment input blocks every buy too.
-    reasons = list(global_reasons) + research + list(ctx.get("input_block") or []) + \
+    # buy-joint: a day the whole run is on hold (G0/G1) does not use up the turn of a buy that waits.
+    held_up = [ONE_BUY] if put_off and global_reasons else []
+    reasons = list(global_reasons) + held_up + research + list(ctx.get("input_block") or []) + \
         list((ctx["checks"].get(symbol) or {}).get("reasons") or []) + ctx["data_reasons"].get(symbol, [])
     return _buy_ticket(ctx, symbol, row, evidence, reasons, blocked)
 
@@ -1233,6 +1239,37 @@ def _ticket_risk_1r(ctx: dict[str, Any], symbol: str, reference: Decimal, sigma:
         return risk_1r(reference, marks.get("ema20"), marks.get("atr14"), sigma, qty, ctx["equity"])
     except Exception:  # noqa: BLE001 - a 1R failure is shown as unk and never blocks the ticket
         return {**risk_1r(None, None, None, None, None, None), "reason": "CALC_FAILED"}
+
+
+def buy_rank(evidence: dict[str, Any], symbol: str) -> tuple[int, int, str]:
+    """More strong evidence, then more weak kinds, then the code (the order of the redeployment candidates)."""
+    return -len(evidence["strong"]), -len(evidence["weak_kinds"]), symbol
+
+
+def _one_buy(ctx: dict[str, Any], tickets: list[dict[str, Any]], blocked: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """buy-joint: every buy ticket is sized on the whole cash and the whole exposure room, so a day has one buy at
+    most: the first by buy_rank. The others are put off (put_off_buys reads them the next session)."""
+    buys = [ticket for ticket in tickets if ticket["side"] == "buy"]
+    if len(buys) < 2:
+        return tickets
+    buys.sort(key=lambda ticket: buy_rank(ctx["evidence"][ticket["ticker"]]["buy"], ticket["ticker"]))
+    waiting = [ticket["ticker"] for ticket in buys[1:]]
+    blocked.extend({"symbol": symbol, "side": "buy", "reasons": [ONE_BUY]} for symbol in waiting)
+    # Shown on the dashboard order line: which buys wait for the next trading day.
+    note = (" \u00b7 \uc624\ub298 \ub9e4\uc218\ub294 1\uc7a5\ub9cc: " + "\u00b7".join(waiting)
+            + " \uc885\ubaa9\uc740 \ub2e4\uc74c \uac70\ub798\uc77c\uc5d0 \ub2e4\uc2dc \uacc4\uc0b0")
+    first = {**buys[0], "reason": buys[0]["reason"] + note}
+    return [first if ticket is buys[0] else ticket for ticket in tickets
+            if ticket["side"] != "buy" or ticket is buys[0]]
+
+
+def put_off_rows(decision: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The buys that wait for the next session: the rows of a decision's blocked list that carry ONE_BUY. A damaged
+    row is left out, so an old record can neither open a buy nor stop the run (the sells would be lost with it)."""
+    rows = (decision or {}).get("blocked")
+    return [dict(row) for row in (rows if isinstance(rows, list) else [])
+            if isinstance(row, dict) and row.get("side") == "buy" and isinstance(row.get("symbol"), str)
+            and isinstance(row.get("reasons"), list) and ONE_BUY in row["reasons"]]
 
 
 def _limit_daily(tickets: list[dict[str, Any]], config: dict[str, Any], blocked: list[dict[str, Any]]

@@ -158,7 +158,7 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(replay.PORTFOLIOS["P-R1"]["holdings"], {"MVLL": 159, "SOXL": 53, "NBIS": 13})
         self.assertEqual(replay.PORTFOLIOS["P-R1"]["cash"], Decimal("12467.71"))
         self.assertEqual(replay.PORTFOLIOS["P-R2"]["holdings"], {"NBIS": 13})
-        self.assertEqual(set(tk.ALLOWED_NO_TICKET), {"DEADBAND", "LOT_ZERO", "CASH_ZERO", "REGRET_ZERO", "G2B_CAP"})
+        self.assertEqual(set(tk.ALLOWED_NO_TICKET), {"DEADBAND", "LOT_ZERO", "CASH_ZERO", "REGRET_ZERO", "G2B_CAP", "ONE_BUY_PER_DAY"})
         self.assertEqual(replay.EARNINGS_KNOWN_DAYS, 30)
 
 

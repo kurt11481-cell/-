@@ -187,7 +187,7 @@ class NewEvidenceTests(unittest.TestCase):
         import test_policy_a  # policy-a: real policy copy with the 3x cap 1.0 and the old add_default
         self.enterContext(test_policy_a.policy_file_copy(cap=True, old_add_default=True))
         def scenario():
-            item = Scenario(facts=True, earnings=True)
+            item = Scenario(facts=False, earnings=True)  # buy-joint: one buy a day, so SOXL is the only one opened
             item.bars["SOXL"] = helpers.bars("SOXL", DAYS, tickets_tests.soxl_two_new_cues())
             return item
 

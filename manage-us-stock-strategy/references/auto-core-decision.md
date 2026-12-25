@@ -52,7 +52,8 @@ Kiwoom. Every other file keeps `quantity_authority="none"`.
    judges nothing new: status OK, `no_new_session` true, no ticket, no journal entry, no push, no broker read;
    the source's keys and unclassified tickets are carried (`carried_from`, `f6_ran` true), the compare streak is
    kept (`NO_NEW_SESSION`), the source's views of that session and the dashboard rows of tickets still before
-   their session stay, and `decision.json` is written (no alert 11 the next day). A ticket the source could not
+   their session stay, and `decision.json` is written (no alert 11 the next day). The source's `ONE_BUY_PER_DAY`
+   rows are carried in `blocked`, so those buys still wait. A ticket the source could not
    classify (a failed read) waits for the next run with a new session.
 5. F1 judgments, 6. F4 requirements and gates, 7. F5 tickets (`evaluate_session`, shared with the replay).
 8. F9 compare, 9. alert candidates, 10. F7 journal (apply only), 11. `decision.json`, `LATEST_DECISION.json`
@@ -142,6 +143,11 @@ journal block, dirty paths, research wait, the S7 review file and id, ticket iss
   fact, or two kinds of new + price cues), or when S7 recommends adding the symbol and requirement (3) is met;
   a sell opens for a held symbol with an S7 reduce item or a card EXIT/TRIM target and sell evidence (a new
   official - fact, or two kinds of - price cues). Otherwise the day has no action (normal).
+- One buy a day (buy-joint, user decision 2026-12-24): every buy ticket is sized on the whole cash and exposure room,
+  so a day issues one buy at most: more strong evidence first, then more weak kinds, then the code. The others get
+  the blocked reason `ONE_BUY_PER_DAY` and open again on the next session while the basis is still met
+  (`put_off_buys`: only the newest record, complete and of the session just before). A G0/G1 hold day keeps the wait;
+  any other block ends it. Sells are untouched.
 - G0 all previous tickets classified and no open order; G1 data (T1 reconcile OK, state = broker snapshot,
   S7 of the latest session and not fail-closed, policy thresholds as expected, symbol close and sigma);
   G2 S7 (E >= 1.9 no buy, E >= 1.85 buy pause, projected E <= 1.55, cap 0.4, policy-registered instrument,
@@ -171,7 +177,8 @@ journal block, dirty paths, research wait, the S7 review file and id, ticket iss
   the cash) stays fixed (buy: a ticket at a step r not below the ticket's whose quantity still passes G4 at b x
   mult; sell: a ticket at a step not below). A buy's entry range `lo`-`hi` is narrowed to the hold range and a
   buy whose range is unverified gets no ticket (`HOLD_RANGE_UNVERIFIED`); a sell keeps `lo`-`hi` = band and
-  carries the range for a warning only, and outcome classification keeps the band.
+  carries the range for a warning only, and outcome classification keeps the band. The one buy of the day is chosen
+  after this check.
 - Entry window (r4, enter-window 2026-10-20): the start is the pre-market open of the session's own KST day =
   calendar `core_open_at` in KST - 5h30m (17:00 summer, 18:00 winter; Kiwoom takes a U.S. LOC order from the
   pre-market open to the regular close, user 2026-10-20), never before 07:45 of the issue day; the end stays the open

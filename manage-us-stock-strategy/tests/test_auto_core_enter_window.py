@@ -40,7 +40,9 @@ BASE_GOLDEN = {
     "cash5": "c6f6158903b7727497439df2f6f6fba8c9ad15d9395f7f0eeda0a81f799db7c5",
     "research_block": "8254e97e2e1ea50b89e966120d83e942bc32d1bd34a0c19eaac3e83252273091",
     "sell": "04d0c947817377eb8f51815b0c47173988236afee41519c1eacb9a66ecbbbadc",
-    "pwr": "cb46340d4e5c08df3a793fff727dc1c3537fb084f57a0b413d50dd82f7fda807",
+    # buy-joint: one buy a day (PWR's ticket gone, its ONE_BUY_PER_DAY row, the end of MU's reason);
+    # docs/claude/buy-joint-report.md (e)
+    "pwr": "3265d007eb1a034dc886872991b7b2f5e430b05c04224ec657e886aa2c81f247",
     "decide_compare": "612f246deed9729f1d61fa7bdc913c54ddc18945a1f4f943903837bdad993955",
     "decide_apply": "91c252b86a22b15808196cc38f36c5e954bbed5734657c35990ad8b2c4f200a5",
 }

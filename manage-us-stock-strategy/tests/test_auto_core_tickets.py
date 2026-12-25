@@ -458,7 +458,8 @@ class BuyTicketTests(unittest.TestCase):
 
     def test_registered_instrument_is_not_blocked_by_policy_registration(self):
         scenario = Scenario(extra_members=("PWR",))
-        scenario.facts.append({**scenario.facts[0], "fact_id": "PWR-FACT-1", "symbol": "PWR"})
+        # buy-joint: one buy ticket a day, so only PWR has a new fact here (MU has none).
+        scenario.facts = [{**scenario.facts[0], "fact_id": "PWR-FACT-1", "symbol": "PWR"}]
         section = scenario.policy["portfolio_exposure_policy"]
         if "PWR" not in section["card_stock_core"]:
             section["card_stock_core"].append("PWR")
@@ -627,7 +628,8 @@ class ResearchRecordGateTests(unittest.TestCase):
     """r2 R2-1 (Judge F-1, J6): without an OK research record every buy is blocked, index ETFs included."""
 
     def soxl_case(self, ok):
-        scenario = Scenario(facts=ok, earnings=ok, research_block=None if ok else "RESEARCH_RECORD_MISSING")
+        # buy-joint: one buy ticket a day, so MU has no new fact here and SOXL is the only buy.
+        scenario = Scenario(facts=False, earnings=ok, research_block=None if ok else "RESEARCH_RECORD_MISSING")
         if not ok:
             scenario.facts = None  # what decide passes when today's record is not OK
         scenario.bars["SOXL"] = helpers.bars("SOXL", DAYS, soxl_two_new_cues())

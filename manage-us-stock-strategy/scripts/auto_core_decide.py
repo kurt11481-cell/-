@@ -122,6 +122,16 @@ def previous_decisions(output_root: Path, day: str) -> list[tuple[str, dict[str,
     return found
 
 
+def put_off_buys(previous_all: list[tuple[str, dict[str, Any] | None]], previous_session: str | None) -> frozenset[str]:
+    """buy-joint: the buys that wait since the session just before (tickets_module.put_off_rows of the newest record,
+    which must have run to its end). The independent check reads the same record by the same rule."""
+    newest = previous_all[-1][1] if previous_all else None
+    if newest is None or newest.get("f6_ran") is not True or previous_session is None \
+            or newest.get("evaluation_session") != previous_session:
+        return frozenset()
+    return frozenset(row["symbol"] for row in tickets_module.put_off_rows(newest))
+
+
 def ledger_carry(previous_all: list[tuple[str, dict[str, Any] | None]]) -> dict[str, Any]:
     """The re-issue ledger and the unclassified tickets to start from (r2 R2-2): those of the most recent record
     whose F6 classification ran and stood (f6_ran true), however many records came after it. Its unclassified
@@ -867,6 +877,7 @@ def _run(*, decision: dict[str, Any], config: dict[str, Any], mode: str, provena
         input_hashes={"registry": registry.get("sha256"),
                       "research_record": decision["inputs"]["research_record"]["sha256"],
                       "t1_result": decision["inputs"]["t1_result"]["sha256"]},
+        put_off_buys=put_off_buys(previous_all, previous_session),
         hold_range=True,  # close-confirm e: every ticket carries its hold range (priceCalc band, hold)
         input_block=guard["reasons"], engine=None if engine is None else {**engine, "carry": carry["engine"]})
     if carry["engine"]["cell"] is not None:
@@ -1061,7 +1072,8 @@ def _no_new_session(*, decision: dict[str, Any], carry: dict[str, Any], previous
     decision.update(
         status="OK", reasons=[], no_new_session=True, f6_ran=True, carried_from=carry["carried_from"],
         keys=dict(carry["keys"]), attributed_orders=[dict(entry) for entry in carry["attributed_orders"]],
-        open_tickets=open_tickets, tickets=[], outcomes=[], candidates=[], blocked=[],
+        open_tickets=open_tickets, tickets=[], outcomes=[], candidates=[],
+        blocked=tickets_module.put_off_rows(source),  # buy-joint: still put off, no session has passed
         no_action={"value": True, "reasons": ["NO_NEW_SESSION"]}, compare=block,
         journal={"would_append": [], "appended": []}, dashboard={"runCore": run_core, "orders": orders},
         alerts=[{"code": "NO_NEW_SESSION", "push": False,
@@ -1156,6 +1168,7 @@ def evaluate_session(*, day: str, mode: str, issued_at: str, calendar: dict[str,
                      seen_fact_ids: set[str], policy: dict[str, Any], config: dict[str, Any],
                      keys: dict[str, Any], gate0: list[str], gate1: list[str],
                      s7_runner: Callable[[list[dict[str, Any]]], dict[str, Any]],
+                     put_off_buys: frozenset[str] = frozenset(),
                      research: dict[str, Any], input_hashes: dict[str, Any],
                      hold_range: bool = False, input_block: list[str] | None = None,
                      engine: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1236,7 +1249,7 @@ def evaluate_session(*, day: str, mode: str, issued_at: str, calendar: dict[str,
     add_supplement = add_supplement_instrument(exposure_policy)
     proposal_symbols = sorted(symbol for symbol in symbols_out
                               if evidence[symbol]["buy"]["new_basis_met"]
-                              or (add_supplement is not None and symbol == add_supplement
+                              or (((add_supplement is not None and symbol == add_supplement) or symbol in put_off_buys)
                                   and evidence[symbol]["buy"]["basis_met"]))
     proposals, proposal_index = [], []
     for symbol in proposal_symbols:
@@ -1340,7 +1353,7 @@ def evaluate_session(*, day: str, mode: str, issued_at: str, calendar: dict[str,
         "policy_instruments": policy_instruments,
         "scenarios": scenario, "keys": keys, "model_for": model_for, "redeploy_ranked": redeploy_ranked,
         "input_hashes": {**input_hashes, "s7_review_id": review.get("review_id")},
-        "research_block": research["block"], "input_block": list(input_block or []),
+        "research_block": research["block"], "input_block": list(input_block or []), "put_off_buys": put_off_buys,
         # risk1r: evaluation-session EMA20 and ATR14 for the display-only 1R of a buy ticket.
         "indicators": {symbol: marks_of(item) for symbol, item in symbols_out.items()},
     }
