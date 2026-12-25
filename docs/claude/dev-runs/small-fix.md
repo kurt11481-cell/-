@@ -49,4 +49,9 @@
 
 VERDICT: PASS
 
+## 병합
+
+- 병합 시각(UTC): 2026-12-25T04:02:58Z
+- 병합 커밋: `6b0363c001ad71150c04b707bba8a83d6ad5d2ca` · 방식: rebase
+
 (이 파일은 tools/dev_pipeline/devpipe.py가 씁니다. 판정 근거는 workspace/outputs/dev-runs/small-fix/ 의 원본 기록입니다.)
