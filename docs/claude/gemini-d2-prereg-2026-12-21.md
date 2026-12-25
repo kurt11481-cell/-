@@ -232,3 +232,12 @@
 - 판정(2027-01-04 14:27:39 뒤): J3·J4는 발상을 넣어 1건이라도 나오면 걸림. J1은 발상을 뺀 수. J2·J5는 뺀 값과 넣은 값이 둘 다 기준 안. 뺀 셈이 판정 5건 이상·반려 30% 초과가 된 뒤에 보낸 Neon 건은 J1·J2·J5에서 뺀다. 발상은 `counter` 실적으로 세지 않는다.
 - 발상 id 목록 = 운영 장부 `gemini-ops-ledger.md` ㉡ 표의 종류 '발상' 줄. 검수 줄의 `kind`는 `counter`이고 `recheck_source` 첫머리가 `idea-exception:`이다.
 - 바뀌지 않는 것: 코드·kinds·daily_max·limits·`expires_kst`·HOLD 파일·30%·5건·20%.
+
+## 18. 1회 예외 — 12/25 다시 켜기 (gemini-d2-reopen-1225, 2026-12-25 16:01:18 KST 카드)
+
+- 근거: 사장 카드 cmsg_0137MRzn9nuDvvQmVxm6WeX98sPu5MuoryARxieTocaxFE '오늘 다시 켜기', 문서 `gemini-d2-reopen-2026-12-25.md`(넘는 곳 8개는 그 문서 1절 원문), 교차 검토 `gemini-d2-reopen-xreview-2026-12-25.md`·`gemini-d2-reopen-xreview-r2-2026-12-25.md`.
+- 까닭: 12/25 00:09:52 KST Google Drive 자동 갱신이 전용 계정 자동 실행 목록에 `GoogleDriveFS`를 더해 00:10:02에 `EXPECT_CHANGED`로 멈춤(구글 서명 정상, 다른 차이 0).
+- 한 일(사장 관리자 창, 스크립트 sha256 `33311ea2ec8ca76bf062783be93bf9f69cf9d0adb910b67dde1f28e67b563d4b`): 끝난 일감 10개를 `in\_done`으로 옮김 → `expect.json`에 이름 1개 더함(sha256 `9a73e51f…`) → limits `approved_kst` **2026-12-25 16:02:21 KST**·`approved_ref`만 바꿈(sha256 `35b8b4a5…`). `expires_kst`·`kinds`·`daily_max`·`agy_sha256`은 글자 그대로. 사본: workspace/outputs/gemini-d2/expect-·limits-before-reopen-2026-12-25.json.
+- **T(`2026-12-21 14:27:39`)·만료(`2027-01-04 14:27:39`)·J1~J6 값·30%·5건·HOLD는 그대로.** 창은 밀리지 않는다.
+- 판정 때: 경계는 2026-12-22 00:22:02와 2026-12-25 16:02:21 두 곳이고 앞뒤 수를 따로 적는다. 멈춘 구간 = 12/25 00:10:02 ~ 16:02:21. J3·J4는 `out\`과 `out\_archive\`의 다시 돈 meta까지 본다. `gemini-d2-look-2026-12-25.ps1`로 `GoogleDriveFS`의 실행 값을 한 번 더 본다.
+- 조건: 회사 폴더(`E:\사업`·`C:\gemini-share`·`C:\gemini-d2-*`)를 Google Drive에 추가하지 않고, 전용 계정에서 Drive에 로그인하지 않는다. 또 멈추면 다시 켜지 않고 판정으로 넘긴다.
