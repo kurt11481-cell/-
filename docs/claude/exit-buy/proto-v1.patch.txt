@@ -1,0 +1,1008 @@
+diff --git a/docs/claude/t2rc-check-run.ps1 b/docs/claude/t2rc-check-run.ps1
+index 0841afc..1b2a460 100644
+--- a/docs/claude/t2rc-check-run.ps1
++++ b/docs/claude/t2rc-check-run.ps1
+@@ -13,7 +13,7 @@ param(
+ # (LF-normalized) and the result says ORACLE_SHA_MISMATCH (a calculator change needs a new pin and Judge confirmation, prereg C1).
+ # No retry. Exit code = calculator exit code (0 MATCH or NOT_CHECKED, 2 MISMATCH, 1 error); 3 = runner cannot start.
+ 
+-$ExpectedOracleSha256 = "9ac95e39ceda44f26e32e3a7124386f896e35bca8294e2e44479a762dc118741"
++$ExpectedOracleSha256 = "43e2823b992b0297ccffd34f869e46c12c6dce2dc049181c50c42c31d241ed62"
+ 
+ $ErrorActionPreference = "Stop"
+ if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {
+diff --git a/docs/claude/t2rc-oracle.py b/docs/claude/t2rc-oracle.py
+index 446e385..7465a9f 100644
+--- a/docs/claude/t2rc-oracle.py
++++ b/docs/claude/t2rc-oracle.py
+@@ -1490,6 +1490,31 @@ def mult_fn(policy):
+     return f
+ 
+ 
++def facts_missed(repo, day, decide_at, reg, cal, ev, prev_seen, today):
++    """exit-buy: new official facts that only an earlier record holds (the core reads the facts of the last 10 records):
++    of the evaluated session, or of the one before it when the last decision had not used them (a morning on hold, or a
++    record written after it). Today's version of a fact wins."""
++    prev = cal.prev_session(ev)
++    known, out = {f.get("fact_id") for f in today}, []
++    for p in sorted(glob.glob(os.path.join(repo, "workspace/outputs/research-records/*/research-record.json"))):
++        try:
++            r = load_json(p)
++        except Exception:
++            continue
++        rd, sess = (r.get("record_day_kst"), r.get("evaluation_session")) if isinstance(r, dict) else (None, None)
++        if not isinstance(rd, str) or rd != os.path.basename(os.path.dirname(p)) or rd >= day or sess not in (prev, ev):
++            continue
++        if not research_record_ok(r, rd, sess, decide_at, cal)[0]:
++            continue
++        for f in validate_facts(r, reg, cal, sess, decide_at, [])[0]:
++            fid, event = f.get("fact_id"), f.get("event_session")
++            if fid in known or event > sess or not (event == ev or (event == prev and fid not in prev_seen)):
++                continue
++            known.add(fid)
++            out.append(dict(f, new=True))
++    return out
++
++
+ def cmd_check(args):
+     repo, day = args.repo, args.day
+     res = {"schema": "t2rc-check-1.0", "oracle_version": ORACLE_VERSION, "oracle_sha256": sha256_lf(os.path.abspath(__file__)),
+@@ -1595,6 +1620,7 @@ def cmd_check(args):
+     dropped = []
+     if rr_ok:
+         facts, dropped = validate_facts(rr, reg, cal, ev, decide_at, prev_seen)
++        facts += facts_missed(repo, day, decide_at, reg, cal, ev, prev_seen, facts)
+     res["facts"] = {"valid": None if facts is None else [f.get("fact_id") for f in facts], "dropped": dropped}
+     history, hist_files = load_research_history(repo, day, decide_at, reg, cal)
+     s7_add = symbols_of_list(s7["recommendations"]["add"])
+@@ -1742,9 +1768,10 @@ def one_buy(env, checked):
+ 
+ 
+ def buys_shown(dec):
+-    """buy-joint: the buys the 08:50 alert counts: today's tickets and the orders carried on the dashboard."""
+-    rows = [(t.get("ticket_id"), t.get("side")) for t in dec.get("tickets") or []]
+-    rows += [(o.get("id"), o.get("side")) for o in (dec.get("dashboard") or {}).get("orders") or []]
++    """buy-joint: the buys the 08:50 alert counts: today's tickets and the orders carried on the dashboard. exit-buy: by
++    number and symbol, so two buys that carry the same number are two."""
++    rows = [((t.get("ticket_id"), t.get("ticker")), t.get("side")) for t in dec.get("tickets") or []]
++    rows += [((o.get("id"), o.get("ticker")), o.get("side")) for o in (dec.get("dashboard") or {}).get("orders") or []]
+     return {key for key, side in rows if side == "buy"}
+ 
+ 
+@@ -1951,6 +1978,18 @@ def first_entry_target(env, sym, best):
+ 
+ 
+ 
++def card_buy_limit(env, sym):
++    """exit-buy: (largest weight a buy may reach or None, closed). A card that sells all takes no buy; a card that trims
++    takes one up to its own size (0.001 grid, down) and none while the size is missing."""
++    e = ((env.get("reg") or {}).get("symbols") or {}).get(sym) or {}
++    if e.get("card_action") not in ("EXIT", "TRIM"):
++        return None, False
++    size = fnum(e.get("trim_target_weight"))
++    if e["card_action"] == "EXIT" or size is None:
++        return None, True
++    return float((Decimal(repr(size)) / WEIGHT_STEP).to_integral_value(rounding=ROUND_FLOOR) * WEIGHT_STEP), False
++
++
+ def engine_suppressed(dec):
+     """engine-3x: the decision's growth_engine cell says the index engine blocks every new buy (no cell = no)."""
+     return (dec.get("growth_engine") or {}).get("suppress_new_buys") is True
+@@ -1971,6 +2010,8 @@ def redeploy_candidates(env, sym):
+             continue
+         if c not in approved or d.get("status") != "OK" or d.get("registry") != "OK":
+             continue
++        if card_buy_limit(env, c)[1]:   # exit-buy: no buy of it tomorrow either
++            continue
+         reqs = buy_requirements(env, c)
+         if any(reqs[k] != "ok" for k in (0, 2, 3, 4)):
+             skipped.append([c, "REQ:" + "".join("x" if reqs[k] != "ok" else "." for k in range(5))]); continue
+@@ -2144,11 +2185,14 @@ def ticket_check(env, t):
+     cur_w = (w or {}).get(sym, 0.0)
+     best = None
+     delta = 0
++    card_closed = False
+     if side == "buy":
+         best = w_star(env, w, sym)
+         if best is None:
+             out["not_recomputed"].append("W_STAR_NONE")
+             best = cur_w
++        limit, card_closed = card_buy_limit(env, sym)
++        best = best if limit is None else min(best, limit)
+         target = best if sym in env["held"] else float((Decimal(repr(best)) / 2 / WEIGHT_STEP).to_integral_value(rounding=ROUND_FLOOR) * WEIGHT_STEP)
+         delta = int(math.floor((target - cur_w) * eq / ref))
+         out["items"]["target_weight"] = {"w_star": best, "target": target, "current": cur_w}
+@@ -2218,7 +2262,7 @@ def ticket_check(env, t):
+           for g in ("G0", "G1", "G2", "G3")}
+     out["items"]["gates"] = gm
+     kill = bool((env.get("core_cfg") or {}).get("kill_switch"))
+-    out["should_exist"] = ((sym, side) in env["open"] and all(gates.values()) and qty > 0 and not kill
++    out["should_exist"] = ((sym, side) in env["open"] and all(gates.values()) and qty > 0 and not kill and not card_closed
+                            and all(reqs[k] == "ok" for k in (0, 1, 2, 3, 4)) and d.get("registry") == "OK")
+     # (4) M6 is a ticket condition too (rule file 134 "막힘 = 매수 검토가 열리지 않음", Judge 2026-10-15 3-13)
+     flat = [out["items"]["price"]["match"], out["items"]["qty"]["match"], out["items"]["cash"]["match"]]
+@@ -2275,8 +2319,11 @@ def cmd_replay(args):
+         hold = {s: q for s, q in pf["holdings"].items() if q > 0}
+         members = [c for c in wm if c not in hold]
+         rows, mism = [], []
++        before = None   # exit-buy: the session just before, for the buys it put off
+         for sess in pf["sessions"]:
+             d = sess["session"]
++            put_off = put_off_buys(before, cal, d)
++            before = {"f6_ran": sess.get("status") == "OK", "evaluation_session": d, "blocked": sess.get("blocked")}
+             # S7 add list (replay approximation, D): held card/ETF instrument, E <= add threshold, not in earnings blackout.
+             # NBIS has no earnings record in E-R1 -> blackout; MVLL is sell-only. Reduce list: E >= reduce threshold.
+             w = {}
+@@ -2299,7 +2346,8 @@ def cmd_replay(args):
+                 s7_add = {s for s in hold if s not in ("NBIS", "MVLL") and s in (set(policy.get("card_stock_core") or []) | set(policy.get("allowed_index_etfs") or []))}
+             if E is not None and E >= red_ge:
+                 s7_reduce = set(hold)
+-            opened, _ = circuit_for_session(ctx, d, set(hold), set(members), reg, wm, [], s7_add, s7_reduce, mult_of)
++            opened, _ = circuit_for_session(ctx, d, set(hold), set(members), reg, wm, [], s7_add, s7_reduce, mult_of,
++                                            put_off=put_off)
+             mine = {(c["symbol"], c["side"]) for c in opened}
+             core = {(c["symbol"], c["side"]) for c in sess.get("candidates") or []}
+             rows.append({"session": d, "oracle": sorted(map(list, mine)), "core": sorted(map(list, core)), "E_oracle": E, "E_core": sess.get("E")})
+diff --git a/manage-us-stock-strategy/references/auto-core-decision.md b/manage-us-stock-strategy/references/auto-core-decision.md
+index c24ec1d..005e6ba 100644
+--- a/manage-us-stock-strategy/references/auto-core-decision.md
++++ b/manage-us-stock-strategy/references/auto-core-decision.md
+@@ -63,6 +63,9 @@ No retry inside a run; the same day twice gives the same judgments. In recording
+ day whose core_decision is already in the journal with the same `decision_sha256` writes nothing (status as recorded,
+ the day's files stay); a different one writes nothing either: it is HOLD
+ (`CORE_DECISION_ALREADY_RECORDED_DIFFERENT`), kept only as `decision.rerun-<HHMMSS>.json` with a push for Cowork.
++A run that ends before it judges (exit-buy; for the facts also a G0/G1 HOLD) hands on the `facts_seen` and `alert_states`
++known before it (`known_before`, an earlier run of the same day included): a fact of that evaluated session is
++still new on the next one, and no old alert is sent again.
+ `decision_sha256` hashes the decision without what changes between two runs on the same inputs (run time,
+ journal block, dirty paths, research wait, the S7 review file and id, ticket issue time). Exit code 0 = OK/HOLD,
+ 1 = FAIL.
+@@ -148,6 +151,9 @@ journal block, dirty paths, research wait, the S7 review file and id, ticket iss
+   the blocked reason `ONE_BUY_PER_DAY` and open again on the next session while the basis is still met
+   (`put_off_buys`: only the newest record, complete and of the session just before). A G0/G1 hold day keeps the wait;
+   any other block ends it. Sells are untouched.
++- Card (exit-buy, `card_buy_limit`): a card EXIT takes no buy (`CARD_EXIT_NO_BUY`), a card TRIM takes one up to
++  `trim_target_weight` and none while that size is missing (`CARD_TRIM_SIZE_MISSING`). Such a symbol is no
++  redeployment candidate either (a TRIM with a size stays one).
+ - G0 all previous tickets classified and no open order; G1 data (T1 reconcile OK, state = broker snapshot,
+   S7 of the latest session and not fail-closed, policy thresholds as expected, symbol close and sigma);
+   G2 S7 (E >= 1.9 no buy, E >= 1.85 buy pause, projected E <= 1.55, cap 0.4, policy-registered instrument,
+@@ -160,7 +166,7 @@ journal block, dirty paths, research wait, the S7 review file and id, ticket iss
+ 
+ - Sell gap = held - floor(target weight x S7 equity / reference): S7 reduce target, card EXIT 0, card TRIM
+   target (missing = no ticket). Buy whole target W* = the largest 0.001 grid weight the S7 proposal
+-  evaluation (`new_buy_within_band`) passes; first entry floor(W*/2), held W*.
++  evaluation (`new_buy_within_band`) passes, and at most the size of a card TRIM; first entry floor(W*/2), held W*.
+ - Step r: design section 5 regret table (rows 0, 1/3, 1/2, 1; scenarios = 90th / 10th percentile of the last
+   60 five-session returns, numpy 'linear'); r_max when its worst regret <= 3% of equity, else the minimax step
+   <= r_max. Sell regret includes the redeployment bridge (hold / sell -> cash / sell -> best candidate).
+diff --git a/manage-us-stock-strategy/scripts/auto_core_decide.py b/manage-us-stock-strategy/scripts/auto_core_decide.py
+index ce64b0e..5e69a04 100644
+--- a/manage-us-stock-strategy/scripts/auto_core_decide.py
++++ b/manage-us-stock-strategy/scripts/auto_core_decide.py
+@@ -132,6 +132,21 @@ def put_off_buys(previous_all: list[tuple[str, dict[str, Any] | None]], previous
+     return frozenset(row["symbol"] for row in tickets_module.put_off_rows(newest))
+ 
+ 
++def known_before(previous_all: list[tuple[str, dict[str, Any] | None]], output_directory: Path) -> dict[str, Any]:
++    """exit-buy: what a run that ends before it judges hands on (_settle): the facts already used and the newest alert
++    states. An earlier run of the same day counts too, since this run may replace its file."""
++    runs: list[Any] = [item for _day, item in previous_all]
++    try:
++        runs.append(load_json(Path(output_directory) / DECISION_FILE))
++    except (OSError, ValueError):
++        pass
++    runs = [item for item in runs if isinstance(item, dict)]
++    seen = {fact_id for item in runs if isinstance(item.get("facts_seen"), list)
++            for fact_id in item["facts_seen"] if isinstance(fact_id, str)}
++    states = [item["alert_states"] for item in runs if isinstance(item.get("alert_states"), dict) and item["alert_states"]]
++    return {"facts_seen": sorted(seen), "alert_states": states[-1] if states else {}}
++
++
+ def ledger_carry(previous_all: list[tuple[str, dict[str, Any] | None]]) -> dict[str, Any]:
+     """The re-issue ledger and the unclassified tickets to start from (r2 R2-2): those of the most recent record
+     whose F6 classification ran and stood (f6_ran true), however many records came after it. Its unclassified
+@@ -556,6 +571,7 @@ def decide(*, output_root: Path = AUTO_OUTPUT_ROOT, config_path: Path = core.CON
+         "previous": next((item["growth_engine"] for run_day, item in reversed(previous_all)
+                           if run_day >= oldest and item is not None and item.get("growth_engine") is not None), None),
+         "cell": None, "resolve": resolve_session}
++    carry["known"] = known_before(previous_all, output_directory)
+     try:
+         # 1 configuration, kill switch, provenance, profile alias.
+         config, config_reasons = core.load_config(config_path)
+@@ -893,6 +909,7 @@ def _run(*, decision: dict[str, Any], config: dict[str, Any], mode: str, provena
+     decision["reasons"] = sorted(set(gate0 + gate1))
+     if decision["reasons"]:
+         decision["status"] = "HOLD"
++        decision["facts_seen"] = list(carry["known"]["facts_seen"])  # exit-buy: no ticket used the new facts of today
+     # F9 compare and the streak.
+     block = compare_module.compare(decision, today_record.get("integrated_check_run"), registry["entries"], research_ok)
+     explained, explained_errors = _committed_explained(explained_path, input_committed_check, repo)
+@@ -1433,6 +1450,7 @@ def redeploy_ranking(*, rows: list[dict[str, Any]], checks: dict[str, dict[str,
+     sell circuit is open that day and takes the first remaining one."""
+     ranked = sorted((row["code"] for row in rows
+                      if (checks.get(row["code"]) or {}).get("eligible") and row["code"] in policy_instruments
++                     and tickets_module.card_buy_limit(checks.get(row["code"]))[1] is None  # exit-buy
+                      and all(row["c"][index]["s"] == "ok" for index in REDEPLOY_REQUIRED_CELLS)
+                      and (scenarios.get(row["code"]) or {}).get("status") == "ok"),
+                     key=lambda symbol: (-len(evidence[symbol]["buy"]["strong"]),
+@@ -1521,6 +1539,9 @@ def _settle(decision: dict[str, Any], carry: dict[str, Any]) -> None:
+                         attributed_orders=[dict(entry) for entry in carry["attributed_orders"]],
+                         open_tickets=[dict(ticket) for ticket in carry["open_tickets"]])
+         _engine_carry(decision, carry["engine"])
++        # exit-buy: nothing was judged, so the next run compares with what was known before this one.
++        decision["facts_seen"] = list(carry["known"]["facts_seen"])
++        decision["alert_states"] = decision["alert_states"] or dict(carry["known"]["alert_states"])
+     if decision["status"] != "FAIL":
+         return
+     if decision["tickets"]:
+diff --git a/manage-us-stock-strategy/scripts/auto_core_replay.py b/manage-us-stock-strategy/scripts/auto_core_replay.py
+index 4dadb21..cba2fa8 100644
+--- a/manage-us-stock-strategy/scripts/auto_core_replay.py
++++ b/manage-us-stock-strategy/scripts/auto_core_replay.py
+@@ -117,10 +117,10 @@ def anchor_session(order_day: str, calendar: dict[str, Any]) -> str | None:
+ def oracle(session_result: dict[str, Any], *, holdings: dict[str, int], checks: dict[str, Any],
+            m6_docs: list[tuple[str, str]], earnings: dict[str, Any], calendar_sessions: list[str],
+            evaluation_session: str, policy: dict[str, Any], cash: Decimal | None,
+-           facts: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
++           facts: list[dict[str, Any]] | None = None, put_off: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
+     """Open with every gate passing, computed from the F1 groups, the S7 review, earnings_blackout and the
+     R-REC1 results directly (not through tickets_module.plan or buy_requirements). facts: official facts of
+-    the session (the replay has none)."""
++    the session (the replay has none). put_off: the buys that wait since the session before."""
+     good_news = {fact["symbol"] for fact in facts or [] if fact["direction"] == "+" and fact.get("criterion_a")
+                  and fact["event_session"] == evaluation_session}
+     bad_news = {fact["symbol"] for fact in facts or [] if fact["direction"] == "-"
+@@ -151,8 +151,10 @@ def oracle(session_result: dict[str, Any], *, holdings: dict[str, int], checks:
+             sell_basis = symbol in bad_news or len(minus_hit) >= 2
+             if (symbol in reduce_items or card_exit) and sell_basis and checks[symbol]["eligible"] and not fail_closed:
+                 out.append({"session": evaluation_session, "symbol": symbol, "side": "sell"})
+-        opened = symbol in good_news or len(plus_new) >= 2 or (symbol in adds and basis)
+-        if not opened or symbol not in tickets_module.APPROVED_BUY or symbol not in registered:
++        opened = symbol in good_news or len(plus_new) >= 2 or ((symbol in adds or symbol in put_off) and basis)
++        no_buy = entry.get("card_action") == "EXIT" or (  # exit-buy
++            entry.get("card_action") == "TRIM" and entry.get("trim_target_weight") is None)
++        if not opened or no_buy or symbol not in tickets_module.APPROVED_BUY or symbol not in registered:
+             continue
+         blackout = False if symbol in tickets_module.INDEX_ETFS else earnings_blackout(
+             symbol, earnings, calendar_sessions, buy_session, evaluation_session=evaluation_session,
+@@ -215,7 +217,9 @@ def run_replay(*, start: str, end: str, closes_root: Path, calendar: dict[str, A
+         sessions_out, no_data = [], []
+         snapshots: list[dict[str, Any]] = []
+         activation = None
++        put_off: frozenset[str] = frozenset()  # exit-buy: the buys the session before put off (one buy a day)
+         for session in period:
++            waiting, put_off = put_off, frozenset()
+             bars = _bars_at(raw, actions, session)
+             missing = sorted(symbol for symbol in universe if session not in bars[symbol]["raw"]["sessions"])
+             if missing:
+@@ -254,13 +258,15 @@ def run_replay(*, start: str, end: str, closes_root: Path, calendar: dict[str, A
+                     earnings=earnings, ev3=ev3, seen_fact_ids=set(), policy=policy,
+                     config=config, keys={}, gate0=[], gate1=[], s7_runner=s7_runner,
+                     research={"block": None, "sessions": [item for item in sessions if item <= session], "damage": []},
+-                    input_hashes={})
++                    input_hashes={}, put_off_buys=waiting)
+             except Exception as exc:  # noqa: BLE001 - a replay session must never stop the replay; it is counted
+                 sessions_out.append({"session": session, "status": "EXCEPTION",
+                                      "error": f"{type(exc).__name__}:{str(exc)[:200]}"})
+                 continue
+             should = oracle(result, holdings=holdings, checks=checks, m6_docs=m6_docs, earnings=earnings,
+-                            calendar_sessions=sessions, evaluation_session=session, policy=policy, cash=cash)
++                            calendar_sessions=sessions, evaluation_session=session, policy=policy, cash=cash,
++                            put_off=waiting)
++            put_off = frozenset(row["symbol"] for row in tickets_module.put_off_rows(result["planned"]))
+             sessions_out.append({
+                 "session": session, "status": "OK",
+                 "tickets": [{"symbol": item["ticker"], "side": item["side"], "qty": item["qty"], "price": item["price"],
+diff --git a/manage-us-stock-strategy/scripts/auto_core_tickets.py b/manage-us-stock-strategy/scripts/auto_core_tickets.py
+index 2fb5d6e..9dccc0d 100644
+--- a/manage-us-stock-strategy/scripts/auto_core_tickets.py
++++ b/manage-us-stock-strategy/scripts/auto_core_tickets.py
+@@ -67,6 +67,7 @@ PARKING_ETFS = ("QQQ",)
+ ONE_X_UNREGISTERED = ("PWR", "LITE", "MRVL")
+ ONE_BUY = "ONE_BUY_PER_DAY"  # buy-joint: _one_buy
+ ALLOWED_NO_TICKET = ("DEADBAND", "LOT_ZERO", "CASH_ZERO", "REGRET_ZERO", "G2B_CAP", ONE_BUY)
++CARD_EXIT_NO_BUY = "CARD_EXIT_NO_BUY"  # exit-buy: card_buy_limit
+ AUTHORITY = {"order_authority": False, "quantity_authority": "ORDER_TICKET_HUMAN_ENTRY", "execution_quantity": None}
+ SIDE_NAMES = {"sell": "\ub9e4\ub3c4", "buy": "\ub9e4\uc218"}  # Korean side names in ust21150 slby_tp_nm
+ LOC_TYPE = "Limit On Close"  # ust21150 frgn_trde_tp of a LOC order (measurements 2026-10-10)
+@@ -800,6 +801,18 @@ def plan(ctx: dict[str, Any]) -> dict[str, Any]:
+             "no_action": {"value": no_action, "reasons": top[:5] if no_action else []}}
+ 
+ 
++def card_buy_limit(check: dict[str, Any] | None) -> tuple[Decimal | None, str | None]:
++    """exit-buy: what a symbol's card leaves to a buy: (largest weight or None = no limit, blocked reason or None).
++    EXIT: no buy. TRIM: up to trim_target_weight, the weight its sell goes down to; without that size no buy."""
++    entry = (check or {}).get("entry") or {}
++    action, size = entry.get("card_action"), entry.get("trim_target_weight")
++    if action == "EXIT":
++        return None, CARD_EXIT_NO_BUY
++    if action != "TRIM":
++        return None, None
++    return (None, "CARD_TRIM_SIZE_MISSING") if size is None else (floor_to_step(Decimal(str(size))), None)
++
++
+ def _circuit_inputs(ctx: dict[str, Any]) -> tuple[list[str], dict[str, Any], set[str]]:
+     """The G0/G1 reasons every ticket carries, the S7 reduce items by symbol and the S7 add symbols (plan() and
+     hold_range read them the same way)."""
+@@ -848,6 +861,8 @@ def _plan_buy(ctx: dict[str, Any], row: dict[str, Any], add_symbols: set[str], g
+     held_up = [ONE_BUY] if put_off and global_reasons else []
+     reasons = list(global_reasons) + held_up + research + list(ctx.get("input_block") or []) + \
+         list((ctx["checks"].get(symbol) or {}).get("reasons") or []) + ctx["data_reasons"].get(symbol, [])
++    closed = card_buy_limit(ctx["checks"].get(symbol))[1]  # exit-buy
++    reasons += [closed] if closed else []
+     return _buy_ticket(ctx, symbol, row, evidence, reasons, blocked)
+ 
+ 
+@@ -1159,6 +1174,10 @@ def _buy_ticket(ctx: dict[str, Any], symbol: str, row: dict[str, Any], evidence:
+     if reference is None or sigma is None or ctx["equity"] is None:
+         blocked.append({"symbol": symbol, "side": "buy", "reasons": ["G1_PRICE_OR_SIGMA_MISSING"]})
+         return None
++    # exit-buy: a TRIM card's size is the most a buy may reach (the half of a first entry is taken from it too).
++    limit_weight = card_buy_limit(ctx["checks"].get(symbol))[0]
++    trimmed = limit_weight is not None and limit_weight < target
++    target = limit_weight if trimmed else target
+     held = symbol in ctx["holdings"]
+     if held and symbol not in ctx["weights"]:  # core-failclose: an unknown current weight is not 0
+         blocked.append({"symbol": symbol, "side": "buy", "reasons": ["CURRENT_WEIGHT_MISSING"]})
+@@ -1224,7 +1243,8 @@ def _buy_ticket(ctx: dict[str, Any], symbol: str, row: dict[str, Any], evidence:
+         return None
+     ticket = _common_ticket(ctx, symbol=symbol, side="buy", qty=qty, price_info=price_info, reference=reference,
+                             evidence=evidence, gates=gates, regret={**table, "chosen": fraction_text(step), "why": why},
+-                            key=key, reason=f"\ub9e4\uc218 \uadfc\uac70 {evidence['composition']} \u00b7 S7 \ubaa9\ud45c {target}",
++                            key=key, reason=f"\ub9e4\uc218 \uadfc\uac70 {evidence['composition']} "
++                            + (f"\u00b7 \uce74\ub4dc \uc904\uc774\uae30 \ubaa9\ud45c {target}" if trimmed else f"\u00b7 S7 \ubaa9\ud45c {target}"),
+                             r_text=fraction_text(step))
+     ticket["gap"] = {"source": "S7_TARGET", "target_weight": float(goal), "whole_target": float(target),
+                      "current_weight": float(current), "delta": delta, "first_entry": not held}
+diff --git a/manage-us-stock-strategy/tests/test_auto_core_decide.py b/manage-us-stock-strategy/tests/test_auto_core_decide.py
+index 606b1fa..82cfc8c 100644
+--- a/manage-us-stock-strategy/tests/test_auto_core_decide.py
++++ b/manage-us-stock-strategy/tests/test_auto_core_decide.py
+@@ -1366,7 +1366,7 @@ class RegistryTests(unittest.TestCase):
+                 check = inputs.card_check(symbol, registry, watchlist, held=symbol in ("MVLL", "SOXL", "NBIS"))
+                 self.assertTrue(check["hash_ok"], check["reasons"])
+                 entry = registry["entries"][symbol]
+-                self.assertIsNone(entry["trim_target_weight"])
++                self.assertEqual(entry["trim_target_weight"] is not None, entry["card_action"] == "TRIM")
+                 for item in entry["static_evidence"]:
+                     self.assertNotEqual(item["e1_kind"], "technical")
+ 
+diff --git a/manage-us-stock-strategy/tests/test_auto_core_exit_buy.py b/manage-us-stock-strategy/tests/test_auto_core_exit_buy.py
+new file mode 100644
+index 0000000..b78a61f
+--- /dev/null
++++ b/manage-us-stock-strategy/tests/test_auto_core_exit_buy.py
+@@ -0,0 +1,330 @@
++"""exit-buy: a sell card closes the buy, a trim card limits it; a morning on hold keeps the day's new facts; a later run
++of the day does not make used facts new again.
++
++x01-x17 of docs/claude/exit-buy-builder-prompt.md section 5 (the number is in the test name). Scenario tests call
++evaluate_session on one evaluation session, Chain runs the real decide() on several mornings (test_auto_core_one_buy).
++test_t2rc_exit_buy.py holds the independent check's side. All inputs are synthetic (TEST_ONLY): no network, no Kiwoom,
++nothing of the repository is written.
++"""
++
++from __future__ import annotations
++
++import itertools
++import json
++import sys
++import unittest
++from decimal import Decimal
++from pathlib import Path
++from unittest import mock
++
++TESTS = Path(__file__).resolve().parent
++sys.path.insert(0, str(TESTS))
++
++import test_auto_core_one_buy as one_buy  # noqa: E402  (a module, so its cases are not collected twice)
++import test_auto_core_replay as replay_tests  # noqa: E402
++from validation_common import load_json, validate_instance  # noqa: E402
++
++tk, decide_module, helpers = one_buy.tk, one_buy.decide_module, one_buy.helpers
++replay = replay_tests.replay
++tickets_of, blocked_reasons = one_buy.tickets_of, one_buy.blocked_reasons
++S1, S2, S3, S4, morning_of = one_buy.S1, one_buy.S2, one_buy.S3, one_buy.S4, one_buy.morning_of
++EXIT_REASON, TRIM_REASON = "CARD_EXIT_NO_BUY", "CARD_TRIM_SIZE_MISSING"
++
++
++def carded(scenario, cards):
++    """scenario with these card actions: {symbol: (action, trim size)}."""
++    for symbol, (action, trim) in cards.items():
++        scenario.checks[symbol]["entry"].update(card_action=action, trim_target_weight=trim)
++    return scenario
++
++
++def no_card_rule():
++    """The plan without the card rule (what the base code gives)."""
++    return mock.patch.object(tk, "card_buy_limit", lambda check: (None, None))
++
++
++def sides(result):
++    return [(ticket["ticker"], ticket["side"]) for ticket in result["planned"]["tickets"]]
++
++
++class CardTests(unittest.TestCase):
++    def test_x01_a_sell_card_takes_no_buy_and_leaves_the_day_to_the_next(self):
++        for symbols, card in itertools.product((("DELL",), ("DELL", "MU")), (("EXIT", None), ("EXIT", 0.05), ("TRIM", None))):
++            reason = EXIT_REASON if card[0] == "EXIT" else TRIM_REASON
++            for holdings in ({"SOXL": 60, "MU": 5, "DELL": 3}, {"SOXL": 60, "MU": 5}):
++                with self.subTest(symbols=symbols, card=card, holdings=holdings):
++                    make = lambda: carded(one_buy.buys_scenario(symbols, holdings=dict(holdings)), {"DELL": card})  # noqa: E731,B023
++                    with no_card_rule():
++                        base = one_buy.run(make())
++                    self.assertEqual(sides(base), [("DELL", "buy")])            # the fault this closes
++                    result = one_buy.run(make())
++                    self.assertEqual(sides(result), [("MU", "buy")] if "MU" in symbols else [])
++                    self.assertEqual(blocked_reasons(result, "DELL", "buy"), [reason])
++                    self.assertEqual(result["planned"]["candidates"], base["planned"]["candidates"])
++                    self.assertNotIn(reason, tk.ALLOWED_NO_TICKET)
++
++    def test_x02_a_trim_card_lets_a_buy_reach_its_size_only(self):
++        for trim in (0.05, 0.0505):
++            with self.subTest(trim=trim):
++                make = lambda: carded(one_buy.buys_scenario(("DELL",), cash="60000"), {"DELL": ("TRIM", trim)})  # noqa: E731,B023
++                with no_card_rule():
++                    before = tickets_of(one_buy.run(make()), "DELL", "buy")[0]
++                result = one_buy.run(make())
++                ticket = tickets_of(result, "DELL", "buy")[0]
++                self.assertGreater(before["gap"]["whole_target"], 0.05)
++                self.assertEqual((ticket["gap"]["whole_target"], ticket["gap"]["target_weight"]), (0.05, 0.05))
++                self.assertLess(ticket["qty"], before["qty"])
++                self.assertIn("카드 줄이기 목표 0.05", ticket["reason"])
++                self.assertNotIn("S7 목표", ticket["reason"])
++                self.assertEqual(validate_instance(ticket, one_buy.tickets_tests.TICKET_SCHEMA), [])
++                weight = ticket["gap"]["current_weight"] / 3 * (3 + ticket["qty"])       # 3 shares are held
++                self.assertTrue(0.04 < weight <= 0.05, weight)
++
++    def test_x03_a_first_buy_under_a_trim_card_is_half_of_its_size(self):
++        scenario = carded(one_buy.buys_scenario(("DELL",), holdings={"SOXL": 60}, cash="60000"), {"DELL": ("TRIM", 0.08)})
++        ticket = tickets_of(one_buy.run(scenario), "DELL", "buy")[0]
++        self.assertTrue(ticket["gap"]["first_entry"])
++        self.assertEqual((ticket["gap"]["whole_target"], ticket["gap"]["target_weight"]), (0.08, 0.04))
++
++    def test_x04_at_or_above_the_size_there_is_no_buy(self):
++        for trim in (0.01, 0.02):
++            with self.subTest(trim=trim):
++                result = one_buy.run(carded(one_buy.buys_scenario(("DELL",), holdings={"SOXL": 60, "DELL": 12}),
++                                            {"DELL": ("TRIM", trim)}))
++                self.assertEqual(sides(result), [])
++                self.assertEqual(blocked_reasons(result, "DELL", "buy"), ["LOT_ZERO"])
++
++    def test_x05_a_size_above_the_s7_target_changes_nothing(self):
++        make = lambda: carded(one_buy.buys_scenario(("DELL",)), {"DELL": ("TRIM", 0.9)})  # noqa: E731
++        with no_card_rule():
++            base = one_buy.run(make())
++        self.assertEqual(json.dumps(one_buy.run(make())["planned"], default=str), json.dumps(base["planned"], default=str))
++
++    def test_x06_every_other_card_is_as_before(self):
++        for action in ("ADD", "HOLD", "WATCH", None):
++            for trim in (None, 0.01):
++                with self.subTest(action=action, trim=trim):
++                    make = lambda: carded(one_buy.buys_scenario(), {"DELL": (action, trim), "MU": (action, trim)})  # noqa: E731,B023
++                    with no_card_rule():
++                        base = one_buy.run(make(), hold_range=action is None)
++                    result = one_buy.run(make(), hold_range=action is None)
++                    self.assertEqual(json.dumps(result["planned"], default=str), json.dumps(base["planned"], default=str))
++        self.assertEqual(tk.card_buy_limit(None), (None, None))
++        self.assertEqual(tk.card_buy_limit({"entry": None}), (None, None))
++
++    def grid(self):
++        soxx = helpers.zigzag(len(one_buy.DAYS) - 1, 500, 2.0, 0.3) + [470.0]
++        falling = one_buy.tickets_tests.falling_soxl()
++        for card, shares, cash, drop, weak in itertools.product(
++                (("EXIT", None), ("TRIM", 0.02), ("TRIM", 0.1), ("TRIM", None)),
++                (0, 10, 20), ("300", "20000"), (False, True), (False, True)):
++            holdings = {"SOXL": 40, **({"DELL": shares} if shares else {})}
++            scenario = one_buy.buys_scenario(("DELL", "MU"), holdings=holdings, cash=cash)
++            if weak:
++                fact = scenario.facts[0]
++                scenario.facts.append({**fact, "fact_id": "DELL-BAD", "symbol": "DELL", "direction": "-", "kind": "guidance"})
++            if drop:
++                scenario.bars["SOXX"] = helpers.bars("SOXX", one_buy.DAYS, soxx)
++                scenario.bars["DELL"] = helpers.bars("DELL", one_buy.DAYS, [value * 3 for value in falling])
++            yield (card, shares, cash, drop, weak), lambda: carded(scenario, {"DELL": card})  # noqa: B023
++
++    def test_x07_no_symbol_is_sold_and_bought_the_same_day(self):
++        both = {True: 0, False: 0}
++        sold = 0
++        for name, make in self.grid():
++            scenario = make()
++            result = one_buy.run(scenario)
++            with no_card_rule():
++                base = one_buy.run(scenario)
++            for rule, planned in ((True, result), (False, base)):
++                seen = [side for symbol, side in sides(planned) if symbol == "DELL"]
++                both[rule] += sorted(seen) == ["buy", "sell"]
++            sold += ("DELL", "sell") in sides(result)
++            self.assertEqual(json.dumps(tickets_of(result, side="sell"), default=str),
++                             json.dumps(tickets_of(base, side="sell"), default=str), name)   # the sells are as before
++        self.assertEqual(both[True], 0)
++        self.assertGreater(both[False], 0)      # the grid does show the fault without the rule
++        self.assertGreater(sold, 0)
++
++    def test_x08_a_closed_card_is_no_place_for_the_sale_money(self):
++        cells = [{"s": "ok"}] * 8
++        rows = [{"code": code, "c": cells} for code in ("DELL", "MU", "PWR")]
++        entries = {"DELL": ("EXIT", None), "MU": ("TRIM", 0.05), "PWR": ("TRIM", None)}
++        plain = {code: {"eligible": True, "entry": helpers.entry(code)} for code in entries}
++        cards = {code: {"eligible": True, "entry": helpers.entry(code, action=action, trim=trim)}
++                 for code, (action, trim) in entries.items()}
++        evidence = {code: {"buy": {"strong": [], "weak_kinds": []}} for code in entries}
++
++        def ranking(checks):
++            out = decide_module.redeploy_ranking(rows=rows, checks=checks, evidence=evidence,
++                                                 policy_instruments=set(entries),
++                                                 scenarios={code: {"status": "ok", "up": 0.1, "down": -0.1} for code in entries})
++            return [item["symbol"] for item in out]
++        self.assertEqual(sorted(ranking(plain)), ["DELL", "MU", "PWR"])
++        self.assertEqual(ranking(cards), ["MU"])
++
++
++class SeveralMorningsTests(one_buy.ChainCase):
++    """The new facts and the alert states of a morning that ended before its judgment."""
++
++    def facts_of(self, session, *codes):
++        return {f"{code}-{session}-{index}" for index, code in enumerate(codes)}
++
++    def hold(self, chain, name):
++        """The morning after S1, with a new fact of MU that no other record holds."""
++        day = {"day": morning_of(S2), "session": S2, "facts": ("MU",)}
++        if name == "G1":
++            return chain.morning(**day, before=one_buy.other_state(chain))
++        if name == "T1 missing":
++            return chain.morning(**day, before=lambda folder: (folder / "result.json").unlink())
++        with mock.patch.object(decide_module, "evaluate_session", side_effect=RuntimeError("TEST_ONLY")):
++            return chain.morning(**day)
++
++    STOPS = {"G1": "HOLD", "T1 missing": "HOLD"}
++
++    def chain_with_one_day(self):
++        chain = self.chain()
++        first = chain.morning(morning_of(S1), session=S1, facts=("DELL",))
++        self.assertEqual((first["status"], one_buy.bought(first)), ("OK", ["DELL"]), first["reasons"])
++        self.assertEqual(set(first["facts_seen"]), self.facts_of(S1, "DELL"))
++        self.assertTrue(first["alert_states"])
++        return chain, first
++
++    def test_x09_the_fact_of_a_stopped_morning_opens_the_buy_the_next_day(self):
++        for name, status in self.STOPS.items():
++            with self.subTest(name):
++                chain, first = self.chain_with_one_day()
++                stopped = self.hold(chain, name)
++                self.assertEqual((stopped["status"], stopped["tickets"]), (status, []), stopped["reasons"])
++                self.assertEqual(stopped["facts_seen"], first["facts_seen"])
++                third = chain.morning(morning_of(S3), session=S3)
++                self.assertEqual((third["status"], one_buy.bought(third)), ("OK", ["MU"]), (third["reasons"], third["blocked"]))
++                self.assertEqual(set(third["facts_seen"]), self.facts_of(S1, "DELL") | self.facts_of(S2, "MU"))
++                fourth = chain.morning(morning_of(S4), session=S4)
++                self.assertEqual(one_buy.opened(fourth), [])                # used once
++
++    def test_x10_a_fact_older_than_one_session_does_not_come_back(self):
++        chain, _first = self.chain_with_one_day()
++        self.hold(chain, "G1")
++        chain.morning(morning_of(S3), session=S3, before=one_buy.other_state(chain))
++        fourth = chain.morning(morning_of(S4), session=S4)
++        self.assertEqual((fourth["status"], one_buy.opened(fourth)), ("OK", []), fourth["reasons"])
++
++    def test_x11_a_judged_morning_uses_its_facts_up(self):
++        chain, _first = self.chain_with_one_day()
++        second = chain.morning(morning_of(S2), session=S2, facts=("MU",), input_block=(decide_module.ENGINE_PAUSE,))
++        self.assertEqual((second["status"], one_buy.bought(second)), ("OK", []))
++        self.assertTrue(self.facts_of(S2, "MU") <= set(second["facts_seen"]))
++        self.assertEqual(one_buy.opened(chain.morning(morning_of(S3), session=S3)), [])
++
++    def test_x12_the_alert_states_pass_over_a_stopped_morning(self):
++        chain, first = self.chain_with_one_day()
++        quiet = self.hold(chain, "T1 missing")
++        self.assertEqual(quiet["alert_states"], first["alert_states"])
++        third = chain.morning(morning_of(S3), session=S3)
++        other = self.chain()
++        other.morning(morning_of(S1), session=S1, facts=("DELL",))
++        same = other.morning(morning_of(S3), session=S3)
++        self.assertEqual(third["alert_states"], same["alert_states"])
++        self.assertEqual([alert["code"] for alert in third["alerts"]], [alert["code"] for alert in same["alerts"]
++                                                                          if alert["code"] != "11"])     # "11": no run on that day
++        held = self.hold(self.chain_with_one_day()[0], "G1")                 # a judged HOLD writes its own states
++        self.assertIn("2:RREC", held["alert_states"])
++
++    def test_x17_the_same_day_twice_judges_the_same(self):
++        chain, _first = self.chain_with_one_day()
++        self.hold(chain, "T1 missing")
++        runs = [chain.morning(morning_of(S3), session=S3) for _run in range(3)]     # the fact is of the session before
++        for run in runs:
++            self.assertEqual((one_buy.bought(run), run["facts_seen"]), (["MU"], runs[0]["facts_seen"]), run["blocked"])
++
++
++class LaterRunTests(one_buy.ChainCase):
++    """A second decide run on the same KST day, which replaces the first one's file."""
++
++    def later_run(self, chain, name):
++        day = {"day": morning_of(S1), "session": S1, "facts": ("DELL",)}
++        if name == "error":
++            with mock.patch.object(chain, "exposure_runner", side_effect=RuntimeError("TEST_ONLY")):
++                return chain.morning(**day)
++        if name == "G1":
++            return chain.morning(**day, before=one_buy.other_state(chain))
++        return chain.morning(**day, before=lambda folder: (folder / "result.json").unlink())
++
++    def test_x13_the_facts_the_first_run_used_stay_used(self):
++        for mode, name, status in (("compare", "T1 missing", "HOLD"), ("compare", "G1", "HOLD"), ("compare", "error", "FAIL"),
++                                   ("apply", "T1 missing", "HOLD"), ("apply", "error", "FAIL")):
++            with self.subTest(mode=mode, name=name):
++                chain = self.chain(decision_mode=mode)
++                first = chain.morning(morning_of(S1), session=S1, facts=("DELL",))
++                self.assertEqual(one_buy.bought(first), ["DELL"])
++                for again in (name, name, "T1 missing"):        # a third and a fourth run read the second one's file
++                    self.later_run(chain, again)
++                    written = load_json(chain.output / morning_of(S1) / "decision.json")
++                    self.assertEqual((written["status"], written["tickets"]), (status if again == name else "HOLD", []))
++                    self.assertEqual(written["facts_seen"], first["facts_seen"])
++                    self.assertEqual(written["alert_states"].keys(), first["alert_states"].keys())
++                self.assertEqual(one_buy.opened(chain.morning(morning_of(S2), session=S2)), [])
++
++    def test_x14_only_sound_values_of_earlier_records_are_handed_on(self):
++        chain = self.chain()
++        folder = chain.output / morning_of(S1)
++        folder.mkdir(exist_ok=True)
++        good = {"facts_seen": ["A"], "alert_states": {"1": "x"}}
++        damaged = [None, [], {"facts_seen": "BC", "alert_states": "y"}, {"facts_seen": ["D", 3, {}], "alert_states": {}}]
++        runs = [("2026-01-01", good), *(("2026-01-02", item) for item in damaged)]
++        for text, facts, states in (("{", ["A", "D"], {"1": "x"}), ("[]", ["A", "D"], {"1": "x"}),
++                                    (json.dumps({"facts_seen": ["E"], "alert_states": {}}), ["A", "D", "E"], {"1": "x"}),
++                                    (json.dumps({**good, "facts_seen": ["E"], "alert_states": {"1": "z"}}), ["A", "D", "E"], {"1": "z"})):
++            with self.subTest(text=text):
++                (folder / "decision.json").write_text(text, encoding="utf-8")
++                self.assertEqual(decide_module.known_before(runs, folder), {"facts_seen": facts, "alert_states": states})
++
++
++class ReplayTests(replay_tests.OracleTests):
++    """The replay's own expectation of the day's buys."""
++
++    test_oracle_and_ticket_path_agree_on_an_open_buy = None     # they run in test_auto_core_replay
++    test_oracle_closed_without_new_evidence = None
++    test_oracle_is_a_different_code_path = None
++
++    def test_x15_the_replay_expects_no_buy_of_a_closed_card(self):
++        for card, expected in ((("EXIT", None), []), (("TRIM", None), []), (("TRIM", 0.05), ["MU"]), (("HOLD", None), ["MU"])):
++            with self.subTest(card=card):
++                result, should = self.oracle_for(carded(one_buy.tickets_tests.Scenario(), {"MU": card}))
++                self.assertEqual([item["symbol"] for item in should if item["side"] == "buy"], expected)
++                self.assertEqual([symbol for symbol, side in sides(result) if side == "buy"], expected)
++
++    def test_x16_the_buys_one_session_put_off_open_the_next_one_in_the_replay(self):
++        days = one_buy.DAYS[-4:]
++        rows = [[{"symbol": "MU", "side": "buy", "reasons": [one_buy.ONE_BUY]}], [], None, []]     # None: an exception
++        seen = []
++
++        def session_of(**kwargs):
++            seen.append(set(kwargs["put_off_buys"]))
++            blocked = rows[len(seen) - 1]
++            if blocked is None:
++                raise RuntimeError("TEST_ONLY")
++            return {"planned": {"tickets": [], "blocked": blocked, "candidates": [], "no_action": {"value": True, "reasons": []}},
++                    "gate1": [], "s7": {}}
++
++        calls = []
++        bars = {"status": "OK", "sessions": {day: {"close": Decimal(100)} for day in days}, "errors": [], "continuity_gaps": []}
++        with mock.patch.object(replay, "daily_bars", lambda *args, **kwargs: bars), \
++                mock.patch.object(replay, "_bars_at", lambda raw, actions, session: {code: {"status": "OK", "raw": bars} for code in raw}), \
++                mock.patch.object(replay.inputs, "card_check", lambda *args, **kwargs: {}), \
++                mock.patch.object(replay.decide_module, "evaluate_session", session_of), \
++                mock.patch.object(replay, "oracle", lambda result, **kwargs: calls.append(set(kwargs["put_off"])) or []), \
++                mock.patch.object(replay, "_judge", lambda results, *args: results):
++            out = replay.run_replay(
++                start=days[0], end=days[-1], closes_root=Path("TEST_ONLY"), calendar=helpers.calendar(one_buy.tickets_tests.CALENDAR_DAYS),
++                policy={}, corporate={}, registry={"entries": {}}, watchlist={"members": {"MU": {"sector": "TEST_ONLY"}}}, m6_docs=[],
++                measurements={"earnings_announcements_sec": {"records": []}, replay.ANCHOR_KEY: {"rows": []}}, recovery_text="",
++                config={}, portfolios={"P": {"holdings": {"SOXL": 1}, "cash": Decimal(100)}})
++        self.assertEqual([row["status"] for row in out["P"]["sessions"]], ["OK", "OK", "EXCEPTION", "OK"])
++        self.assertEqual(seen, [set(), {"MU"}, set(), set()])
++        self.assertEqual(calls, [set(), {"MU"}, set()])                     # the replay's own expectation reads the same
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/manage-us-stock-strategy/tests/test_t2rc_exit_buy.py b/manage-us-stock-strategy/tests/test_t2rc_exit_buy.py
+new file mode 100644
+index 0000000..55f53ac
+--- /dev/null
++++ b/manage-us-stock-strategy/tests/test_t2rc_exit_buy.py
+@@ -0,0 +1,283 @@
++"""exit-buy: the independent check (docs/claude/t2rc-oracle.py) computes the card rule itself and reads the facts that only an
++earlier record holds. p01-p12 of docs/claude/exit-buy-builder-prompt.md section 5 (the number is in the test name).
++
++Folders and chains are those of test_t2rc_one_buy and test_auto_core_one_buy (real calendar, synthetic prices, cards and
++account - TEST_ONLY). The repository's workspace/outputs is neither read nor written.
++"""
++
++from __future__ import annotations
++
++import shutil
++import sys
++import unittest
++from pathlib import Path
++from types import SimpleNamespace
++from unittest import mock
++
++TESTS = Path(__file__).resolve().parent
++sys.path.insert(0, str(TESTS))
++
++import test_auto_core_exit_buy as exit_buy  # noqa: E402  (modules, so their cases are not collected twice)
++import test_growth_engine_oracle as engine_oracle  # noqa: E402
++import test_t2rc_one_buy as one_buy  # noqa: E402
++from test_auto_core_decide import EMPTY_JOURNAL, LAST, RUN_DAY  # noqa: E402
++from validation_common import load_json, write_json  # noqa: E402
++
++chains, tk, ONE_BUY = one_buy.chains, one_buy.tk, one_buy.ONE_BUY
++verdict, buys = one_buy.verdict, one_buy.buys
++
++
++def leaks_of(result):
++    return [(leak["symbol"], leak["side"]) for leak in result["ticket_leaks"]]
++
++
++class ExitBuyCase(one_buy.OneBuyCase):
++    def cards(self, env, **cards):
++        """{symbol: (action, trim size)} written into the folder's registry."""
++        registry = load_json(env.registry)
++        for symbol, (action, trim) in cards.items():
++            registry["symbols"][symbol].update(card_action=action, trim_target_weight=trim)
++        write_json(env.registry, registry)
++
++    def fresh(self, env):
++        """The folder as before its decide run (no decision, no S7 review, an empty journal)."""
++        (env.day_dir / "decision.json").unlink()
++        shutil.rmtree(env.day_dir / "s7")
++        write_json(env.journal, EMPTY_JOURNAL)
++
++    def matched(self, env):
++        result = self.check(env)
++        self.assertEqual((result["verdict"], result["ticket_leaks"]), ("MATCH", []), verdict(result))
++        self.assertTrue(all(item["match"] for item in result["tickets"]), verdict(result))
++        return result
++
++
++class CardTests(ExitBuyCase):
++    CLOSED = (("EXIT", None), ("TRIM", None))
++
++    def test_p01_a_closed_card_is_no_missing_ticket(self):
++        for card in self.CLOSED:
++            with self.subTest(card=card):
++                env = self.folder()
++                self.cards(env, DELL=card)
++                decision = self.decide(env)
++                self.assertEqual(buys(decision), ["MU"], decision["blocked"])
++                self.matched(env)
++
++    def test_p02_a_buy_of_a_closed_card_is_a_mismatch(self):
++        for card in self.CLOSED:
++            with self.subTest(card=card):
++                env = self.folder()
++                self.cards(env, DELL=card)
++                with exit_buy.no_card_rule():
++                    self.assertEqual(buys(self.decide(env)), ["DELL"])
++                result = self.check(env)
++                self.assertEqual(result["verdict"], "MISMATCH", verdict(result))
++                self.assertEqual({item["ticker"]: item["match"] for item in result["tickets"]}, {"SOXL": True, "DELL": False})
++                self.assertEqual(leaks_of(result), [("MU", "buy")])     # the buy that belongs there
++
++    def test_p03_a_trim_card_gives_the_same_quantity_on_both_sides(self):
++        for holdings, trim, bought in (({"SOXL": 40}, 0.08, True), ({"SOXL": 40, "DELL": 3}, 0.0805, True),
++                                       ({"SOXL": 40, "DELL": 12}, 0.03, False)):
++            with self.subTest(holdings=holdings, trim=trim):
++                env = self.folder("DELL", holdings=holdings)
++                self.cards(env, DELL=("TRIM", trim))
++                decision = self.decide(env)
++                self.assertEqual(buys(decision), ["DELL"] if bought else [], decision["blocked"])
++                self.matched(env)
++                if not bought:
++                    continue
++                self.fresh(env)
++                with exit_buy.no_card_rule():
++                    self.assertGreater(self.decide(env)["tickets"][-1]["qty"], decision["tickets"][-1]["qty"])
++                self.assertEqual(self.check(env)["verdict"], "MISMATCH")
++
++    def test_p04_the_sale_money_goes_to_the_same_open_card(self):
++        """The sell is sized with the first redeployment candidate: both sides leave a closed card out."""
++        real, seen = chains.decide_module.redeploy_ranking, []
++
++        def spy(**kwargs):
++            seen.append([item["symbol"] for item in real(**kwargs)])
++            return real(**kwargs)
++
++        for card, expected in ((("HOLD", None), ["DELL", "MU"]), (("EXIT", None), ["MU"]), (("TRIM", None), ["MU"]),
++                               (("TRIM", 0.05), ["DELL", "MU"])):
++            with self.subTest(card=card):
++                env = self.folder()
++                self.cards(env, DELL=card)
++                with mock.patch.object(chains.decide_module, "redeploy_ranking", spy), \
++                        mock.patch.object(self.oracle, "redeploy_candidates", wraps=self.oracle.redeploy_candidates) as mine:
++                    self.decide(env)
++                    self.matched(env)
++                    env_of, sold = mine.call_args.args
++                self.assertEqual([code for code in seen[-1] if code != "SOXL"], expected)
++                self.assertEqual([item["symbol"] for item in self.oracle.redeploy_candidates(env_of, sold)[0]], expected)
++
++    def test_p05_the_first_buy_is_not_the_first_code(self):
++        env = self.folder()
++        registry = load_json(env.registry)
++        registry["symbols"]["MU"]["static_evidence"] = chains.static("MU", 2)
++        write_json(env.registry, registry)
++        self.assertEqual(buys(self.decide(env)), ["MU"])
++        self.matched(env)
++        self.fresh(env)
++        with mock.patch.object(tk, "buy_rank", lambda evidence, symbol: symbol):
++            self.assertEqual(buys(self.decide(env)), ["DELL"])
++        result = self.check(env)
++        self.assertEqual((result["verdict"], leaks_of(result)), ("MISMATCH", [("MU", "buy")]), verdict(result))
++
++    def test_p06_buys_are_counted_by_number_and_symbol(self):
++        ticket = {"ticket_id": "T-1", "ticker": "DELL", "side": "buy"}
++        order = {"id": "T-1", "ticker": "DELL", "side": "buy"}
++        count = lambda tickets, orders: len(self.oracle.buys_shown({"tickets": tickets, "dashboard": {"orders": orders}}))  # noqa: E731
++        self.assertEqual(count([ticket], [order]), 1)                       # the same buy on both lists
++        self.assertEqual(count([ticket, {**ticket, "ticker": "MU"}], []), 2)
++        self.assertEqual(count([ticket], [{**order, "ticker": "MU"}]), 2)
++        self.assertEqual(count([{**ticket, "side": "sell"}], []), 0)
++
++
++class EarlierFactTests(ExitBuyCase):
++    """A fact that only the record of a stopped morning holds."""
++
++    def two_days(self, *, stopped=True, extra=(), late=False):
++        """Yesterday's run (evaluated the session before LAST) with a record of its own; no fact in today's record."""
++        env = self.folder()
++        self.day_after(env, self.decide(env))
++        previous_day = one_buy.PREVIOUS_RUN
++        decision = load_json(env.output / previous_day / "decision.json")
++        session = decision["evaluation_session"]
++        today = load_json(env.research_root / RUN_DAY / "research-record.json")
++        self.assertEqual(today["official_facts"], [])
++        env.write_good_news()
++        fact = load_json(env.research_root / RUN_DAY / "research-record.json")["official_facts"][0]
++        write_json(env.research_root / RUN_DAY / "research-record.json", today)
++        facts = [{**fact, "fact_id": f"{code}-EARLY", "symbol": code, "event_session": session,
++                  "announced_at": f"{session}T16:30:00-04:00"} for code in ("DELL", *extra)]
++        folder = env.research_root / previous_day
++        folder.mkdir(exist_ok=True)
++        written = today["written_at"] if late else f"{previous_day}T07:00:00+09:00"
++        write_json(folder / "research-record.json", {**today, "record_day_kst": previous_day, "evaluation_session": session,
++                                                     "written_at": written, "official_facts": facts})
++        decision.update(blocked=[], facts_seen=[] if stopped else [item["fact_id"] for item in facts])
++        if stopped:
++            decision.update(status="HOLD", reasons=["G1_STATE_NOT_EQUAL_BROKER"])
++        write_json(env.output / previous_day / "decision.json", decision)
++        return env
++
++    def test_p07_the_fact_of_a_stopped_morning_opens_the_buy_on_both_sides(self):
++        for late in (False, True):          # late: written after yesterday's run (the core did not have it then)
++            with self.subTest(late=late):
++                env = self.two_days(late=late)
++                decision = self.decide(env)
++                self.assertEqual(buys(decision), ["DELL"], decision["blocked"])
++                self.assertIn("DELL-EARLY", self.matched(env)["facts"]["valid"])
++                with mock.patch.object(self.oracle, "facts_missed", lambda *args: []):     # the check as it was
++                    self.assertEqual(self.check(env)["verdict"], "MISMATCH")
++
++    def test_p08_a_fact_the_last_decision_used_stays_used(self):
++        for replaced in (False, True):      # True: a later run of that day stopped and replaced the file of the one that judged
++            with self.subTest(replaced=replaced):
++                env = self.two_days(stopped=False)
++                if replaced:
++                    path = env.output / one_buy.PREVIOUS_RUN / "decision.json"
++                    write_json(path, {**load_json(path), "status": "HOLD", "reasons": ["T1_RESULT_MISSING"], "f6_ran": False})
++                self.assertEqual(buys(self.decide(env)), [])
++                self.assertNotIn("DELL-EARLY", self.matched(env)["facts"]["valid"])
++
++    def test_p09_two_records_of_one_session_and_the_first_version_of_a_fact(self):
++        env = self.two_days(extra=("MU",))
++        first = load_json(env.research_root / one_buy.PREVIOUS_RUN / "research-record.json")
++        day = "2026-10-08"                      # an earlier KST day whose record names the same session
++        (env.research_root / day).mkdir(exist_ok=True)
++        dell, mu = first["official_facts"]
++        write_json(env.research_root / day / "research-record.json", {
++            **first, "record_day_kst": day, "official_facts": [{**dell, "criterion_a": False}]})
++        write_json(env.research_root / one_buy.PREVIOUS_RUN / "research-record.json", {**first, "official_facts": [dell, mu]})
++        decision = self.decide(env)
++        self.assertEqual(buys(decision), ["MU"], decision["blocked"])       # the first version of the DELL fact counts
++        self.matched(env)
++
++    def test_p09b_a_fact_of_the_session_itself_in_an_earlier_record(self):
++        """A holiday: the morning before evaluated the same session and stopped; today's record does not repeat the fact."""
++        env = self.two_days()
++        path = env.research_root / one_buy.PREVIOUS_RUN / "research-record.json"
++        record = load_json(path)
++        today = load_json(env.research_root / RUN_DAY / "research-record.json")
++        fact = {**record["official_facts"][0], "event_session": LAST, "announced_at": f"{LAST}T16:30:00-04:00"}
++        write_json(path, {**record, "evaluation_session": LAST, "written_at": today["written_at"], "official_facts": [fact]})
++        self.assertEqual(buys(self.decide(env)), ["DELL"])
++        self.matched(env)
++
++
++class WaitTests(chains.ChainCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.oracle = engine_oracle.load_oracle()
++
++    def both(self, chain, session, expected):
++        following = dict(zip(chain.calendar, chain.calendar[1:]))
++        newest = [day for day in sorted(path.parent.name for path in chain.output.glob("*/decision.json"))
++                  if day < chains.morning_of(session)][-1]
++        previous = load_json(chain.output / newest / "decision.json")
++        mine = self.oracle.put_off_buys(previous, SimpleNamespace(next_session=following.get), session)
++        self.assertEqual((chain.waiting(session), mine), (expected, expected))
++
++    def test_p10_only_the_newest_decision_can_make_a_buy_wait(self):
++        chain = self.chain()
++        self.first(chain)                                                   # MU waits in the first decision
++        second = chain.morning(chains.morning_of(chains.S2), session=chains.S2, input_block=("TEST_ONLY",))
++        self.assertEqual(chains.reasons_of(second, "MU"), ["TEST_ONLY"])
++        self.both(chain, chains.S2, {"MU"})
++        self.both(chain, chains.S3, set())
++
++    def test_p11_a_sell_row_with_the_same_word_makes_nothing_wait(self):
++        chain = self.chain()
++        self.first(chain)
++        chain.edit(chains.morning_of(chains.S1), lambda item: item.update(
++            blocked=[{"symbol": "SOXL", "side": "sell", "reasons": [ONE_BUY]}, {"symbol": "MU", "side": "sell", "reasons": [ONE_BUY]}]))
++        self.both(chain, chains.S2, set())
++
++    def test_p11b_a_waiting_buy_whose_card_now_says_sell_does_not_come(self):
++        chain = self.chain()
++        self.first(chain)
++        registry = load_json(chain.registry)
++        registry["symbols"]["MU"]["card_action"] = "EXIT"
++        write_json(chain.registry, registry)
++        second = chain.morning(chains.morning_of(chains.S2), session=chains.S2)
++        self.assertEqual((second["status"], chains.bought(second)), ("OK", []), second["reasons"])
++        self.assertEqual(chains.reasons_of(second, "MU"), [exit_buy.EXIT_REASON])
++        self.both(chain, chains.S3, set())
++
++
++class ReplayTests(ExitBuyCase):
++    """The replay passes the buys one session put off to the next one, and so does the check of a replay."""
++
++    SESSIONS = ("2026-10-07", "2026-10-08", "2026-10-09")
++
++    def test_p12_the_check_of_a_replay_carries_the_waiting_buys(self):
++        env = self.folder()
++        folder = env.root / "workspace/outputs/regular-session-closes"
++        write_json(folder / "corporate-actions.json", {"actions": []})
++        row = {"symbol": "MU", "side": "buy", "reasons": [ONE_BUY]}
++        sessions = [{"session": day, "status": status, "candidates": [], "blocked": [row], "E": 1.0}
++                    for day, status in zip(self.SESSIONS, ("OK", "OK", "EXCEPTION"))]
++        write_json(env.root / "replay.json", {"period": {"end": LAST}, "portfolios": {
++            "P": {"holdings": {"SOXL": 40}, "cash": 1000.0, "sessions": sessions}}})
++        seen = []
++
++        def circuit(ctx, day, *args, put_off=frozenset(), **kwargs):
++            seen.append((day, set(put_off)))
++            return [], {}
++
++        context = SimpleNamespace(ser={"SOXL": SimpleNamespace(raw_c=[], index={})})
++        with mock.patch.object(self.oracle, "circuit_for_session", circuit), \
++                mock.patch.object(self.oracle, "Context", lambda *args: context), \
++                mock.patch.object(self.oracle, "compute_V", lambda *args: (None, None)), \
++                mock.patch.object(self.oracle, "finish", lambda res, args: res):
++            args = SimpleNamespace(repo=str(env.root), replay_json=str(env.root / "replay.json"), out=None)
++            self.assertEqual(self.oracle.cmd_replay(args)["verdict"], "REPRODUCED")
++        self.assertEqual(seen, [("2026-10-07", set()), ("2026-10-08", {"MU"}), ("2026-10-09", {"MU"})])
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/manage-us-stock-strategy/tests/test_t2rc_isolate.py b/manage-us-stock-strategy/tests/test_t2rc_isolate.py
+index a87e9a8..7ae9fc7 100644
+--- a/manage-us-stock-strategy/tests/test_t2rc_isolate.py
++++ b/manage-us-stock-strategy/tests/test_t2rc_isolate.py
+@@ -232,7 +232,7 @@ class CmdCheckWiringTest(unittest.TestCase):
+ 
+     def test_replay_call_unchanged(self):
+         src = inspect.getsource(load_oracle().cmd_replay)
+-        self.assertIn("circuit_for_session(ctx, d, set(hold), set(members), reg, wm, [], s7_add, s7_reduce, mult_of)", src)
++        self.assertIn("circuit_for_session(ctx, d, set(hold), set(members), reg, wm, [], s7_add, s7_reduce, mult_of,", src)
+         self.assertNotIn("isolated", src)
+ 
+ 
