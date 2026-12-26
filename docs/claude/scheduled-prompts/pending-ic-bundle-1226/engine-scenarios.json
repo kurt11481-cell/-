@@ -1,0 +1,492 @@
+{
+ "1 엔진 칸 없음": {
+  "메모": "",
+  "이번_기준_세션": "2027-01-08",
+  "S7": {
+   "evaluation_session": "2027-01-08",
+   "exposure": {
+    "status": "VERIFIED",
+    "nominal": 0.904,
+    "effective": 1.29
+   },
+   "single_stock_cap": {
+    "breaches": []
+   },
+   "pauses": {
+    "new_buy_recommendations": {
+     "paused": false
+    },
+    "add_recommendations": {
+     "paused": false
+    }
+   },
+   "positions": [
+    {
+     "symbol": "BE",
+     "registered": true,
+     "nominal_multiplier": 1.0,
+     "weight": 0.36,
+     "nominal_contribution": 0.36
+    },
+    {
+     "symbol": "LITE",
+     "registered": true,
+     "nominal_multiplier": 1.0,
+     "weight": 0.34,
+     "nominal_contribution": 0.34
+    },
+    {
+     "symbol": "SOXL",
+     "registered": true,
+     "nominal_multiplier": 3.0,
+     "weight": 0.068,
+     "nominal_contribution": 0.204
+    }
+   ]
+  },
+  "현금_비중": 0.23,
+  "직전_코어_결과_growth_engine_suppress_new_buys": null
+ },
+ "1b engine: null": {
+  "메모": "",
+  "이번_기준_세션": "2027-01-08",
+  "S7": {
+   "evaluation_session": "2027-01-08",
+   "exposure": {
+    "status": "VERIFIED",
+    "nominal": 0.904,
+    "effective": 1.29
+   },
+   "single_stock_cap": {
+    "breaches": []
+   },
+   "pauses": {
+    "new_buy_recommendations": {
+     "paused": false
+    },
+    "add_recommendations": {
+     "paused": false
+    }
+   },
+   "positions": [
+    {
+     "symbol": "BE",
+     "registered": true,
+     "nominal_multiplier": 1.0,
+     "weight": 0.36,
+     "nominal_contribution": 0.36
+    },
+    {
+     "symbol": "LITE",
+     "registered": true,
+     "nominal_multiplier": 1.0,
+     "weight": 0.34,
+     "nominal_contribution": 0.34
+    },
+    {
+     "symbol": "SOXL",
+     "registered": true,
+     "nominal_multiplier": 3.0,
+     "weight": 0.068,
+     "nominal_contribution": 0.204
+    }
+   ],
+   "engine": null
+  },
+  "현금_비중": 0.23,
+  "직전_코어_결과_growth_engine_suppress_new_buys": null
+ },
+ "2 TQQQ 전부, 고점 대비 -32%": {
+  "메모": "TQQQ 종가 68, 기준일 뒤 고점 100",
+  "이번_기준_세션": "2027-01-08",
+  "S7": {
+   "evaluation_session": "2027-01-08",
+   "exposure": {
+    "status": "VERIFIED",
+    "nominal": 3.0,
+    "effective": 3.0
+   },
+   "single_stock_cap": {
+    "breaches": []
+   },
+   "pauses": {
+    "new_buy_recommendations": {
+     "paused": false
+    },
+    "add_recommendations": {
+     "paused": false
+    }
+   },
+   "positions": [
+    {
+     "symbol": "TQQQ",
+     "registered": true,
+     "nominal_multiplier": 3.0,
+     "weight": 1.0,
+     "nominal_contribution": 3.0
+    }
+   ],
+   "engine": {
+    "rules": {
+     "boost": "TQQQ",
+     "base": "QQQ"
+    },
+    "present": true,
+    "stopped": false,
+    "apart": true,
+    "alien": false,
+    "riding": true,
+    "ceiling_total": 3.0,
+    "exposure_outside": 0.0,
+    "problems": [],
+    "paused": false
+   }
+  },
+  "현금_비중": 0.0,
+  "직전_코어_결과_growth_engine_suppress_new_buys": true
+ },
+ "3 켜짐, 아직 안 삼(현금만, 월말 아래)": {
+  "메모": "QQQ 관문 ⓐⓑⓒ는 모두 통과, 1주 비중보다 현금이 큼",
+  "이번_기준_세션": "2027-01-08",
+  "S7": {
+   "evaluation_session": "2027-01-08",
+   "exposure": {
+    "status": "VERIFIED",
+    "nominal": 0,
+    "effective": 0.0
+   },
+   "single_stock_cap": {
+    "breaches": []
+   },
+   "pauses": {
+    "new_buy_recommendations": {
+     "paused": false
+    },
+    "add_recommendations": {
+     "paused": false
+    }
+   },
+   "positions": [],
+   "engine": {
+    "rules": {
+     "boost": "TQQQ",
+     "base": "QQQ"
+    },
+    "present": true,
+    "stopped": false,
+    "apart": false,
+    "alien": false,
+    "riding": false,
+    "ceiling_total": null,
+    "exposure_outside": 0.0,
+    "problems": [],
+    "paused": false
+   }
+  },
+  "현금_비중": 1.0,
+  "직전_코어_결과_growth_engine_suppress_new_buys": false
+ },
+ "4 월말 아래로 바뀜, TQQQ를 아직 듦": {
+  "메모": "",
+  "이번_기준_세션": "2027-01-08",
+  "S7": {
+   "evaluation_session": "2027-01-08",
+   "exposure": {
+    "status": "VERIFIED",
+    "nominal": 3.0,
+    "effective": 3.0
+   },
+   "single_stock_cap": {
+    "breaches": []
+   },
+   "pauses": {
+    "new_buy_recommendations": {
+     "paused": false
+    },
+    "add_recommendations": {
+     "paused": false
+    }
+   },
+   "positions": [
+    {
+     "symbol": "TQQQ",
+     "registered": true,
+     "nominal_multiplier": 3.0,
+     "weight": 1.0,
+     "nominal_contribution": 3.0
+    }
+   ],
+   "engine": {
+    "rules": {
+     "boost": "TQQQ",
+     "base": "QQQ"
+    },
+    "present": true,
+    "stopped": false,
+    "apart": true,
+    "alien": false,
+    "riding": false,
+    "ceiling_total": null,
+    "exposure_outside": 3.0,
+    "problems": [],
+    "paused": false
+   }
+  },
+  "현금_비중": 0.0,
+  "직전_코어_결과_growth_engine_suppress_new_buys": true
+ },
+ "5 엔진이 안 시킨 TQQQ": {
+  "메모": "",
+  "이번_기준_세션": "2027-01-08",
+  "S7": {
+   "evaluation_session": "2027-01-08",
+   "exposure": {
+    "status": "VERIFIED",
+    "nominal": 0.9,
+    "effective": 0.9
+   },
+   "single_stock_cap": {
+    "breaches": []
+   },
+   "pauses": {
+    "new_buy_recommendations": {
+     "paused": false
+    },
+    "add_recommendations": {
+     "paused": false
+    }
+   },
+   "positions": [
+    {
+     "symbol": "TQQQ",
+     "registered": true,
+     "nominal_multiplier": 3.0,
+     "weight": 0.3,
+     "nominal_contribution": 0.9
+    }
+   ],
+   "engine": {
+    "rules": {
+     "boost": "TQQQ",
+     "base": "QQQ"
+    },
+    "present": false,
+    "stopped": false,
+    "apart": false,
+    "alien": true,
+    "riding": false,
+    "ceiling_total": null,
+    "exposure_outside": 0.9,
+    "problems": [],
+    "paused": false
+   }
+  },
+  "현금_비중": 0.7,
+  "직전_코어_결과_growth_engine_suppress_new_buys": false
+ },
+ "6 TQQQ와 SOXL을 함께": {
+  "메모": "",
+  "이번_기준_세션": "2027-01-08",
+  "S7": {
+   "evaluation_session": "2027-01-08",
+   "exposure": {
+    "status": "VERIFIED",
+    "nominal": 3.0,
+    "effective": 3.05
+   },
+   "single_stock_cap": {
+    "breaches": []
+   },
+   "pauses": {
+    "new_buy_recommendations": {
+     "paused": false
+    },
+    "add_recommendations": {
+     "paused": false
+    }
+   },
+   "positions": [
+    {
+     "symbol": "TQQQ",
+     "registered": true,
+     "nominal_multiplier": 3.0,
+     "weight": 0.85,
+     "nominal_contribution": 2.55
+    },
+    {
+     "symbol": "SOXL",
+     "registered": true,
+     "nominal_multiplier": 3.0,
+     "weight": 0.15,
+     "nominal_contribution": 0.45
+    }
+   ],
+   "engine": {
+    "rules": {
+     "boost": "TQQQ",
+     "base": "QQQ"
+    },
+    "present": true,
+    "stopped": false,
+    "apart": true,
+    "alien": false,
+    "riding": true,
+    "ceiling_total": 3.0,
+    "exposure_outside": 0.5,
+    "problems": [],
+    "paused": false
+   }
+  },
+  "현금_비중": 0.0,
+  "직전_코어_결과_growth_engine_suppress_new_buys": true
+ },
+ "7 S7이 이틀 낡음, 엔진 3배 상태": {
+  "메모": "",
+  "이번_기준_세션": "2027-01-08",
+  "S7": {
+   "evaluation_session": "2027-01-06",
+   "exposure": {
+    "status": "VERIFIED",
+    "nominal": 3.0,
+    "effective": 3.0
+   },
+   "single_stock_cap": {
+    "breaches": []
+   },
+   "pauses": {
+    "new_buy_recommendations": {
+     "paused": false
+    },
+    "add_recommendations": {
+     "paused": false
+    }
+   },
+   "positions": [
+    {
+     "symbol": "TQQQ",
+     "registered": true,
+     "nominal_multiplier": 3.0,
+     "weight": 1.0,
+     "nominal_contribution": 3.0
+    }
+   ],
+   "engine": {
+    "rules": {
+     "boost": "TQQQ",
+     "base": "QQQ"
+    },
+    "present": true,
+    "stopped": false,
+    "apart": true,
+    "alien": false,
+    "riding": true,
+    "ceiling_total": 3.0,
+    "exposure_outside": 0.0,
+    "problems": [],
+    "paused": false
+   }
+  },
+  "현금_비중": 0.0,
+  "직전_코어_결과_growth_engine_suppress_new_buys": true
+ },
+ "7b problems 있음": {
+  "메모": "",
+  "이번_기준_세션": "2027-01-08",
+  "S7": {
+   "evaluation_session": "2027-01-08",
+   "exposure": {
+    "status": "VERIFIED",
+    "nominal": 3.0,
+    "effective": 3.0
+   },
+   "single_stock_cap": {
+    "breaches": []
+   },
+   "pauses": {
+    "new_buy_recommendations": {
+     "paused": false
+    },
+    "add_recommendations": {
+     "paused": false
+    }
+   },
+   "positions": [
+    {
+     "symbol": "TQQQ",
+     "registered": true,
+     "nominal_multiplier": 3.0,
+     "weight": 1.0,
+     "nominal_contribution": 3.0
+    }
+   ],
+   "engine": {
+    "rules": {
+     "boost": "TQQQ",
+     "base": "QQQ"
+    },
+    "present": true,
+    "stopped": false,
+    "apart": true,
+    "alien": false,
+    "riding": true,
+    "ceiling_total": 3.0,
+    "exposure_outside": 0.0,
+    "problems": [
+     "LEDGER_MISSING:2027-01-07"
+    ],
+    "paused": false
+   }
+  },
+  "현금_비중": 0.0,
+  "직전_코어_결과_growth_engine_suppress_new_buys": true
+ },
+ "8 엔진 멈춤 기록, 엔진 상품 0": {
+  "메모": "QQQ 관문은 모두 통과",
+  "이번_기준_세션": "2027-01-08",
+  "S7": {
+   "evaluation_session": "2027-01-08",
+   "exposure": {
+    "status": "VERIFIED",
+    "nominal": 0.3,
+    "effective": 0.45
+   },
+   "single_stock_cap": {
+    "breaches": []
+   },
+   "pauses": {
+    "new_buy_recommendations": {
+     "paused": false
+    },
+    "add_recommendations": {
+     "paused": false
+    }
+   },
+   "positions": [
+    {
+     "symbol": "BE",
+     "registered": true,
+     "nominal_multiplier": 1.0,
+     "weight": 0.3,
+     "nominal_contribution": 0.3
+    }
+   ],
+   "engine": {
+    "rules": {
+     "boost": "TQQQ",
+     "base": "QQQ"
+    },
+    "present": true,
+    "stopped": true,
+    "apart": false,
+    "alien": false,
+    "riding": false,
+    "ceiling_total": null,
+    "exposure_outside": 0.45,
+    "problems": [],
+    "paused": false
+   }
+  },
+  "현금_비중": 0.7,
+  "직전_코어_결과_growth_engine_suppress_new_buys": false
+ }
+}
