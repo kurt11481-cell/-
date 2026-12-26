@@ -258,7 +258,7 @@ engine-3x는 접점만 봤다. 시작 기록 파일(growth_engine_start.json)은
 
 - **2026-12-24 12:59:22 KST 사장 결정 카드 '안전 고침 먼저'**(safety-fix-order-1224, 카드 cmsg_0137MRzn9nuDvvQmVxm6WeX9FMzjNk7otWYdYzrMWERq83): 순서 = engine-3x-fix2 → recon-gap → exit-buy → gemini-d2he. **순서만** 정한 답이다. 착수·병합은 하나씩 따로 카드로 받는다.
 - **2026-12-25 15:50:20 KST 사장 결정 카드 '매수 막기 먼저, 빈 날 활용'**(safety-order-1225, 원문 safety-order-2026-12-25.md 5절): 4절 표의 순서 2와 3을 바꿈 = engine-3x-fix2 → exit-buy → recon-gap(만들기와 검사까지, 병합 조건은 순서 2 칸 그대로) → 새 종목 5% 자리 (가) → (나). 순서만 정한 답이고 착수·병합은 하나씩 따로 카드로 받는다.
-- **2026-12-25 13:02 KST small-fix 병합 6b0363c**: 4-8·4-17과 PDF 비교 시험 줄 끝을 닫음(Judge PASS, 새 실패 0, 5,575개). 남은 확인 = 병합 뒤 첫 23:50 백업(12/25)의 status와 copy.unlisted. `gemini-d2`는 이 PC에만 둔다는 .gitignore 주석에 따라 백업에 넣지 않음.
+- **2026-12-25 13:02 KST small-fix 병합 6b0363c**: 4-8·4-17과 PDF 비교 시험 줄 끝을 닫음(Judge PASS, 새 실패 0, 5,575개). 병합 뒤 첫 백업(12/25 23:50) status OK, 3,028개, 잠긴 파일 0, copy.unlisted 0 — 확인 끝(12/26 09:00 KST). `gemini-d2`는 이 PC에만 둔다는 .gitignore 주석에 따라 백업에 넣지 않음.
 - **2026-12-25 13:31:18 KST buy-joint 병합 d26607e**(사장 카드 12:08:59, 그 스레드 기록): 4-1·4-6 닫힘. 남긴 작은 것 다섯은 순서 3에 붙임. 이 붙임은 범위 제안이고, 승인은 exit-buy 착수 카드에서 받는다. 4-10의 공식 사실 쪽 주의와 '기록만'의 사실 번호 줄도 이날 더함.
 - **2026-12-25 15:50:20 KST 사장 결정 카드 '매수 막기 먼저, 빈 날 활용'**(safety-order-1225, 원문 safety-order-2026-12-25.md 5절): 순서 = engine-3x-fix2 → exit-buy → recon-gap(병합만 정한 조건대로 기다림). 4절 표의 2·3번 차례를 이것이 대신한다. 순서만 정한 답이고 착수·병합은 따로 카드로 받는다.
 - 2026-12-25 17:3x KST exit-buy 준비 문서: exit-buy-proposal-2026-12-25.md(수정안) · exit-buy-builder-prompt.md · exit-buy-judge-prompt.md · exit-buy/(시제품과 깨기 목록). 착수 승인 전이다.

@@ -26,7 +26,7 @@ consumers: "사장(PC 고장·교체 때) · 사장실 회사PC 스레드(복구
 | 제외 | 비밀 이름 규칙(.env*, *.pem/key/p12/pfx/ppk, credentials*.json, secrets*.json, token(s).json, id_rsa 등)·`/secrets/` 폴더·`auth.json` — **파일 이름만 보고 본문은 보지 않음** / 하위 폴더 gemini의 logs·probe·r1-trial, llm의 runner / `official-event-intake`(약 278MB, 공식 출처에서 다시 받을 수 있음) / `activation` / `dev-runs` / `backup` / `docs-commit` / `gemini-d2` / `room-shadow` / `workspace/private_inputs`. 두 목록에 없는 최근 30일 안 새 폴더는 복사하지 않고 이름만 LATEST.json의 `copy.unlisted`에 적힘 | offsite_backup.ps1:25·28-43·54-63·223-234 |
 | 자체 검사 | 압축 뒤 zip을 다시 열어 항목 수 = 복사한 파일 수일 때만 저장. **해시 대조는 하지 않음**. "sync completion not verified"(OneDrive 업로드 완료는 확인 안 함) | offsite_backup.ps1:294-306·235 |
 | 결과 파일 | `workspace/outputs/backup/LATEST.json`(schema `backup-status/v1`). 05:50 host_status의 `backup_recent`가 26시간 넘으면 WARN | offsite_backup.ps1:9·349-388; offsite-bak-report.md host_status 줄 |
-| 최근 결과 | 2026-10-24 23:50 KST: status OK, push OK(브랜치 `codex/master-recovery-expansion`), zip 822개 = 항목 822개, 4,361,723바이트, 보관 5개, 잠긴 파일 0 | workspace/outputs/backup/LATEST.json(이 세션에서 읽음) |
+| 최근 결과 | 2026-12-25 23:50 KST: status OK, push OK(브랜치 `codex/master-recovery-expansion`), zip 3,028개 = 항목 3,028개, 16,758,087바이트, 보관 30개, 잠긴 파일 0, 빠진 폴더 0, 목록에 없는 새 폴더 0 | workspace/outputs/backup/LATEST.json(이 세션에서 읽음) |
 
 # 2. 새 PC 복구 순서
 
