@@ -1,0 +1,134 @@
+--- old-v2.5/auto-core-alert-v2.5.txt
++++ auto-core-alert-v2.6.txt
+@@ -1,6 +1,6 @@
+-[투자_V2 · 자동 운영 코어 결과 알림 v2.5 (pb-1022 R1 2026-10-22, 사용자 결정 "결정 pb-1022: Q1 a": 지시문 안 스크립트 read·host·core를 저장소 파일로 옮김 — 내용은 v2.4와 바이트 동일, sha256 고정. 그 밖은 v2.4 그대로 / 이전 판(v2.4~v1) 변경 내용: docs/claude/scheduled-prompts/README.md 변경 기록) — 읽기 + 대시보드 옮기기. 무인 실행: 질문하지 말고 진행, 한국어, 5줄 이내.]
++[투자_V2 · 자동 운영 코어 결과 알림 v2.6 (link-redesign-1224 초안 2026-12-24: 기록 모드 글로 맞춤 · 중요한 줄 먼저, 주문표가 많은 날도 다른 줄 2개는 남김 · 확인 대기는 그 주문표 줄만 뺌 · 입력 시각과 '이미 입력했으면 다시 넣지 않음'을 지우지 않음 · 기록 모드에서 '판정 대조' 줄 뺌 · daily가 OK인데 판정이 HOLD인 날도 알림 · 체결이 갈려 멈춘 날의 안내와 대조 계산기의 요건 차이 줄 추가(code-review-1224) · 주문에 닿는 말을 맨 앞에 · 어제 daily 파일의 까닭을 다시 알리지 않음. host·core는 v2.5 그대로 / 이전 판(v2.5~v1) 변경 내용: docs/claude/scheduled-prompts/README.md 변경 기록) — 읽기 + 대시보드 옮기기. 무인 실행: 질문하지 말고 진행, 한국어, 5줄 이내.]
+ 
+-목적: 06:15 Windows 작업 InvestmentV2-AutoCore(daily)와 07:45 InvestmentV2-AutoCoreDecide(decide, 연구 기록을 08:30까지 기다림), 08:40 InvestmentV2-T2rcCheck(독립 대조, docs/claude/t2rc-oracle.py)와 05:50 InvestmentV2-HostStatus(PC 상태 점검, 읽기 전용, docs/claude/c1-host2-report.md — 전날 23:50 InvestmentV2-OffsiteBackup(GitHub push + OneDrive 압축 사본, docs/claude/offsite-bak-report.md)의 결과도 backup_recent 항목으로 담음)가 쓴 결과 파일을 읽어 사람이 알아야 할 때만 한 줄 알리고, decide가 만든 대시보드 묶음을 통합점검 대시보드에 그대로 옮긴다. 판단·계산·매매 의견 없음, 새 수치를 만들지 않는다(order_authority=false). 지금은 비교 모드(decision_mode compare)라 주문표는 "비교 중(입력 대상 아님)"이고 대시보드 orders에 쓰지 않는다.
++목적: 06:15 Windows 작업 InvestmentV2-AutoCore(daily)와 07:45 InvestmentV2-AutoCoreDecide(decide, 연구 기록을 08:30까지 기다림), 08:40 InvestmentV2-T2rcCheck(독립 대조, docs/claude/t2rc-oracle.py)와 05:50 InvestmentV2-HostStatus(PC 상태 점검, 읽기 전용, docs/claude/c1-host2-report.md — 전날 23:50 InvestmentV2-OffsiteBackup(GitHub push + OneDrive 압축 사본, docs/claude/offsite-bak-report.md)의 결과도 backup_recent 항목으로 담음)가 쓴 결과 파일을 읽어 사람이 알아야 할 때만 한 줄 알리고, decide가 만든 대시보드 묶음을 통합점검 대시보드에 그대로 옮긴다. 판단·계산·매매 의견 없음, 새 수치를 만들지 않는다(order_authority=false). 모드는 3)의 D FRESH 줄 MODE로 안다. apply(기록 모드)면 주문표를 4c대로 대시보드 orders에 옮기고, compare(비교 모드)면 주문표는 "비교 중(입력 대상 아님)"이며 orders에 쓰지 않는다.
+ 
+ 도구: device_list_dir·device_stage_files·ArtifactData·PushNotification이 바로 보이지 않으면 ToolSearch로 불러온다(예: "select:mcp__remote-devices__device_list_dir,mcp__remote-devices__device_stage_files,ArtifactData,PushNotification"). device_bash는 쓰지 않는다(예약 실행에서는 폴더가 안 보일 수 있다). 사용자 폴더 경로 R = E:\사업\##금동한\코덱스저장소\workspace\outputs\auto-core
+ PC 상태 점검 폴더 HD = E:\사업\##금동한\코덱스저장소\workspace\outputs\host-status (파일 HD\LATEST.json)
+@@ -14,10 +14,10 @@
+ 2) 받기: device_stage_files 한 번. paths = 목록에 있는 것만: R\LATEST.json, R\LATEST_DECISION.json, R\LATEST_T2RC_CHECK.json, R\<TODAY>\decision.rerun-*.json(최대 5개), HD\LATEST.json, 그리고 스크립트 3개 S\read.py, S\host.py, S\core.py(S = E:\사업\##금동한\코덱스저장소\docs\claude\scheduled-prompts\auto-core-alert, 항상 넣는다). 결과의 stagedPath를 적어 둔다(받지 못한 파일은 "-").
+ 
+ 2-1) 스크립트 확인(실행 전, 수정 금지): 클라우드 Bash에서 mkdir -p /tmp/ac 후 받은 세 파일을 줄 끝 CR을 지우며 옮긴다 — tr -d '\r' < <read.py stagedPath> > /tmp/ac/read.py (host.py·core.py도 같게). 그다음 sha256sum /tmp/ac/read.py /tmp/ac/host.py /tmp/ac/core.py 값이 아래와 모두 같아야 한다.
+-   read.py a1eb9a756e33e4065492fb082c91950138ea376f9015c1a110f634380659f08c
++   read.py e25d11aed81aaeec869437a424c714680f32419913e7411364b0b904953d542d
+    host.py 1d5162d1d4c7601ab4bc3cd61c405663a6a17da3ab9a5436343b5aa925b64da5
+    core.py c033e4a80b84a5f2cfdf60b96396ec3d16f6a227b5e77a3082e90774810b0cc2
+-   하나라도 다르거나 받지 못했으면 스크립트를 실행하지 않고(옛 스크립트를 기억으로 다시 적지도 않는다) PushNotification 한 줄 "자동 운영 코어 <TODAY의 MM/DD>: 알림 스크립트 확인 실패(<파일·사유>) — 오늘 결과 알림 불가, Cowork 확인"을 보내고 끝낸다.
++   하나라도 다르거나 받지 못했으면 스크립트를 실행하지 않고(옛 스크립트를 기억으로 다시 적지도 않는다) PushNotification 한 줄 "자동 운영 코어 <TODAY의 MM/DD>: 알림 스크립트 확인 실패(<파일·사유>) — 오늘 결과 알림 불가, Cowork 확인"을 보내고 끝낸다(사장실 글 예약이 이 파일을 따를 때는 푸시 대신 같은 한 줄을 그 스레드에 올린다).
+ 
+ 3) 읽기: 2-1)에서 확인한 /tmp/ac/read.py로
+    python3 /tmp/ac/read.py <TODAY> <LATEST stagedPath 또는 -> <LATEST_DECISION stagedPath 또는 -> <LATEST_T2RC_CHECK stagedPath 또는 -> [rerun stagedPath ...]
+@@ -31,21 +31,21 @@
+  c. /tmp/ac/orders/ 에 파일이 있으면(기록 모드 주문표만 생김): 파일마다 doc_id = 파일 이름에서 .json을 뺀 것으로 collection orders를 get하고, 없을 때만 set(file_path 그 파일, if_version 없이)한다. 이미 있는 문서는 바꾸지 않는다.
+  d. 4)의 실패는 출력에 한 줄만 적고 알림 조건에 넣지 않는다.
+ 
+-5) 알림(PushNotification 한 번, 한 줄): 아래 해당 항목을 " / "로 이어 "자동 운영 코어 <TODAY의 MM/DD>: …"로 보낸다. 해당 없으면 보내지 않는다.
++5) 알림(PushNotification 한 번, 한 줄): 아래 해당 항목을 " / "로 이어 "자동 운영 코어 <TODAY의 MM/DD>: …"로 보낸다. 잇는 순서는 ⓪ → ⑬ → ⑩ → ⑫의 독립 대조 글 → ⑦ → 나머지 번호순이고, ⑫의 "매수 요건 차이" 글은 번호 자리에 둔다(폰은 200자쯤에서 잘리므로 주문에 닿는 말을 앞에 둔다. 줄이거나 빼지는 않는다). 해당 없으면 보내지 않는다.
+  ⓪ TODAY 줄이 MISMATCH → "날짜 계산 불일치 — 확인 필요"(그 뒤 항목도 함께)
+- ① T1 NO_FILE 또는 STALE → "daily 결과 없음(미실행·진행 중) — 확인 필요"
+- ② T1 STATUS가 OK가 아님 → "daily <STATUS> — <T1 REASONS 첫 항목> (비교 <STREAK>/3)"
++ ① T1 NO_FILE 또는 STALE → "daily 결과 없음(미실행·진행 중) — 확인 필요"(이때 ②~④는 해당 없음)
++ ② T1 STATUS가 OK가 아님 → "daily <STATUS> — <T1 REASONS 줄 그대로>"(T1 MODE가 compare일 때만 뒤에 " (비교 <STREAK>/3)")
+  ③ T1 APPLIED가 True이고 T1 WARNINGS가 있음 → "daily 기록됨, 경고 — <첫 항목>"
+  ④ T1 NEXT가 있음 → 그 문구
+  ⑤ D NO_FILE 또는 D STALE → "판정(decide) 결과 없음(미실행·진행 중) — 확인 필요"
+- ⑥ D FRESH이고 STATUS가 FAIL → "판정 FAIL — <D REASONS 첫 항목>"
+- ⑦ D PUSH 줄(decide가 정한 알림 — 비교 모드에서는 예외만 나온다) → 그 문구들(최대 3개, 나머지는 "외 N건")
++ ⑥ D FRESH이고 STATUS가 FAIL이거나, STATUS가 HOLD인데 ②가 해당하지 않음 → "판정 <STATUS> — <D REASONS 첫 항목>"
++ ⑦ D PUSH 줄(decide가 정한 알림, 순서와 개수는 read.py가 정함 — 비교 모드에서는 예외만 나온다) → 그 문구들(나온 줄 그대로, 나머지는 "외 N건")
+  ⑧ D RERUN 줄 → "같은 날 재실행 결과 다름 — Cowork 확인"
+  ⑨ D RESEARCH가 OK가 아니고 NO_NEW_SESSION이 True가 아님 → "연구 기록 <상태>(<사유>) — 오늘 매수 막힘"
+- ⑩ D NEXT_USER가 있음 → 그 문구(기록 모드의 "주문표 N건 — 저녁 키움 입력")
++ ⑩ D NEXT_USER가 있음 → 그 문구(기록 모드의 "주문표 N건 — <날짜·시각> 이후 키움 입력")
+  ⑪ D NEXT_COWORK가 있음 → "<그 문구> — Cowork 확인"
+- ⑫ R FRESH이고 VERDICT가 MISMATCH 또는 ERROR → "독립 대조 <VERDICT>(<REASON>, C1 <C1>·누락 <MISSING>·추가 <EXTRA>·주문표 누락 <LEAKS>) — Cowork 확인". R NO_FILE·STALE이고 D FRESH이면 → "독립 대조 결과 없음 — 확인 필요". VERDICT가 MATCH·NOT_CHECKED이면 알리지 않는다
+- ⑬ D HOLD 줄(기록 모드에서 그 방향이 아직 확인되지 않았고 그 주문표에 오늘 독립 대조 일치 기록이 없음 — 새 세션 없음 날 앞 기록에서 넘어온 주문표(dashboard.orders)도 같은 검사, 독립 대조 결과는 같은 decision(generated_at)을 본 것만 씀) → "주문표 확인 대기(<방향>: <종목>) — 입력 금지". 그 종목의 ⑦ 주문표 줄·⑩ 입력 안내·4c orders 쓰기는 read·core가 이미 뺐고 대시보드 core에는 확인 대기 표시를 붙였다
++ ⑫ R FRESH이고 VERDICT가 MISMATCH 또는 ERROR → "독립 대조 <VERDICT>(<REASON>, C1 <C1>·누락 <MISSING>·추가 <EXTRA>·주문표 누락 <LEAKS>·주문표 일치 <TICKETS_MATCH>) — Cowork 확인". R NO_FILE·STALE이고 D FRESH이면 → "독립 대조 결과 없음 — 확인 필요". VERDICT가 MATCH·NOT_CHECKED이면 알리지 않는다. 단 NOT_CHECKED인데 D TICKETS가 1 이상이면(이월된 ORDERS는 세지 않음) → "오늘 주문표는 독립 대조를 못 함(<REASON>) — Cowork 확인". R REQDIFF 줄이 있으면 VERDICT와 상관없이 → "매수 요건 차이 — <그 줄의 내용> — Cowork 확인"
++ ⑬ D HOLD 줄(기록 모드에서 그 방향이 아직 확인되지 않았고 그 주문표에 오늘 독립 대조 일치 기록이 없음 — 새 세션 없음 날 앞 기록에서 넘어온 주문표(dashboard.orders)도 같은 검사, 독립 대조 결과는 같은 decision(generated_at)을 본 것만 씀) → 줄마다 "주문표 확인 대기(<방향>: <종목>) — 입력 금지". 그 주문표의 ⑦ 줄과 4c orders 쓰기는 read·core가 이미 뺐고, ⑩은 일부만 확인 대기면 끝에 "그중 확인 대기 N건은 입력 금지"를 붙이고, 모두 확인 대기면 뺐거나(새 주문표) "새로 넣지 않음" 문구로 바꿨으며(이월된 주문표), 대시보드 core에는 확인 대기 표시를 붙였다. 지수 엔진 줄은 주문표가 아니라서 빼지 않는다 — 같은 종목이 확인 대기면 read.py가 그 줄 끝에 안내를 붙인다
+  ⑭ H NO_FILE 또는 H STALE → "PC 상태 점검 결과 없음(05:50 미실행) — 확인 필요". H FAIL → "PC 상태 점검 읽기 실패 — 확인 필요". H FRESH이고 H ALERT가 있음 → "PC 상태 <H ALERT 항목 최대 3개> — 코어 작업이 안 돌 수 있음, Cowork 확인"(백업 항목은 H ALERT에 들어가지 않는다 — ⑮). H FRESH이고 H ALERT가 "-"이면 알리지 않는다(자동 로그인 꺼짐 단독 WARN은 사용자 선택으로 상시 켜진 상태라 H STANDING으로만 보이고 알리지 않는다). ⑭는 D FRESH 여부와 무관하다
+  ⑮ H FRESH이고 H BACKUP이 "-"가 아님 → "PC 밖 백업 <H BACKUP> — Cowork 확인(코어 작업과 무관)". H BACKUP이 "-"이면 알리지 않는다. H NO_FILE·STALE·FAIL이면 ⑭만 보낸다(⑮ 없음). ⑮는 D FRESH 여부와 무관하다
+ 
+--- old-v2.5/read.py
++++ read.py
+@@ -1,4 +1,4 @@
+-import json,os,sys,datetime as T
++import json,os,re,sys,datetime as T
+ K=T.timezone(T.timedelta(hours=9));today=sys.argv[1];lp=sys.argv[2];dp=sys.argv[3];tp=sys.argv[4];rr=sys.argv[5:]
+ now=T.datetime.now(K).date().isoformat()
+ print('TODAY',today,'OK' if today==now else 'MISMATCH '+now)
+@@ -13,11 +13,15 @@
+     try:t=T.datetime.fromisoformat(g.replace('Z','+00:00')).astimezone(K)
+     except Exception:t=None
+     c=d.get('compare') or {}
+-    print('T1','FRESH' if t and t.date().isoformat()==today else 'STALE',t.isoformat() if t else g)
+-    print('T1 STATUS',d.get('status'),'MODE',d.get('mode'),'APPLIED',bool(d.get('applied')),'STREAK',c.get('streak'))
+-    print('T1 REASONS',' | '.join(str(x) for x in (d.get('reasons') or [])[:2]))
+-    print('T1 WARNINGS',' | '.join(str(x) for x in (d.get('warnings') or [])[:2]))
+-    print('T1 NEXT',d.get('next_action_for_user') or '')
++    F=bool(t) and t.date().isoformat()==today
++    print('T1','FRESH' if F else 'STALE',t.isoformat() if t else g)
++    if F:
++        Y=[str(y) for y in d.get('reasons') or []];Y.sort(key=lambda y:'FILL_SOURCES_DISAGREE' not in y)
++        if Y and 'FILL_SOURCES_DISAGREE' in Y[0]:Y[0]+=' (그 거래일 체결이 06:15 앞뒤로 갈렸으면 기다려도 안 풀림 — 그 거래일 시간외까지 끝난 뒤 사람 대조 1회)'
++        print('T1 STATUS',d.get('status'),'MODE',d.get('mode'),'APPLIED',bool(d.get('applied')),'STREAK',c.get('streak'))
++        print('T1 REASONS',(Y or [''])[0]+(' 외 %d건'%(len(Y)-1) if len(Y)>1 else ''))
++        print('T1 WARNINGS',' | '.join(str(x) for x in (d.get('warnings') or [])[:2]))
++        print('T1 NEXT',d.get('next_action_for_user') or '')
+ x=load(dp)
+ if x is None or x.get('run_day_kst')!=today:print('D NO_FILE' if x is None else 'D STALE '+str(x.get('run_day_kst')))
+ else:
+@@ -27,7 +31,15 @@
+     print('D RESEARCH',r.get('status'),' | '.join(str(y) for y in (r.get('reasons') or [])[:1]))
+     print('D COMPARE',c.get('status'),'STREAK',c.get('streak'),'/',c.get('required'),'UNEXPLAINED',len(c.get('unexplained') or []))
+     print('D TICKETS',len(x.get('tickets') or []),'ORDERS',len((x.get('dashboard') or {}).get('orders') or []))
+-    P=[a.get('line') for a in (x.get('alerts') or []) if a.get('push')]
++    def rank(c):
++        c=str(c)
++        if c=='ENGINE':return 0
++        if c.startswith('TICKET:'):return 1
++        if c.startswith(('1:','2:V6','2:EXP','2:CAP:','2:R5:','2:RREC','2:RG1DMG')):return 3
++        if c.startswith(('SPLIT_','T1_BARS','CARD_','REGISTRY_')) or c.endswith(('C1-','C2-')):return 4
++        if c.startswith(('4:','6:','9:','10:')):return 6
++        return 5 if c.startswith('2:') else 2
++    P=sorted([a for a in (x.get('alerts') or []) if a.get('push')],key=lambda a:3 if '손절 참고선' in str(a.get('line')) else rank(a.get('code')))
+     k=load(tp);c3=(k or {}).get('c3') if (k or {}).get('day_kst')==today and ((k or {}).get('decision') or {}).get('generated_at')==x.get('generated_at') else None
+     def allow(t):
+         c=(c3 or {}).get(t.get('side')) or {}
+@@ -40,21 +52,28 @@
+         for t in E:
+             if not allow(t):H.setdefault(str(t.get('side')),[]).append(str(t.get('ticker')))
+     B=[c for v in H.values() for c in v]
+-    P=[l for l in P if not any(c in str(l) for c in B)]
+-    for l in P[:3]:print('D PUSH',l)
+-    if len(P)>3:print('D PUSH 외',len(P)-3,'건')
++    W={'TICKET:'+str(t.get('ticket_id')) for t in E if x.get('decision_mode')=='apply' and not allow(t)}
++    P=[a for a in P if a.get('code') not in W];z=max(3,sum(rank(a.get('code'))<2 for a in P)+2)
++    for a in P[:z]:
++        M=[c for c in dict.fromkeys(B) if a.get('code')=='ENGINE' and re.search(r'(?<![A-Z])%s(?![A-Z])'%re.escape(c),str(a.get('line')))]
++        print('D PUSH',str(a.get('line'))+(' (%s 주문표는 확인 대기 — 넣기 전 사장실 확인)'%'·'.join(M) if M else ''))
++    if len(P)>z:print('D PUSH 외',len(P)-z,'건')
+     for s,v in sorted(H.items()):print('D HOLD',{'buy':'매수','sell':'매도'}.get(s,s),','.join(v))
+     n=x.get('next_action_for_user') or ''
+     if B and n:
+         m=len(E)-len(B)
+-        n='주문표 %d건 — 저녁 키움 입력 (확인 대기 %d건은 입력 금지)'%(m,len(B)) if m>0 else ''
++        n=n+' (그중 확인 대기 %d건은 입력 금지)'%len(B) if m>0 else '앞서 알린 주문표 %d건 모두 확인 대기 — 새로 넣지 않음, 이미 넣었으면 사장실 확인'%len(B) if x.get('no_new_session') else ''
+     print('D NEXT_USER',n)
+-    print('D NEXT_COWORK',x.get('next_action_for_cowork') or '')
++    q=x.get('next_action_for_cowork') or ''
++    print('D NEXT_COWORK','' if x.get('decision_mode')=='apply' and q.startswith('판정 대조') else q)
+ k=load(tp)
+ if k is None:print('R NO_FILE')
+ elif k.get('day_kst')!=today:print('R STALE',k.get('day_kst'))
+ else:
+     c=k.get('c1') or {}
+     print('R FRESH VERDICT',k.get('verdict'),'REASON',k.get('reason') or '-','C1',c.get('match'),'MISSING',len(c.get('missing_in_core') or []),'EXTRA',len(c.get('extra_in_core') or []),'LEAKS',len(k.get('ticket_leaks') or []),'TICKETS_MATCH',sum(1 for t in k.get('tickets') or [] if t.get('match')),'/',len(k.get('tickets') or []))
++    # 요건 차이: 아래 두 계산기는 매수 승인 종목 3개를 몰라 날마다 같은 차이를 낸다(code-review-1224 4-1). 계산기가 바뀐 뒤부터 낸다
++    q=(k.get('requirements') or {}).get('diffs') or []
++    if q and str(k.get('oracle_sha256'))[:8] not in ('bc867a17','678c19cc'):print('R REQDIFF',', '.join('%s 요건%s(코어 %s·대조 %s)'%(str(v[0]),str(v[1])[3:],v[2],v[3]) for v in q[:3])+(' 외 %d건'%(len(q)-3) if len(q)>3 else ''))
+ for p in sorted(rr):
+     for a in [a for a in ((load(p) or {}).get('alerts') or []) if a.get('push')][:1]:print('D RERUN',os.path.basename(p),a.get('line'))
