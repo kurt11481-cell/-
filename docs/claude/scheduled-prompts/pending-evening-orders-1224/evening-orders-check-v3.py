@@ -15,7 +15,7 @@ Levels: go = enter, check = ask the secretary room first, hold = do not enter. D
 could not be read is said, never dropped. No writes, no network, no broker calls.
 """
 import datetime as dt
-import glob, json, os, re, sys
+import glob, json, math, os, re, sys
 
 DASH = "https://claude.ai/artifact/DuS4d8Fa9qZWceBJWjTU6d"
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -241,7 +241,10 @@ def ledger_rows(root, today, cards, says, done):
         pos = {x["symbol"]: x.get("weight") for x in s7["positions"] if isinstance(x, dict) and x.get("symbol")}
     out = []
     for it in led["items"]:
-        if it.get("status") != "open":
+        if it.get("status") in ("done", "closed"):
+            continue
+        if it.get("status") != "open":  # a typo must not hide an order
+            status = "LEDGER_FORMAT"
             continue
         sym, side, rule, opens = it.get("symbol"), it.get("side"), it.get("done") or {}, it.get("opens_on")
         if side not in SIDE or opens is not None and not is_day(opens):
@@ -249,17 +252,20 @@ def ledger_rows(root, today, cards, says, done):
             continue
         if opens and today < opens:
             continue
-        w = None if pos is None else pos.get(sym, 0.0 if side == "sell" else None)
+        w = None if pos is None else pos.get(sym, 0.0)  # a readable file without the symbol: not held
+        known = type(w) in (int, float) and math.isfinite(w)
         kind, v = rule.get("kind"), rule.get("value")
-        good = isinstance(w, (int, float)) and isinstance(v, (int, float))
+        good = known and isinstance(v, (int, float))
         title = it.get("title", sym)
         if good and (kind == "weight_le" and w <= v or kind == "weight_gt" and w > v):
             done.append({"id": it.get("id"), "line": f"✅ 완료 확인: {title}"})
             continue
-        now = f"지금 비중 {w * 100:.1f}%({md(sess)} 종가)" if isinstance(w, (int, float)) else "지금 비중 확인 필요"
+        now = f"지금 비중 {w * 100:.1f}%({md(sess)} 종가)" if known else "지금 비중 확인 필요"
         r = row("ledger", sym, side, f"{title}. {now}. {it.get('decision_short', '')}".rstrip(". "))
         if it.get("postponed"):
             raise_to(r, CHECK, "다시 정하기로 한 일이라 결정 카드가 먼저")
+        if not known:
+            raise_to(r, CHECK, "계좌 비중을 못 읽음, 이미 넣으셨는지부터 확인")
         said = entered_on(cards, it, name(r), today)
         if said and kind == "manual":
             says.append(f"{title}: {md(said)}에 넣었다고 하셨습니다. 체결 기록을 확인한 뒤 장부에서 닫습니다.")

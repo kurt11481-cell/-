@@ -236,10 +236,24 @@ class T(unittest.TestCase):
         self.assertEqual(self.run_it(TUE, d, ledger=[item(opens_on="1/6")])["status"], "LEDGER_FORMAT")
         o = self.run_it(TUE, d, ledger=[item()], weights={"EXQQ": 0.2})          # sold out
         self.silent(o); self.assertEqual(len(o["done"]), 1)
-        o = self.run_it(TUE, d, ledger=[item()], weights=False)                  # weights missing: still told
-        self.assertEqual(o["status"], "S7_MISSING"); self.assertIn("EXSX", o["push"]); self.assertEqual(o["done"], [])
-        o = self.run_it(TUE, d, ledger=[item()], weights={})                     # an empty file is not "sold out"
-        self.assertIn("EXSX", o["push"]); self.assertEqual(o["done"], [])
+
+    def test_ledger_without_a_weight_asks_first(self):
+        d, buy = decision(TUE, TUE), item(sym="EXNW", side="buy", kind="weight_gt", title="EXNW 새로 사기")
+        for w in (False, {}, {"EXSX": None}, {"EXSX": "0.06"}, {"EXSX": True}, {"EXSX": float("nan")}):
+            o = self.run_it(TUE, d, ledger=[item()], weights=w)                  # no file, an empty file, not a number
+            self.asks(o, "EXSX 팔기"); self.assertEqual(o["done"], []); self.assertIn("비중 확인 필요", o["post"])
+            self.assertEqual(o["status"], "S7_MISSING" if not w else "OK")
+        self.asks(self.run_it(TUE, d, ledger=[buy], weights=False), "EXNW 사기")
+        o = self.run_it(TUE, d, ledger=[buy])                                    # readable file, not held yet: 0%
+        self.assertIn("EXNW 사기.", o["push"]); self.assertIn("**넣을 주문**", o["post"]); self.assertIn("0.0%", o["post"])
+
+    def test_ledger_status_typo_is_told(self):
+        d = decision(TUE, TUE)
+        for s in ("opne", "Open", None):
+            o = self.run_it(TUE, d, ledger=[item(status=s)])
+            self.assertEqual(o["status"], "LEDGER_FORMAT"); self.assertIn("🟡", o["push"]); self.assertIn("장부", o["post"])
+        for s in ("done", "closed"):
+            self.silent(self.run_it(TUE, d, ledger=[item(status=s)]))
 
     def test_postponed_item_waits_for_its_decision(self):
         self.asks(self.run_it(TUE, decision(TUE, TUE), ledger=[item(postponed="1/4까지 미룸")]), "EXSX 팔기")
