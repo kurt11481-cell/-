@@ -2,7 +2,7 @@
 id: pick-g2-161
 title: 통합 점검 161행 '재원 우선' — 현금 밖 사유로 살 수 없는 행이 QQQ 줄을 막지 않게
 date: 2026-11-19
-status: "적용 2026-11-19 17:14 KST — 사장 직접 입력 16:47:59 KST `예약 작업 변경 승인: 보유·관심 종목 통합 점검` → 비서실 교체(trigger updated_at 2026-11-19T08:14:58Z). 대조: 예약 본문 sha256 790e9cad…(39,536 B, CR 0) = 보관본 = pending 파일 · 규칙 파일 LF 003dfb76… MATCH · 이름·일정·모델·폴더·권한 그대로. 첫 실행 2026-11-20 06:40 KST(1단계·구간 해시 MATCH 확인 예정). 제안·시험 근거: 16:28:42 KST 사장 카드 '제안서·시험 진행 (권장)'(cmsg_0137MRzn9nuDvvQmVxm6WeX94AifhQ2uYDMsJwQHN7yAKP)"
+status: "적용 2026-11-19 17:14 KST — 사장 직접 입력 16:47:59 KST `예약 작업 변경 승인: 보유·관심 종목 통합 점검` → 비서실 교체(trigger updated_at 2026-11-19T08:14:58Z). 대조: 예약 본문 sha256 790e9cad…(39,536 B, CR 0) = 보관본 = pending 파일 · 규칙 파일 LF 003dfb76… MATCH · 이름·일정·모델·폴더·권한 그대로. 첫 실행 2026-11-20 06:40 KST 확인(07:45 KST, 실행 세션 기록 읽기만): 1단계 규칙 해시 일치 · build·finalize·fix1 구간 해시 대조 뒤 실행 · RR OK · 검증 1~4 통과 · 점검 상태 정상. 161행은 관문 닫힘(S7 새 매수 멈추기 REVIEW_LINE_OPEN:L4·L5·EXPOSURE_HARD_CEILING · R-REC1 열림)으로 '오늘 할 일 없음' — 3배 비중은 이날 처음 10% 아래(관문 ⓐⓑⓒ 전부 성립한 날은 아직 없음). 제안·시험 근거: 16:28:42 KST 사장 카드 '제안서·시험 진행 (권장)'(cmsg_0137MRzn9nuDvvQmVxm6WeX94AifhQ2uYDMsJwQHN7yAKP)"
 source_decision: "pick-skill-1119 G2(pick-skill-design-2026-11-19.md 10절)"
 conflicts: "qqq-b-1115(통합 점검 v3.12.15 판 몫 → QQQ 줄 · 재원 우선) · t3-proceeds-qqq-1108('관심 명단·카드 매수가 나오면 QQQ를 팔아 재원으로', active-decisions.md 142행) · ic-record-gaps-1118(v3.12.16 현행) · 2026-10-09 승인 묶음(규칙 파일을 바꾸려면 지시문 해시도 사용자 승인으로 함께)"
 authority: "order_authority=false · quantity_authority=none"
