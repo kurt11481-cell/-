@@ -177,7 +177,7 @@ rule: "duet-signal-rule-2026-12-24.md"
 - 밝힘: 12/24 21시대에 이 스레드가 회사PC 셸에서 파이썬으로 결정 파일 18개를 읽었다(읽기만, 쓴 것 없음). 규칙은 '셸은 읽기 명령만'이라 어긋난다. 바로 멈추고 파일을 클라우드로 받아 다시 계산했고 값은 같았다.
 
 ## 13. 2026-12-25 고침 — 보내는 길이 막혀, 듀엣은 '시계 종'만 맡는다
-상태: **켜짐 — 2026-12-25 10:58:50 KST 사장 직접 입력 '붙였어'(사장실, cmsg_0137MRzn9nuDvvQmVxm6WeX94B163NNRSDucbpQBqMrXZa).** 실제로 울리는지는 첫 종(12/25 금 21:10) 뒤에 확인. 1~12절은 그날까지의 기록으로 둔다.
+상태: **켜짐 — 2026-12-25 10:58:50 KST 사장 직접 입력 '붙였어'(사장실, cmsg_0137MRzn9nuDvvQmVxm6WeX94B163NNRSDucbpQBqMrXZa).** 실제로 울림 확인: 2026-12-28 22:39:47 KST 사장 "울렸어"(첫 종 12/25를 여쭌 글의 답). 1~12절은 그날까지의 기록으로 둔다.
 
 ### 13-1. 일어난 일
 - 12/25 10:40 KST 사장실이 연습 신호를 보내려고 듀엣을 찾자 거절됨. 보낸 것 없음. 원문: "nothing was delivered. That project is limited to the user's trusted devices, so it takes a message only from a chat or project that is limited to them too … Do not offer the limit, and do not try another tool or session for it … tell them that nothing was sent and why, and that they can open that project and write there themselves, and give the message's text, ready to copy."
