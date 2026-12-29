@@ -132,6 +132,21 @@ def put_off_buys(previous_all: list[tuple[str, dict[str, Any] | None]], previous
     return frozenset(row["symbol"] for row in tickets_module.put_off_rows(newest))
 
 
+def known_before(previous_all: list[tuple[str, dict[str, Any] | None]], output_directory: Path) -> dict[str, Any]:
+    """exit-buy: what a run that ends before it judges hands on (_settle): the facts already used and the newest alert
+    states. An earlier run of the same day counts too, since this run may replace its file."""
+    runs: list[Any] = [item for _day, item in previous_all]
+    try:
+        runs.append(load_json(Path(output_directory) / DECISION_FILE))
+    except (OSError, ValueError):
+        pass
+    runs = [item for item in runs if isinstance(item, dict)]
+    seen = {fact_id for item in runs if isinstance(item.get("facts_seen"), list)
+            for fact_id in item["facts_seen"] if isinstance(fact_id, str)}
+    states = [item["alert_states"] for item in runs if isinstance(item.get("alert_states"), dict) and item["alert_states"]]
+    return {"facts_seen": sorted(seen), "alert_states": states[-1] if states else {}}
+
+
 def ledger_carry(previous_all: list[tuple[str, dict[str, Any] | None]]) -> dict[str, Any]:
     """The re-issue ledger and the unclassified tickets to start from (r2 R2-2): those of the most recent record
     whose F6 classification ran and stood (f6_ran true), however many records came after it. Its unclassified
@@ -556,6 +571,7 @@ def decide(*, output_root: Path = AUTO_OUTPUT_ROOT, config_path: Path = core.CON
         "previous": next((item["growth_engine"] for run_day, item in reversed(previous_all)
                           if run_day >= oldest and item is not None and item.get("growth_engine") is not None), None),
         "cell": None, "resolve": resolve_session}
+    carry["known"] = known_before(previous_all, output_directory)
     try:
         # 1 configuration, kill switch, provenance, profile alias.
         config, config_reasons = core.load_config(config_path)
@@ -893,6 +909,7 @@ def _run(*, decision: dict[str, Any], config: dict[str, Any], mode: str, provena
     decision["reasons"] = sorted(set(gate0 + gate1))
     if decision["reasons"]:
         decision["status"] = "HOLD"
+        decision["facts_seen"] = list(carry["known"]["facts_seen"])  # exit-buy: no ticket used the new facts of today
     # F9 compare and the streak.
     block = compare_module.compare(decision, today_record.get("integrated_check_run"), registry["entries"], research_ok)
     explained, explained_errors = _committed_explained(explained_path, input_committed_check, repo)
@@ -1433,6 +1450,7 @@ def redeploy_ranking(*, rows: list[dict[str, Any]], checks: dict[str, dict[str, 
     sell circuit is open that day and takes the first remaining one."""
     ranked = sorted((row["code"] for row in rows
                      if (checks.get(row["code"]) or {}).get("eligible") and row["code"] in policy_instruments
+                     and tickets_module.card_buy_limit(checks.get(row["code"]))[1] is None  # exit-buy
                      and all(row["c"][index]["s"] == "ok" for index in REDEPLOY_REQUIRED_CELLS)
                      and (scenarios.get(row["code"]) or {}).get("status") == "ok"),
                     key=lambda symbol: (-len(evidence[symbol]["buy"]["strong"]),
@@ -1521,6 +1539,9 @@ def _settle(decision: dict[str, Any], carry: dict[str, Any]) -> None:
                         attributed_orders=[dict(entry) for entry in carry["attributed_orders"]],
                         open_tickets=[dict(ticket) for ticket in carry["open_tickets"]])
         _engine_carry(decision, carry["engine"])
+        # exit-buy: nothing was judged, so the next run compares with what was known before this one.
+        decision["facts_seen"] = list(carry["known"]["facts_seen"])
+        decision["alert_states"] = decision["alert_states"] or dict(carry["known"]["alert_states"])
     if decision["status"] != "FAIL":
         return
     if decision["tickets"]:

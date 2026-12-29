@@ -117,10 +117,10 @@ def anchor_session(order_day: str, calendar: dict[str, Any]) -> str | None:
 def oracle(session_result: dict[str, Any], *, holdings: dict[str, int], checks: dict[str, Any],
            m6_docs: list[tuple[str, str]], earnings: dict[str, Any], calendar_sessions: list[str],
            evaluation_session: str, policy: dict[str, Any], cash: Decimal | None,
-           facts: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+           facts: list[dict[str, Any]] | None = None, put_off: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
     """Open with every gate passing, computed from the F1 groups, the S7 review, earnings_blackout and the
     R-REC1 results directly (not through tickets_module.plan or buy_requirements). facts: official facts of
-    the session (the replay has none)."""
+    the session (the replay has none). put_off: the buys that wait since the session before."""
     good_news = {fact["symbol"] for fact in facts or [] if fact["direction"] == "+" and fact.get("criterion_a")
                  and fact["event_session"] == evaluation_session}
     bad_news = {fact["symbol"] for fact in facts or [] if fact["direction"] == "-"
@@ -151,8 +151,10 @@ def oracle(session_result: dict[str, Any], *, holdings: dict[str, int], checks: 
             sell_basis = symbol in bad_news or len(minus_hit) >= 2
             if (symbol in reduce_items or card_exit) and sell_basis and checks[symbol]["eligible"] and not fail_closed:
                 out.append({"session": evaluation_session, "symbol": symbol, "side": "sell"})
-        opened = symbol in good_news or len(plus_new) >= 2 or (symbol in adds and basis)
-        if not opened or symbol not in tickets_module.APPROVED_BUY or symbol not in registered:
+        opened = symbol in good_news or len(plus_new) >= 2 or ((symbol in adds or symbol in put_off) and basis)
+        no_buy = entry.get("card_action") == "EXIT" or (  # exit-buy
+            entry.get("card_action") == "TRIM" and entry.get("trim_target_weight") is None)
+        if not opened or no_buy or symbol not in tickets_module.APPROVED_BUY or symbol not in registered:
             continue
         blackout = False if symbol in tickets_module.INDEX_ETFS else earnings_blackout(
             symbol, earnings, calendar_sessions, buy_session, evaluation_session=evaluation_session,
@@ -215,7 +217,9 @@ def run_replay(*, start: str, end: str, closes_root: Path, calendar: dict[str, A
         sessions_out, no_data = [], []
         snapshots: list[dict[str, Any]] = []
         activation = None
+        put_off: frozenset[str] = frozenset()  # exit-buy: the buys the session before put off (one buy a day)
         for session in period:
+            waiting, put_off = put_off, frozenset()
             bars = _bars_at(raw, actions, session)
             missing = sorted(symbol for symbol in universe if session not in bars[symbol]["raw"]["sessions"])
             if missing:
@@ -254,13 +258,16 @@ def run_replay(*, start: str, end: str, closes_root: Path, calendar: dict[str, A
                     earnings=earnings, ev3=ev3, seen_fact_ids=set(), policy=policy,
                     config=config, keys={}, gate0=[], gate1=[], s7_runner=s7_runner,
                     research={"block": None, "sessions": [item for item in sessions if item <= session], "damage": []},
-                    input_hashes={})
+                    input_hashes={}, put_off_buys=waiting)
             except Exception as exc:  # noqa: BLE001 - a replay session must never stop the replay; it is counted
                 sessions_out.append({"session": session, "status": "EXCEPTION",
                                      "error": f"{type(exc).__name__}:{str(exc)[:200]}"})
                 continue
             should = oracle(result, holdings=holdings, checks=checks, m6_docs=m6_docs, earnings=earnings,
-                            calendar_sessions=sessions, evaluation_session=session, policy=policy, cash=cash)
+                            calendar_sessions=sessions, evaluation_session=session, policy=policy, cash=cash,
+                            put_off=waiting)
+            if not missing:   # a session without its data puts nothing off
+                put_off = frozenset(row["symbol"] for row in tickets_module.put_off_rows(result["planned"]))
             sessions_out.append({
                 "session": session, "status": "OK",
                 "tickets": [{"symbol": item["ticker"], "side": item["side"], "qty": item["qty"], "price": item["price"],

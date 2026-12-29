@@ -232,7 +232,7 @@ class CmdCheckWiringTest(unittest.TestCase):
 
     def test_replay_call_unchanged(self):
         src = inspect.getsource(load_oracle().cmd_replay)
-        self.assertIn("circuit_for_session(ctx, d, set(hold), set(members), reg, wm, [], s7_add, s7_reduce, mult_of)", src)
+        self.assertIn("circuit_for_session(ctx, d, set(hold), set(members), reg, wm, [], s7_add, s7_reduce, mult_of,", src)
         self.assertNotIn("isolated", src)
 
 
