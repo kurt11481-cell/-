@@ -4,35 +4,35 @@ title: "팔 종목의 매수 막기, 멈춘 아침의 소식·알림 잇기 (exi
 date: 2026-12-25
 class: "K3 수동 경로. 회사PC worktree Builder → 별도 읽기 전용 Judge → 병합은 사장 PowerShell"
 source: "docs/claude/exit-buy-proposal-2026-12-25.md. 착수 승인 기록은 그 문서 0절 표(당일 KST 1회, 만들기와 별도 검사까지)"
-status: "준비됨, 착수 승인 전. 켜기 전 고침 2(engine-3x-fix2)가 병합되고 0절 표의 빈칸이 채워지기 전에는 시작하지 않는다"
+status: "준비됨. 착수 승인은 수정안 0절 표를 본다. 차례가 바뀌어(사장 카드 2026-12-29 18:06:32 KST '매수 막기 먼저') 지수 3배 켜기 전 고침(engine-3x-fix2)보다 먼저 만든다"
 authority: "권한 표지 줄·정책 숫자·예약·알림 지시문·지수 3배 코드 줄 변경 없음 · 키움 호출 없음 · 상태·원장·일지·대시보드 쓰기 없음 · auto_core 실행 없음"
 ---
 
 ## 0. 시작 확인 (하나라도 다르면 시작하지 말고 `BLOCKED`)
 1. 수정안 0절 표에 **오늘(KST)** 날짜의 착수 승인 줄이 있고, '줄이기' 규칙이 ㉮ 또는 ㉯로 적혀 있다. 이 글과 시제품은 ㉮로 썼다. ㉯면 3절 E를 함께 한다.
 2. 커밋 전 문서는 **본 저장소 절대 경로** `E:\사업\##금동한\코덱스저장소\docs\claude\`에서 읽는다(worktree에는 없을 수 있다). 시작 글에 적힌 sha256과 하나씩 맞춘다.
-3. 기준 커밋 = `codex/master-recovery-expansion`의 끝이고, 켜기 전 고침 2의 병합 커밋을 품는다. 아래 표의 blob(`git rev-parse <기준>:<파일>`)이 '착수 직전' 칸과 같다. **빈칸이 남아 있으면 `BLOCKED`.**
+3. 기준 커밋 = 시작할 때 `codex/master-recovery-expansion`의 끝. 2026-12-29 18:07 KST에는 `e2bb58f`이고 그 뒤로는 문서 커밋만 붙을 수 있다. d26607e 뒤 `docs/` 밖은 바뀐 것이 없다. 지수 3배 켜기 전 고침(브랜치 `worktree-engine-3x-fix2`, a56aed8 · 4e3fc45)은 **들어 있지 않고, 그 브랜치와 worktree는 건드리지 않는다.** 아래 표의 blob(`git rev-parse <기준>:<파일>`)이 '착수 직전' 칸과 같아야 한다.
 
-| 파일 | 시제품을 만든 기준(d26607e) | 착수 직전(스레드가 채움) |
+| 파일 | 시제품을 만든 기준(d26607e) | 착수 직전(e2bb58f, 12/29 18:07 KST) |
 |---|---|---|
-| manage-us-stock-strategy/scripts/auto_core_tickets.py | 2fb5d6e67d11 | |
-| manage-us-stock-strategy/scripts/auto_core_decide.py | ce64b0eebc0e | (바뀌었을 것) |
-| manage-us-stock-strategy/scripts/auto_core_replay.py | 4dadb219f7f1 | |
-| docs/claude/t2rc-oracle.py | 446e385858d7 | |
-| docs/claude/t2rc-check-run.ps1 | 0841afc2c788 | |
-| manage-us-stock-strategy/references/auto-core-decision.md | c24ec1d231be | |
-| manage-us-stock-strategy/tests/test_auto_core_decide.py | 606b1fac8ca9 | |
-| manage-us-stock-strategy/tests/test_t2rc_isolate.py | a87e9a85da0c | |
+| manage-us-stock-strategy/scripts/auto_core_tickets.py | 2fb5d6e67d11 | 2fb5d6e67d11 |
+| manage-us-stock-strategy/scripts/auto_core_decide.py | ce64b0eebc0e | ce64b0eebc0e |
+| manage-us-stock-strategy/scripts/auto_core_replay.py | 4dadb219f7f1 | 4dadb219f7f1 |
+| docs/claude/t2rc-oracle.py | 446e385858d7 | 446e385858d7 |
+| docs/claude/t2rc-check-run.ps1 | 0841afc2c788 | 0841afc2c788 |
+| manage-us-stock-strategy/references/auto-core-decision.md | c24ec1d231be | c24ec1d231be |
+| manage-us-stock-strategy/tests/test_auto_core_decide.py | 606b1fac8ca9 | 606b1fac8ca9 |
+| manage-us-stock-strategy/tests/test_t2rc_isolate.py | a87e9a85da0c | a87e9a85da0c |
 
 4. worktree 이름 `exit-buy`, 브랜치 `worktree-exit-buy`. 이미 자기 worktree 안에서 시작했고 끝 커밋이 기준과 같으면 `git switch -C worktree-exit-buy <기준>`만 한다.
 5. 시작 전 시험(6절 '앞')을 코드 고치기 전에 잰다.
 
-먼저 읽을 것: CLAUDE.md(Hard safety · Change classes · Working rules) · 수정안 전체 · 시제품 patch · 아래 2절 표의 함수와 그 함수를 부르는 곳 · 4절의 시험 둘. 행 번호는 켜기 전 고침 2로 밀리므로 이 글은 함수 이름으로만 적는다.
+먼저 읽을 것: CLAUDE.md(Hard safety · Change classes · Working rules) · 수정안 전체 · 시제품 patch · 아래 2절 표의 함수와 그 함수를 부르는 곳 · 4절의 시험 둘. 이 글은 행 번호 대신 함수 이름으로 적는다.
 
 ## 1. 목표와 규칙 원본
 규칙의 원본은 **수정안 2절 1~8번**이다. 이 글은 만드는 법만 적는다. 둘이 다르면 멈추고 보고한다.
 
-**시제품**(출발점, 정답이 아님): `docs/claude/exit-buy/proto-v1.patch.txt`(기준 d26607e). `git apply --check <절대 경로>` 뒤 `git apply <절대 경로>`. auto_core_decide.py 때문에 안 들어가면 `git apply --3way`를 쓰거나 그 파일만 손으로 옮긴다. 넣은 뒤 한 줄씩 읽고 수정안 2절과 맞춘다. 시제품과 다르게 한 줄은 까닭을 보고에 적는다.
+**시제품**(출발점, 정답이 아님): `docs/claude/exit-buy/proto-v1.patch.txt`(기준 d26607e). `git apply --check <절대 경로>` 뒤 `git apply <절대 경로>`로 넣는다(12/29 18:07 KST에 지금 기준에 그대로 들어가는 것을 확인함). 안 들어가면 기준이 달라진 것이니 `BLOCKED`. 넣은 뒤 한 줄씩 읽고 수정안 2절과 맞춘다. 시제품과 다르게 한 줄은 까닭을 보고에 적는다.
 
 ## 2. 바꿀 파일 (이 표 밖은 고치지 않음)
 | 파일 | 무엇 |
@@ -143,5 +143,5 @@ authority: "권한 표지 줄·정책 숫자·예약·알림 지시문·지수 3
 
 ## 9. 끝내기와 보고
 커밋 1개(자기 브랜치, 보고 파일 포함), worktree 깨끗. 커밋 제목 예: `fix(auto-core): a sell card takes no buy, a stopped morning hands on its facts and alerts (exit-buy)`.
-`docs/claude/exit-buy-report.md`: (a) 기준 커밋, `git diff --stat` 그대로, 읽은 문서 sha256 (b) 시험 앞뒤 표, 실패·오류 이름 전체와 비교, 코드 고치기 전 새 시험의 실패 이름 (c) 3절 A1~A4·B1~B6·C1~C4와 새 시험 31개의 위치(파일:행) (d) 일부러 깨기 출력 (e) 시제품에서 바꾼 줄과 까닭, 켜기 전 고침 2와 만난 자리 (f) 연결표 새 행 번호, 스스로 정한 것, 확인 못 한 것. '예상'·'미실행'을 결과처럼 쓰지 않는다.
+`docs/claude/exit-buy-report.md`: (a) 기준 커밋, `git diff --stat` 그대로, 읽은 문서 sha256 (b) 시험 앞뒤 표, 실패·오류 이름 전체와 비교, 코드 고치기 전 새 시험의 실패 이름 (c) 3절 A1~A4·B1~B6·C1~C4와 새 시험 31개의 위치(파일:행) (d) 일부러 깨기 출력 (e) 시제품에서 바꾼 줄과 까닭 (f) 연결표 새 행 번호, 스스로 정한 것, 확인 못 한 것. '예상'·'미실행'을 결과처럼 쓰지 않는다.
 마지막 답: 커밋 전체 해시 · 기준 커밋 · worktree 경로 · 파일 목록 · 시험 표 · 스스로 정한 것 · 남은 걱정. 마지막 줄은 `BUILDER_STATUS: DONE` 또는 `BUILDER_STATUS: BLOCKED`(까닭은 그 위).
