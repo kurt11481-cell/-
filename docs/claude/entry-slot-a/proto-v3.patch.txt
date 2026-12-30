@@ -1,0 +1,1736 @@
+diff --git a/docs/claude/t2rc-check-run.ps1 b/docs/claude/t2rc-check-run.ps1
+index d3349b0..d6d4535 100644
+--- a/docs/claude/t2rc-check-run.ps1
++++ b/docs/claude/t2rc-check-run.ps1
+@@ -13,7 +13,7 @@ param(
+ # (LF-normalized) and the result says ORACLE_SHA_MISMATCH (a calculator change needs a new pin and Judge confirmation, prereg C1).
+ # No retry. Exit code = calculator exit code (0 MATCH or NOT_CHECKED, 2 MISMATCH, 1 error); 3 = runner cannot start.
+ 
+-$ExpectedOracleSha256 = "da008b829c5c19b689ec4de0d2b1eabf60fc7f9c0c12e769d8e64a1dd3a66b04"
++$ExpectedOracleSha256 = "a96fd2049681915860a5bd22270acec5130a6d364ca72a4afdfd0f2ea27e7754"
+ 
+ $ErrorActionPreference = "Stop"
+ if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {
+diff --git a/docs/claude/t2rc-oracle.py b/docs/claude/t2rc-oracle.py
+index 164bd8d..7aa8b54 100644
+--- a/docs/claude/t2rc-oracle.py
++++ b/docs/claude/t2rc-oracle.py
+@@ -64,6 +64,7 @@ STEP_FRAC = {"0": (0, 1), "1/3": (1, 3), "1/2": (1, 2), "1": (1, 1)}
+ WEIGHT_STEP = Decimal("0.001")   # builder prompt F5 grid
+ EXPOSURE_TARGET = 1.55     # alert_policy target_exposure (read again from policy at run time)
+ V_WINDOW, V_MIN = 252, 60  # alert_policy sox_equivalent window_sessions / minimum_sessions
++ENGINE_START = "stock-strategy-system/growth_engine_start.json"   # engine-3x start record (entry-slot: no new first buy while it exists)
+ REQ_PRODUCTS = ("BE", "MU", "NBIS", "DELL", "AMD", "SOXL", "TQQQ", "DRAM", "PWR", "LITE", "PLTR", "CRWD", "PANW")  # rule file 3) buy-req (2)
+ RREC_LOOKBACK = 60          # R-REC1 doc 1 / rule file 2-3 (4): most recent event within 60 sessions
+ RREC_CLOSE_SESSIONS = 20    # R-REC1 doc 2: time decay 20 sessions + RG2
+@@ -903,6 +904,8 @@ def evidence(sym, side, groups_t, groups_prev, entry, reg_status, facts, trig_t=
+             "new_kinds": sorted(new_kinds), "prev_unknown_kinds": sorted(prev_unknown),
+             "card_kinds": sorted(card_kinds), "card_defined_kinds": sorted(card_defined), "side": side,
+             "official": sorted(official),
++            "key_ids": sorted(set(strong) | {t for g, (gs, st, m) in groups_t.items() if gs == want and st == "hit" for t in m}
++                              | {sym + ":" + k[7:] for k in weak if k.startswith("static:")}),
+             "static_strong": sorted(x for x in strong if x not in set(new_strong)),
+             "basis_met": len(strong) >= 1 or len(weak) >= 2,
+             "new_basis_met": len(new_strong) >= 1 or len(new_kinds) >= 2}
+@@ -1643,11 +1646,6 @@ def cmd_check(args):
+                                          put_off=put_off_buys(prev_dec, cal, ev))
+     core = {(c["symbol"], c["side"]) for c in dec.get("candidates") or []}
+     mine = {(c["symbol"], c["side"]) for c in opened}
+-    res["c1"] = {"oracle_open": sorted([list(x) for x in mine]), "core_candidates": sorted([list(x) for x in core]),
+-                 "missing_in_core": sorted([list(x) for x in mine - core]), "extra_in_core": sorted([list(x) for x in core - mine]),
+-                 "match": mine == core and not path_bad,
+-                 "prev_unknown_kinds": {s: d.get("buy", {}).get("prev_unknown_kinds") for s, d in detail.items() if d.get("buy", {}).get("prev_unknown_kinds")}}
+-    res["diagnostics"] = diagnostics(dec, detail, ctx)
+     env = {"ctx": ctx, "dec": dec, "snap": snap, "s7": s7, "policy": policy, "rr": rr if rr_ok else None, "reg": reg, "wm": wm,
+            "facts": facts, "held": held, "members": members, "detail": detail, "cal": cal, "mult_of": mult_of,
+            "decide_at": decide_at, "history": history, "state": state, "prev_dec": prev_dec, "repo": repo, "open": mine, "day": day,
+@@ -1656,6 +1654,16 @@ def cmd_check(args):
+     env["core_cfg"] = load_json(cfg_p) if os.path.exists(cfg_p) else {}
+     env["exposure"] = exposure_check(env)
+     res["exposure"] = env["exposure"]
++    env["entry"] = entry_answer(env)   # entry-slot (a): None = off, then nothing below differs
++    mine = env["open"] = entry_open(env, mine, s7_add)
++    entry_match = entry_compare(env)
++    if env["entry"] is not None or not entry_match["match"]:
++        res["entry"] = entry_match
++    res["c1"] = {"oracle_open": sorted([list(x) for x in mine]), "core_candidates": sorted([list(x) for x in core]),
++                 "missing_in_core": sorted([list(x) for x in mine - core]), "extra_in_core": sorted([list(x) for x in core - mine]),
++                 "match": mine == core and not path_bad,
++                 "prev_unknown_kinds": {s: d.get("buy", {}).get("prev_unknown_kinds") for s, d in detail.items() if d.get("buy", {}).get("prev_unknown_kinds")}}
++    res["diagnostics"] = diagnostics(dec, detail, ctx)
+     req_rows, req_diffs = {}, []
+     for sym, d in detail.items():
+         if d.get("status") != "OK":
+@@ -1698,7 +1706,7 @@ def cmd_check(args):
+                          "previous_decision": sha256_file(os.path.join(repo, "workspace/outputs/auto-core", prev_day, "decision.json")) if prev_dec else None,
+                          "research_history": hist_files,
+                          "m6": [[os.path.relpath(p, repo), sha256_file(p)] for p in sorted(glob.glob(os.path.join(repo, "docs/claude/m6-relative-comparison-7stock*.md")))]}
+-    ok = res["c1"]["match"] and all(x.get("match") for x in res["tickets"]) and not leaks
++    ok = res["c1"]["match"] and all(x.get("match") for x in res["tickets"]) and not leaks and entry_match["match"]
+     res["verdict"] = "MATCH" if ok else "MISMATCH"
+     # C1 guard (Judge 2026-10-15 5): a symbol the oracle could not evaluate (no data, split suspected, no close on the
+     # evaluation session) while the core evaluated it is not a confirmed "no circuit" -> the session is NOT_CHECKED
+@@ -1765,8 +1773,8 @@ def one_buy(env, checked):
+         chk = ticket_check(env, {"ticker": sym, "side": side}) if side == "buy" else {}
+         if chk.get("should_exist") and (chk["items"].get("qty") or {}).get("oracle", 0) > 0:
+             b = env["detail"][sym]["buy"]
+-            wanted.append((-len(b["strong"]), -len(b["weak_kinds"]), sym))
+-    return min(wanted)[2] if wanted else None
++            wanted.append((left_twice(env, sym), -len(b["strong"]), -len(b["weak_kinds"]), sym))
++    return min(wanted)[3] if wanted else None
+ 
+ 
+ def buys_shown(dec):
+@@ -1992,6 +2000,291 @@ def card_buy_limit(env, sym):
+     return float((Decimal(repr(size)) / WEIGHT_STEP).to_integral_value(rounding=ROUND_FLOOR) * WEIGHT_STEP), False
+ 
+ 
++# ---------------------------------------------------------------- entry-slot (a): the first buy of a new 1x stock
++# Written from docs/claude/recovery-gate-redesign-2026-12-25.md 2 and entry-slot-a-builder-prompt.md 3, never from the core.
++ENTRY_VALUES = {("gate", "own_shock_rest"): {"sigma", "rest"}, ("gate", "main_recovery"): set(), ("trigger", "while_valid"): set(),
++                ("trigger", "new_evidence"): set(), ("order", "root_then_overlap"): {"first_roots", "hold"}, ("order", "by_symbol"): set()}
++SLOT_SHARE_PAD = 0.01      # the +1% end of the close band
++NOT_SLOT = {"SOXL", "TQQQ", "DRAM", "QQQ"}      # the index products; a sector ETF without leverage is a slot stock (next-sector-1230)
++
++
++def real_day(text):
++    if not isinstance(text, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
++        return False
++    try:
++        dt.date.fromisoformat(text)
++    except ValueError:
++        return False
++    return True
++
++
++def entry_sheet(book, day):
++    """(state, problem or None). No section or state off = off; a sheet this calculator cannot read = on, with a problem."""
++    if book is None or (isinstance(book, dict) and book.get("state") == "off"):
++        return "off", None
++    state = "record" if isinstance(book, dict) and book.get("state") == "record" else "on"
++    try:
++        f, live, num = book["fence"], book["live"], lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
++        if set(book) != {"schema", "state", "fence", "roots", "live"} or book["schema"] != "entry-rules-1.0" or book["state"] not in ("record", "on"):
++            return state, "SHAPE"
++        if set(f) != {"slot_total", "slot_stop", "review_by", "resume_after", "slot_since"} or not (
++                isinstance(f["slot_total"], float) and 0 < f["slot_total"] <= 0.10 and isinstance(f["slot_stop"], float) and 0 < f["slot_stop"] <= 0.5):
++            return state, "FENCE"
++        if not all(real_day(d) for d in (f["review_by"], f["slot_since"], "2026-12-25" if f["resume_after"] is None else f["resume_after"])):
++            return state, "FENCE"
++        if f["slot_since"] > day or (f["resume_after"] or "") > day:
++            return state, "FENCE_LATER"
++        if not isinstance(book["roots"], dict) or any(not isinstance(x, str) or not x for kv in book["roots"].items() for x in kv):
++            return state, "ROOTS"
++        if set(live) != {"id", "version", "gate", "trigger", "order"} or not isinstance(live["id"], str) or not live["id"] \
++                or type(live["version"]) is not int or live["version"] < 1:
++            return state, "RULE"
++        for kind in ("gate", "trigger", "order"):
++            want = ENTRY_VALUES.get((kind, live[kind].get("part")))
++            if want is None:
++                return state, "UNKNOWN_PART:" + str(live[kind].get("part"))
++            if set(live[kind]) != {"part"} | want:
++                return state, "RULE_VALUES"
++        g, o = live["gate"], live["order"]
++        if g["part"] == "own_shock_rest" and not (num(g["sigma"]) and 1 <= g["sigma"] <= 5 and type(g["rest"]) is int and 1 <= g["rest"] <= 20):
++            return state, "RULE_VALUES"
++        if o["part"] == "root_then_overlap" and not (isinstance(o["hold"], bool) and isinstance(o["first_roots"], list)
++                                                     and all(isinstance(x, str) for x in o["first_roots"])):
++            return state, "RULE_VALUES"
++    except Exception:
++        return state, "SHAPE"
++    return state, None
++
++
++def one_times_stock(policy, sym):
++    m = (policy.get("nominal_multipliers") or {}).get(sym, 1)
++    return m == 1 and sym not in NOT_SLOT
++
++
++def slot_now(env, fence):
++    """names, used weight and stop day of the slot: the 1x stocks held since after slot_since (S7 peak review basis date)."""
++    peaks = {p.get("symbol"): p for p in env["s7"]["peak_reviews"]}
++    w, _ = weights_now(env)
++    names, used, worst, known = [], 0.0, 0.0, True
++    for sym in sorted(env["held"]):
++        p = peaks.get(sym) or {}
++        since = p.get("basis_date")
++        if not one_times_stock(env["policy"], sym) or (since and since <= fence["slot_since"]):
++            continue
++        names.append(sym)
++        top, now = fnum(p.get("peak")), fnum(p.get("close"))
++        if top and now:
++            worst = max(worst, round(1 - now / top, 9))
++        if not since or not top or not now or not w or w.get(sym) is None:
++            known = False
++        else:
++            used += round(w[sym], 6)
++    stop = None
++    for p in sorted(glob.glob(os.path.join(env["repo"], "workspace/outputs/auto-core", "20??-??-??", "decision.json")), reverse=True):
++        if os.path.basename(os.path.dirname(p)) >= env["day"]:
++            continue
++        try:
++            cell = load_json(p).get("entry")
++        except Exception:
++            continue
++        if cell is None:
++            continue
++        stop = cell["stopped_on"] if isinstance(cell, dict) and "stopped_on" in cell else "?"
++        stop = stop if stop is None or real_day(stop) else env["day"]      # unreadable: a stop may be lost, so it counts as one
++        break
++    if names and worst >= fence["slot_stop"]:
++        stop = env["day"]
++    return names, (round(used, 6) if known else None), stop
++
++
++def buy_results(env, sym):
++    """[(state, filled shares)] of the earlier order tickets of this same buy (symbol, evidence, card section), oldest first.
++    New evidence or a card change is another buy. An outcome without its key counts as this one. One that disagreed with the
++    reconciled fills counts as nothing (r2 R2-7): a real fill shows in the holdings."""
++    ids = ((env["detail"].get(sym) or {}).get("buy") or {}).get("key_ids") or []
++    section = ((env["reg"].get("symbols") or {}).get(sym) or {}).get("section_sha256") or ""
++    key = hashlib.sha256("|".join([sym, "buy", ",".join(ids), section, "S7_TARGET"]).encode("utf-8")).hexdigest()
++    found = []
++    for p in sorted(glob.glob(os.path.join(env["repo"], "workspace/outputs/auto-core", "20??-??-??", "decision.json"))):
++        if os.path.basename(os.path.dirname(p)) <= env["day"]:
++            try:
++                rows = load_json(p).get("outcomes") or []
++            except Exception:
++                continue
++            for o in rows:
++                if isinstance(o, dict) and o.get("ticker") == sym and o.get("side") == "buy" and o.get("mode") in (None, "apply") \
++                        and o.get("decision_key") in (None, key) and not o.get("reconcile_mismatch"):
++                    found.append((o.get("state"), fnum(o.get("filled_qty")) or 0))
++    return found
++
++
++def bought_before(env, sym):
++    return any(qty > 0 for _, qty in buy_results(env, sym))
++
++
++def left_twice(env, sym):
++    """A slot buy not entered twice in a row, or not filled on two market days: it comes again, behind the other buys."""
++    if sym != (env.get("entry") or {}).get("pick") or env["entry"]["state"] != "on":
++        return False
++    row = tests = 0
++    for state, _ in buy_results(env, sym):
++        row = row + 1 if state == "not_entered" else 0
++        tests += state in ("unfilled", "changed")
++        if row >= 2 or tests >= 2:
++            return True
++    return False
++
++
++def own_damage_open(env, sym):
++    """True / False / None (unknown): an official thesis-damage fact of the symbol itself in the 60-session window."""
++    ind, ev = env["ctx"].ind.get(sym), env["dec"]["evaluation_session"]
++    if ind is None or ev not in ind.s.index or env["rr"] is None:
++        return None
++    t = ind.s.index[ev]
++    lo = max(0, t - RREC_LOOKBACK + 1)
++    recs = env["rrec_records"]
++    have = sorted(d for d in recs if ind.s.dates[lo] <= d <= ev)
++    if not have:
++        return None
++    for i in range(lo, t + 1):
++        if ind.s.dates[i] > have[0] and ind.s.dates[i] not in recs and (
++                ind.ret[i] is None or ind.sigma[i] is None or ind.ret[i] <= -ind.sigma[i]):
++            return None
++    mine, ids = [], set()
++    for d in have:
++        for f in recs[d]:
++            if f.get("fact_id") not in ids:
++                ids.add(f.get("fact_id"))
++                mine.append(f)
++    card = ((env["reg"].get("symbols") or {}).get(sym) or {}).get("accepted") or {}
++    return bool(rg1_uncleared([f for f in mine if f.get("symbol") == sym], ind.s.dates[lo], ev, card.get("date")))
++
++
++def moves_with_holdings(env, sym):
++    """Correlation of the last 60 daily returns with the present holdings (present weights); None = unknown."""
++    ind, ev = env["ctx"].ind, env["dec"]["evaluation_session"]
++    w, _ = weights_now(env)
++    span = env["cal"].sessions[env["cal"].index[ev] - 59:env["cal"].index[ev] + 1]
++    held = [h for h in sorted(w or {}) if w[h] and h != sym]
++
++    def rets(code):
++        x = ind.get(code)
++        got = [x.ret[x.s.index[d]] if d in x.s.index else None for d in span] if x is not None else [None]
++        return None if any(r is None for r in got) else got
++    a, legs = rets(sym), [rets(h) for h in held]
++    if a is None or not legs or any(leg is None for leg in legs):
++        return None
++    b = [sum(w[h] * leg[i] for h, leg in zip(held, legs)) for i in range(60)]
++    ma, mb = sum(a) / 60, sum(b) / 60
++    va, vb = sum((x - ma) ** 2 for x in a), sum((x - mb) ** 2 for x in b)
++    return round(sum((x - ma) * (y - mb) for x, y in zip(a, b)) / math.sqrt(va * vb), 6) if va * vb > 0 else None
++
++
++def entry_answer(env):
++    """The day's own answer of the first-buy module, None when it is off. {state, problem, pick, room, names, first (the
++    symbols the module decides), new (every new 1x stock), why}."""
++    book, dec, ev = env["policy"].get("entry_rules"), env["dec"], env["dec"]["evaluation_session"]
++    state, problem = entry_sheet(book, env["day"])
++    if state == "off":
++        return None
++    new = [s for s in sorted(env["detail"]) if s not in env["held"] and one_times_stock(env["policy"], s)]
++    out = {"state": state, "problem": problem, "pick": None, "room": 0.0, "names": [], "stop": None, "first": set(new), "new": set(new), "why": {}}
++    if problem:
++        f = book["fence"] if isinstance(book, dict) and isinstance(book.get("fence"), dict) else {}
++        first_day, drop = f.get("slot_since"), f.get("slot_stop")
++        first_day = first_day if real_day(first_day) and first_day <= env["day"] else "2026-12-25"
++        drop = drop if isinstance(drop, float) and 0 < drop <= 0.5 else 0.2
++        out["names"], _, out["stop"] = slot_now(env, {"slot_since": first_day, "slot_stop": drop})
++        return out
++    fence, roots, live = book["fence"], book["roots"], book["live"]
++    names, used, stop = slot_now(env, fence)
++    room = 0.0 if used is None else max(0.0, round(fence["slot_total"] - used, 6))
++    held_roots = {roots.get(s) for s in env["held"] if s != "QQQ"}
++    first = {s for s in new if roots.get(s) and None not in held_roots and roots[s] not in held_roots}
++    engine = dec.get("growth_engine") is not None or "TQQQ" in env["held"] or os.path.exists(rel(env["repo"], ENGINE_START))
++    shut = [n for n, hit in (("SLOT", used is None or fence["slot_total"] - used < DEADBAND),
++                             ("STOPPED", stop is not None and (fence["resume_after"] is None or stop > fence["resume_after"])),
++                             ("OVERDUE", env["day"] > fence["review_by"]), ("ENGINE", engine)) if hit]
++    out.update(names=names, stop=stop, first=first, room=0.0 if set(shut) & {"STOPPED", "OVERDUE", "ENGINE"} else room)
++    ready, waiting = [], []
++    for s in sorted(first):
++        ind, d = env["ctx"].ind.get(s), env["detail"][s]
++        need, only_day = entry_needs(env, s, room)
++        why, rest = list(shut), None
++        g = live["gate"]
++        if g["part"] == "main_recovery":
++            ans = buy_requirements(env, s)[4] if d.get("status") == "OK" else "unk"
++            why += [] if ans == "ok" else ["GATE"]
++        else:
++            t = ind.s.index.get(ev) if ind is not None and ind.s.dates else None
++            n = g["rest"]
++            tail = [] if t is None or t + 1 < n else [(ind.ret[i], ind.sigma[i]) for i in range(t - n + 1, t + 1)]
++            if not tail or any(r is None or not sg for r, sg in tail):
++                why.append("GATE_UNKNOWN")
++            else:
++                hits = [k for k, (r, sg) in enumerate(reversed(tail)) if r <= -g["sigma"] * sg]
++                if hits:
++                    why.append("GATE"); rest = g["rest"] - hits[0]
++        b = d.get("buy") or {}
++        if not b.get("basis_met" if live["trigger"]["part"] == "while_valid" else "new_basis_met"):
++            why.append("TRIGGER")
++        if not need:
++            why.append("NEEDS")
++        if own_damage_open(env, s) is not False:
++            why.append("DAMAGE")
++        out["why"][s] = why
++        (ready.append(s) if not why else waiting.append(s) if only_day or (need and rest is not None) else None)
++    o = live["order"]
++    if o["part"] == "root_then_overlap":
++        over = {s: moves_with_holdings(env, s) for s in ready}
++        ready.sort(key=lambda s: (roots[s] not in o["first_roots"], 9.0 if over[s] is None else over[s], s))
++        if o["hold"] and ready and roots[ready[0]] not in o["first_roots"] and any(roots[s] in o["first_roots"] for s in waiting):
++            ready = []
++    out["pick"] = ready[0] if ready else None
++    return out
++
++
++def entry_needs(env, sym, room):
++    """(a first buy passes everything but the recovery gate, only its earnings day blocks it)."""
++    d, policy, s7 = env["detail"][sym], env["policy"], env["s7"]
++    if d.get("status") != "OK" or d.get("registry") != "OK" or card_buy_limit(env, sym)[1]:
++        return False, False
++    trial = {**env, "entry": {"state": "on", "first": {sym}, "new": {sym}, "names": [], "room": room, "pick": sym}}
++    t = ticket_check(trial, {"ticker": sym, "side": "buy"})
++    reqs = buy_requirements(env, sym)
++    ok = t["own_ok"] and not bought_before(env, sym)
++    ref, (_, eq) = env["ctx"].ind[sym].s.raw_c[env["ctx"].ind[sym].s.index[env["dec"]["evaluation_session"]]], weights_now(env)
++    approved = sym in (policy.get("card_stock_core") or [])
++    only = (reqs[0] == "no" and all(reqs[k] == "ok" for k in (1, 2, 3)) and approved and eq is not None
++            and ref * (1 + SLOT_SHARE_PAD) <= room * eq and not s7["pauses"]["new_buy_recommendations"].get("paused"))
++    return ok, only
++
++
++def entry_open(env, opened, s7_add):
++    """The open circuits once the module answers (state on): it alone opens its symbols; a slot stock takes no more."""
++    e = env["entry"]
++    if e is None or e["state"] != "on":
++        return opened
++    kept = {(s, side) for s, side in opened if side != "buy" or (s not in e["first"] and s not in e["names"])}
++    return kept | ({(e["pick"], "buy")} if e["pick"] else set())
++
++
++def entry_compare(env):
++    """The core's cell against this answer. A cell on an off day, no cell on another day, another pick, room or slot, or a
++    rule part this calculator does not know: no match."""
++    mine, core = env["entry"], env["dec"].get("entry")
++    if mine is None:
++        return {"match": core is None, "oracle": None, "core": None if core is None else core.get("state")}
++    live = (core or {}).get("live") or {}
++    slot = (core or {}).get("names")
++    view = {"state": mine["state"], "pick": mine["pick"], "names": mine["names"], "stopped_on": mine["stop"], "room": mine["room"]}
++    theirs = {"state": (core or {}).get("state"), "pick": live.get("pick"), "names": slot, "stopped_on": (core or {}).get("stopped_on"),
++              "room": (core or {}).get("room")}
++    same = core is not None and all(view[k] == theirs[k] for k in ("state", "pick", "names", "stopped_on")) and abs(view["room"] - (theirs["room"] or 0.0)) < 1e-6
++    unknown = str(mine["problem"] or "").startswith("UNKNOWN_PART")
++    return {"match": same and not unknown, "oracle": view, "core": theirs, "problem": mine["problem"], "why": mine["why"]}
++
++
+ def engine_suppressed(dec):
+     """engine-3x: the decision's growth_engine cell says the index engine blocks every new buy (no cell = no)."""
+     return (dec.get("growth_engine") or {}).get("suppress_new_buys") is True
+@@ -2239,6 +2532,11 @@ def ticket_check(env, t):
+     if side == "buy" and cash_avail is not None:
+         while qty > 0 and Decimal(qty) * price * (1 + FEE_BUFFER) > Decimal(repr(cash_avail)):
+             qty -= 1   # G4: reduce to the verified order-available cash
++    e = env.get("entry") or {}
++    slot_on = side == "buy" and e.get("state") == "on"
++    by_module = slot_on and sym in e["first"]   # its own gate stands for requirement (5)
++    if slot_on and sym in e["new"]:   # every new 1x stock: the slot's room at the screen price of the +1% close
++        qty = min(qty, int(math.floor(Decimal(repr(e["room"])) * Decimal(repr(eq)) / (price * Decimal(repr(1 + SLOT_SHARE_PAD))))))
+     if qty > 0 and qty * ref < DEADBAND * eq:
+         qty = 0        # deadband on the final quantity (design 7-1 4)
+     out["items"]["qty"] = {"oracle": qty, "core": t.get("qty"), "match": qty == t.get("qty"), "delta": delta,
+@@ -2264,8 +2562,9 @@ def ticket_check(env, t):
+           for g in ("G0", "G1", "G2", "G3")}
+     out["items"]["gates"] = gm
+     kill = bool((env.get("core_cfg") or {}).get("kill_switch"))
+-    out["should_exist"] = ((sym, side) in env["open"] and all(gates.values()) and qty > 0 and not kill and not card_closed
+-                           and all(reqs[k] == "ok" for k in (0, 1, 2, 3, 4)) and d.get("registry") == "OK")
++    out["own_ok"] = (gates["G2"] and gates["G3"] and qty > 0 and not card_closed and d.get("registry") == "OK"
++                     and all(reqs[k] == "ok" for k in ((0, 1, 2, 3) if by_module else (0, 1, 2, 3, 4))))
++    out["should_exist"] = (sym, side) in env["open"] and all(gates.values()) and not kill and out["own_ok"]
+     # (4) M6 is a ticket condition too (rule file 134 "막힘 = 매수 검토가 열리지 않음", Judge 2026-10-15 3-13)
+     flat = [out["items"]["price"]["match"], out["items"]["qty"]["match"], out["items"]["cash"]["match"]]
+     flat += [v["match"] for v in (out["items"].get("requirements") or {}).values()]
+diff --git a/manage-us-stock-strategy/references/auto-core-decision.md b/manage-us-stock-strategy/references/auto-core-decision.md
+index 005e6ba..7fbbbb9 100644
+--- a/manage-us-stock-strategy/references/auto-core-decision.md
++++ b/manage-us-stock-strategy/references/auto-core-decision.md
+@@ -154,6 +154,21 @@ journal block, dirty paths, research wait, the S7 review file and id, ticket iss
+ - Card (exit-buy, `card_buy_limit`): a card EXIT takes no buy (`CARD_EXIT_NO_BUY`), a card TRIM takes one up to
+   `trim_target_weight` and none while that size is missing (`CARD_TRIM_SIZE_MISSING`). Such a symbol is no
+   redeployment candidate either (a TRIM with a size stays one).
++- First-buy slot (entry-slot, `auto_core_entry.py`, parts in `auto_core_entry_parts.py`): the policy section
++  `portfolio_exposure_policy.entry_rules` (absent or state `off` = nothing below runs; `record` = only the decision's
++  `entry` cell is written; `on` = it opens and sizes). Its lane is the first buy of a new 1x stock whose root is not held:
++  there the module's gate and trigger stand for requirement (5) and for the new evidence, requirements (1)-(4), the
++  product, the card, cash and S7 stay, one symbol a day is picked, and the ticket is issued again until its first fill.
++  A 1x stock here is every stock or sector ETF without leverage, the four index products (SOXL, TQQQ, DRAM, QQQ) apart.
++  Every new 1x stock ends inside the slot (`slot_total` of the equity less what the stocks bought after `slot_since`
++  weigh, at the +1% screen price; the last cut before the deadband), and a slot stock takes no further buy
++  (`ENTRY_SLOT:HELD_NO_ADD`). A ticket left twice comes again behind the other buys of the day. A slot stock at
++  `slot_stop` below its peak stops every buy of a new 1x stock until the sheet's `resume_after` names that day; so do a
++  passed `review_by` and the index engine's start record (room 0). A damaged sheet, a broken part or missing data closes
++  the buys of new stocks and of the slot's own stocks and still records a stop reached that day (`stopped_on`); sells, the other adds and leveraged products never read the
++  module. To stop buying while slot stocks are held, set `review_by` to a past day: state `off` gives those stocks back
++  to the present path, which may add to them. The cell holds every input, so another rule can be
++  tried on a recorded day (`auto_core_entry_try.py`).
+ - G0 all previous tickets classified and no open order; G1 data (T1 reconcile OK, state = broker snapshot,
+   S7 of the latest session and not fail-closed, policy thresholds as expected, symbol close and sigma);
+   G2 S7 (E >= 1.9 no buy, E >= 1.85 buy pause, projected E <= 1.55, cap 0.4, policy-registered instrument,
+diff --git a/manage-us-stock-strategy/schemas/auto-core-decision.schema.json b/manage-us-stock-strategy/schemas/auto-core-decision.schema.json
+index 581218b..402f7aa 100644
+--- a/manage-us-stock-strategy/schemas/auto-core-decision.schema.json
++++ b/manage-us-stock-strategy/schemas/auto-core-decision.schema.json
+@@ -163,6 +163,26 @@
+         }
+       }
+     },
++    "entry": {
++      "description": "entry-slot: the first-buy module's answer and the inputs it saw. Only with the policy section entry_rules in state record or on. The rule is a text (id@version), so a new rule needs no schema change. No amount, no quantity.",
++      "type": "object",
++      "additionalProperties": false,
++      "required": ["schema", "state", "status", "room", "live", "inputs", "names", "stopped_on", "problems", "order_authority", "quantity_authority", "execution_quantity"],
++      "properties": {
++        "schema": {"const": "entry-cell/v1"},
++        "state": {"enum": ["record", "on"]},
++        "status": {"type": "string", "minLength": 1},
++        "room": {"type": "number", "minimum": 0},
++        "live": {"type": ["object", "null"]},
++        "inputs": {"type": ["object", "null"]},
++        "names": {"type": "array", "items": {"type": "string"}},
++        "stopped_on": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
++        "problems": {"type": "array", "items": {"type": "string"}},
++        "order_authority": {"const": false},
++        "quantity_authority": {"const": "none"},
++        "execution_quantity": {"type": "null"}
++      }
++    },
+     "growth_engine": {
+       "description": "engine-3x (growth-engine/v1): the index engine's state and to-do of the day. Only with a start record, a held boost product, or an earlier cell to carry on a failed day. A to-do line, not an order ticket: no amount, no quantity.",
+       "type": "object",
+diff --git a/manage-us-stock-strategy/scripts/auto_core_decide.py b/manage-us-stock-strategy/scripts/auto_core_decide.py
+index 5e69a04..391e19b 100644
+--- a/manage-us-stock-strategy/scripts/auto_core_decide.py
++++ b/manage-us-stock-strategy/scripts/auto_core_decide.py
+@@ -44,6 +44,7 @@ from typing import Any, Callable
+ from zoneinfo import ZoneInfo
+ 
+ import auto_core_compare as compare_module
++import auto_core_entry
+ import auto_core_inputs as inputs
+ import auto_core_reconcile as core
+ import auto_core_rules as rules
+@@ -462,6 +463,15 @@ def alert_candidates(*, decision: dict[str, Any], previous: dict[str, Any] | Non
+         if result.get("nocard") and symbol not in tickets_module.PARKING_ETFS:
+             states[f"10:{symbol}"] = "review"
+             lines.append((f"10:{symbol}", f"\uce74\ub4dc \uc5c6\uc74c {symbol} \u2014 \uacf5\ud1b5 \uaddc\uce59\ub9cc\uc73c\ub85c \uc810\uac80 \uc911", True))
++    entry = decision.get("entry") or {}
++    if entry and entry["problems"] and (entry["state"] == "on" or entry["status"] != "OK"):
++        # entry-slot: "new-stock slot check needed (why, slot n%) - new-stock buys closed / record only, no order changes"
++        states["ENTRY_SLOT"] = ",".join(entry["problems"])
++        used = ((entry["inputs"] or {}).get("account") or {}).get("slot", {}).get("used")
++        lines.append(("ENTRY_SLOT", "\uc0c8 \uc885\ubaa9 \uc790\ub9ac \ud655\uc778 \ud544\uc694(" + states["ENTRY_SLOT"]
++                      + ("" if used is None else f" \u00b7 \uc790\ub9ac {used * 100:.1f}%") + ") \u2014 "
++                      + ("\uc0c8 \uc885\ubaa9 \ub9e4\uc218\ub9cc \ub9c9\ud798" if entry["state"] == "on"
++                         else "\uae30\ub85d\ub9cc \ud558\ub294 \uc911, \uc8fc\ubb38\ud45c\ub294 \uadf8\ub300\ub85c"), True))
+     account = decision["account"]
+     if account.get("state") in ("near", "review"):
+         states["2:V6"] = account["state"]
+@@ -572,6 +582,7 @@ def decide(*, output_root: Path = AUTO_OUTPUT_ROOT, config_path: Path = core.CON
+                           if run_day >= oldest and item is not None and item.get("growth_engine") is not None), None),
+         "cell": None, "resolve": resolve_session}
+     carry["known"] = known_before(previous_all, output_directory)
++    carry["entry"] = {"before": auto_core_entry.stopped_before(previous_all, day), "cell": None}  # entry-slot
+     try:
+         # 1 configuration, kill switch, provenance, profile alias.
+         config, config_reasons = core.load_config(config_path)
+@@ -895,9 +906,12 @@ def _run(*, decision: dict[str, Any], config: dict[str, Any], mode: str, provena
+                       "t1_result": decision["inputs"]["t1_result"]["sha256"]},
+         put_off_buys=put_off_buys(previous_all, previous_session),
+         hold_range=True,  # close-confirm e: every ticket carries its hold range (priceCalc band, hold)
+-        input_block=guard["reasons"], engine=None if engine is None else {**engine, "carry": carry["engine"]})
++        input_block=guard["reasons"], engine=None if engine is None else {**engine, "carry": carry["engine"]},
++        entry_carry=carry["entry"])
+     if carry["engine"]["cell"] is not None:
+         decision["growth_engine"] = carry["engine"]["cell"]
++    if carry["entry"]["cell"] is not None:
++        decision["entry"] = carry["entry"]["cell"]
+     gate1 = session["gate1"]
+     decision.update(symbols={symbol: _symbol_view(result) for symbol, result in session["symbols"].items()},
+                     evidence=session["evidence"], buy_requirements=session["rows"], tickets=session["planned"]["tickets"],
+@@ -1177,6 +1191,34 @@ def _bars_with_close(item: dict[str, Any] | None, session: str, price: Decimal)
+     return {**item, "raw": raw_b, "adjusted": raw_b if adjusted is raw else replaced(adjusted, adjusted_bar)}
+ 
+ 
++def _float(value: Any) -> float | None:
++    number = _decimal(value)
++    return None if number is None else float(number)
++
++
++def is_one_x_stock(symbol: str, multipliers: dict[str, Any]) -> bool:
++    """entry-slot: a stock or a sector ETF without leverage (not one of the four index products; one missing from the
++    multiplier list is one too). Whether it may be bought is the product approval's and the card's question."""
++    return symbol not in tickets_module.INDEX_ETFS and multipliers.get(symbol, 1) == 1
++
++
++def own_damage(symbol: str, own: dict[str, Any] | None, damage: list[dict[str, Any]], research: dict[str, Any],
++               accepted_on: str | None) -> list[str] | None:
++    """entry-slot: the symbol's own uncleared official damage facts of the R-REC1 window. None (closed) without its
++    prices, without today's research record, or when it fell 1 sigma60 or more on a day after the first record that has
++    none (the record-gap rule of R-REC1, read on the symbol itself)."""
++    if own is None or research["block"] is not None or not research["sessions"]:
++        return None
++    window = own["days"][-rules.C["RREC_WINDOW_SESSIONS"]:]
++    recorded = set(research["sessions"])
++    first = min(recorded)
++    for day, ret, sigma in list(zip(own["days"], own["ret1"], own["sigma60"]))[-len(window):]:
++        if day > first and day not in recorded and (ret is None or sigma is None or ret <= -rules.C["RREC_EV3_SIGMA"] * sigma):
++            return None
++    return [str(fact["fact_id"]) for fact in rules.uncleared_damage(
++        [fact for fact in damage if fact["symbol"] == symbol], window[0], window[-1], accepted_on)]
++
++
+ def evaluate_session(*, day: str, mode: str, issued_at: str, calendar: dict[str, Any], evaluation_session: str,
+                      bars: dict[str, dict[str, Any]], holdings: dict[str, int], cash: Decimal | None,
+                      deposit: Decimal | None, sectors: dict[str, Any], members: list[str],
+@@ -1188,7 +1230,8 @@ def evaluate_session(*, day: str, mode: str, issued_at: str, calendar: dict[str,
+                      put_off_buys: frozenset[str] = frozenset(),
+                      research: dict[str, Any], input_hashes: dict[str, Any],
+                      hold_range: bool = False, input_block: list[str] | None = None,
+-                     engine: dict[str, Any] | None = None) -> dict[str, Any]:
++                     engine: dict[str, Any] | None = None,
++                     entry_carry: dict[str, Any] | None = None) -> dict[str, Any]:
+     """F1 judgments, F4 requirements and gates, F5 tickets for one evaluation session.
+ 
+     decide and auto_core_replay both call this (one implementation). bars are load_symbol outputs for every
+@@ -1210,6 +1253,9 @@ def evaluate_session(*, day: str, mode: str, issued_at: str, calendar: dict[str,
+     engine (engine-3x): decide's engine_policy result with carry ({previous, cell}); the day's growth_engine cell is
+     left in carry["cell"], so it survives a later failure of the run. While the cell says suppress_new_buys, every buy
+     is blocked through input_block (ENGINE_PAUSE), never a sell gate. None (the replay, the default) = as before.
++    entry_carry (entry-slot): {before: the slot of the newest earlier entry cell, cell: this run's cell is left here}.
++    Without the policy section entry_rules, or in state off, nothing below differs. State record only writes the cell;
++    state on lets it open and size the first buys of new 1x stocks (ctx["entry"]), never a sell, an add or a leveraged buy.
+     """
+     sessions = sorted(calendar["sessions"])
+     later = [item for item in sessions if item > evaluation_session]
+@@ -1264,8 +1310,14 @@ def evaluate_session(*, day: str, mode: str, issued_at: str, calendar: dict[str,
+     cap = float(exposure_policy["single_stock_nominal_cap"])
+     projected_lte = float(exposure_policy["thresholds"]["exposure_increasing_projected_exposure_lte"])
+     add_supplement = add_supplement_instrument(exposure_policy)
++    entry_book = exposure_policy.get("entry_rules")
++    entry_state = "off" if entry_carry is None else auto_core_entry.state_of(entry_book)  # the replay has none
++    # entry-slot: the new 1x stocks (not held, no index ETF). Their target is asked while the evidence is valid.
++    new_stocks = [] if entry_state == "off" else sorted(
++        symbol for symbol in symbols_out if symbol not in holdings and is_one_x_stock(symbol, multipliers))
+     proposal_symbols = sorted(symbol for symbol in symbols_out
+                               if evidence[symbol]["buy"]["new_basis_met"]
++                              or (symbol in new_stocks and evidence[symbol]["buy"]["basis_met"])
+                               or (((add_supplement is not None and symbol == add_supplement) or symbol in put_off_buys)
+                                   and evidence[symbol]["buy"]["basis_met"]))
+     proposals, proposal_index = [], []
+@@ -1375,6 +1427,57 @@ def evaluate_session(*, day: str, mode: str, issued_at: str, calendar: dict[str,
+         "indicators": {symbol: marks_of(item) for symbol, item in symbols_out.items()},
+     }
+ 
++    def entry_row(symbol: str, own: dict[str, Any] | None, evidence_of: dict[str, Any], gate: str, room: float) -> dict[str, Any]:
++        requirement, only_earnings = tickets_module.entry_requirements(ctx, symbol, room) if symbol in new_stocks else ("no", False)
++        return {"symbol": symbol, "held": symbol in holdings, "leverage": 1 if is_one_x_stock(symbol, multipliers) else
++                multipliers.get(symbol) if multipliers.get(symbol) != 1 else None,
++                "root": entry_book["roots"].get(symbol), "requirements": requirement, "only_earnings": only_earnings,
++                "basis": evidence_of["basis_met"], "new_basis": evidence_of["new_basis_met"],
++                "moves": auto_core_entry.moves_of(own), "damage": own_damage(symbol, own, damage, research, accepted_on[symbol]),
++                "main_gate": gate, "overlap": auto_core_entry.overlap_of(symbol, series, weights)}
++
++    def entry_cell() -> dict[str, Any]:
++        """entry-slot: the module's cell of the day, or the closed one when its sheet or its inputs are damaged."""
++        held = {symbol: {"weight": weights.get(symbol), "stock": is_one_x_stock(symbol, multipliers),
++                         "since": (peaks.get(symbol) or {}).get("basis_date"),
++                         "close": _float((peaks.get(symbol) or {}).get("close")),
++                         "peak": _float((peaks.get(symbol) or {}).get("peak"))} for symbol in holdings}
++        try:
++            fence, roots = auto_core_entry.clean_book(entry_book)["fence"], entry_book["roots"]
++            slot = auto_core_entry.slot_state(held, (entry_carry or {}).get("before"), fence, day)
++            room = 0.0 if slot["used"] is None else max(0.0, round(fence["slot_total"] - slot["used"], 6))
++            rooted = [symbol for symbol in sorted(holdings) if symbol not in tickets_module.PARKING_ETFS]
++            names = lambda chosen: sorted({roots.get(symbol) for symbol in chosen}, key=lambda name: (name is None, name))  # noqa: E731
++            return auto_core_entry.evaluate(
++                entry_book, [entry_row(symbol, series.get(symbol), evidence[symbol]["buy"], shocks[symbol]["status"], room)
++                             for symbol in sorted(symbols_out)],
++                {"run_day": day, "held_roots": names(rooted), "slot": slot, "min_order": float(tickets_module.S["DEADBAND"]),
++                 "core_roots": names([symbol for symbol in rooted if symbol not in slot["names"]]),
++                 "outside_hold": None if engine is None else "INDEX_ENGINE"})
++        except Exception as exc:  # noqa: BLE001 - the module never stops the run: the sells would be lost with it
++            return auto_core_entry.broken(entry_book, exc, held, (entry_carry or {}).get("before"), day)
++
++    def entry_view(cell: dict[str, Any]) -> dict[str, Any]:
++        """What plan() reads of the cell (state on only)."""
++        rows_of = {item["symbol"]: item for item in (cell["live"] or {}).get("rows") or []}
++        return {"pick": (cell["live"] or {}).get("pick"), "room": cell["room"], "rule": (cell["live"] or {}).get("rule") or cell["status"],
++                "names": cell["names"],
++                "lanes": {symbol: (rows_of.get(symbol) or {}).get("lane", "first") for symbol in new_stocks},
++                "why": {symbol: (rows_of[symbol]["why"] or [(cell["live"] or {}).get("why") or "NOT_FIRST_IN_LINE"])[0]
++                        if symbol in rows_of else cell["status"] for symbol in new_stocks}}
++
++    def entry_at(symbol: str, own: dict[str, Any] | None, evidence_of: dict[str, Any], gate: str) -> dict[str, Any] | None:
++        """hold_eval: only the picked symbol's own gate and trigger are asked again at another close; the order stays."""
++        entry = ctx.get("entry")
++        if entry is None or symbol != entry["pick"]:
++            return entry
++        inputs_of = entry_carry["cell"]["inputs"]
++        row = next(item for item in inputs_of["rows"] if item["symbol"] == symbol)
++        answer = auto_core_entry.judge(
++            {**row, "moves": auto_core_entry.moves_of(own), "main_gate": gate, "basis": evidence_of["basis_met"],
++             "new_basis": evidence_of["new_basis_met"]}, inputs_of["account"], entry_book["live"], entry_book["fence"])
++        return entry if answer["open"] == "ok" else {**entry, "pick": None, "why": {**entry["why"], symbol: answer["why"][0]}}
++
+     def hold_eval(symbol: str, price: Decimal) -> dict[str, Any] | None:
+         """close-confirm e: plan()'s ctx at the time of the call (a shallow copy) with `symbol`'s evaluation-session
+         close replaced by `price` (_bars_with_close) and that symbol recomputed by the same calls as above: series,
+@@ -1391,8 +1494,9 @@ def evaluate_session(*, day: str, mode: str, issued_at: str, calendar: dict[str,
+             series_b[symbol] = rules.build_series(changed["adjusted"], sessions, evaluation_session)
+         closes_b = raw_closes(bars_b)
+         result, evidence_b = judge(symbol, changed)
++        shock_b = shock_of(symbol, series_b)
+         row = requirement_row(symbol, tickets_module.rule_file_nominal(holdings, closes_b, deposit, multipliers),
+-                              closes_b, evidence_b, shock_of(symbol, series_b))
++                              closes_b, evidence_b, shock_b)
+         view = dict(ctx)
+         scenarios_b = {key: value for key, value in view["scenarios"].items() if key != symbol}
+         if series_b.get(symbol):
+@@ -1402,6 +1506,8 @@ def evaluate_session(*, day: str, mode: str, issued_at: str, calendar: dict[str,
+                     buy_rows=[row if item["code"] == symbol else item for item in view["buy_rows"]],
+                     data_reasons={**view["data_reasons"], symbol: data_reason(result)}, scenarios=scenarios_b,
+                     indicators={**view["indicators"], symbol: marks_of(result)}, model_for=None, hold_eval=None)
++        if view.get("entry") is not None:
++            view["entry"] = entry_at(symbol, series_b.get(symbol), evidence_b["buy"], shock_b["status"])
+         return view
+ 
+     if engine is not None and review.get("engine") is not None:
+@@ -1421,6 +1527,10 @@ def evaluate_session(*, day: str, mode: str, issued_at: str, calendar: dict[str,
+         engine["carry"]["cell"] = cell
+         if cell["suppress_new_buys"]:
+             ctx["input_block"].append(ENGINE_PAUSE)
++    if entry_state != "off":
++        entry_carry["cell"] = entry_cell()
++        if entry_state == "on":
++            ctx["entry"] = entry_view(entry_carry["cell"])
+     if hold_range:
+         ctx["hold_eval"] = hold_eval
+     planned = tickets_module.plan(ctx)
+@@ -1539,6 +1649,8 @@ def _settle(decision: dict[str, Any], carry: dict[str, Any]) -> None:
+                         attributed_orders=[dict(entry) for entry in carry["attributed_orders"]],
+                         open_tickets=[dict(ticket) for ticket in carry["open_tickets"]])
+         _engine_carry(decision, carry["engine"])
++        if carry["entry"]["cell"] is not None:  # entry-slot: a stop found by a run that failed later is not lost
++            decision["entry"] = carry["entry"]["cell"]
+         # exit-buy: nothing was judged, so the next run compares with what was known before this one.
+         decision["facts_seen"] = list(carry["known"]["facts_seen"])
+         decision["alert_states"] = decision["alert_states"] or dict(carry["known"]["alert_states"])
+diff --git a/manage-us-stock-strategy/scripts/auto_core_entry.py b/manage-us-stock-strategy/scripts/auto_core_entry.py
+new file mode 100644
+index 0000000..2b20107
+--- /dev/null
++++ b/manage-us-stock-strategy/scripts/auto_core_entry.py
+@@ -0,0 +1,237 @@
++"""entry-slot (a): the first buy of a new 1x stock inside a small slot. The assembler and the fence; a new rule changes the
++rule sheet (portfolio_exposure_policy.entry_rules) or auto_core_entry_parts.py, not this file. No file, clock, network
++or order: order_authority=false, quantity_authority=none. It gives open/blocked, why, the order and the room left (a
++ratio of the equity) - never a quantity; the core cuts its own quantity to the room (cap_shares)."""
++
++from __future__ import annotations
++
++import copy
++import math
++from datetime import date
++from decimal import Decimal
++from typing import Any
++
++import auto_core_entry_parts as entry_parts
++
++SCHEMA = "entry-rules-1.0"
++KINDS = ("gate", "trigger", "order")
++STATES = ("off", "record", "on")
++SLOT_MAX = 0.10  # against a typing slip: a larger slot needs a new calculation and a code change
++SLOT_SINCE, SLOT_STOP = "2026-12-25", 0.2  # of a day whose sheet cannot be read (the design's own first day and stop)
++MOVES_KEPT = 20  # sessions of own moves kept in the decision (the longest rest a rule may ask for)
++OVERLAP_SESSIONS = 60
++
++
++def _day(value: Any) -> bool:
++    try:
++        return isinstance(value, str) and date.fromisoformat(value).isoformat() == value
++    except ValueError:
++        return False
++
++
++def clean_rule(raw: Any) -> dict[str, Any]:
++    """One rule. A missing or unknown value is a ValueError, never a default."""
++    if not isinstance(raw, dict) or set(raw) != {"id", "version", *KINDS} or not isinstance(raw["id"], str) or not raw["id"] \
++            or type(raw["version"]) is not int or raw["version"] < 1:
++        raise ValueError("ENTRY_RULE_SHAPE")
++    for kind in KINDS:
++        cell = raw[kind]
++        if not isinstance(cell, dict) or cell.get("part") not in entry_parts.PARTS[kind]:
++            raise ValueError("ENTRY_RULE_PART:" + kind)
++        limits = entry_parts.PARTS[kind][cell["part"]][1]
++        if set(cell) != {"part", *limits}:
++            raise ValueError("ENTRY_RULE_VALUES:" + kind)
++        for name, span in limits.items():
++            value = cell[name]
++            good = (type(value) is bool if span is bool else
++                    isinstance(value, list) and all(isinstance(item, str) for item in value) if span is list else
++                    type(value) in ((int,) if type(span[0]) is int else (int, float)) and span[0] <= value <= span[1])
++            if not good:
++                raise ValueError("ENTRY_RULE_VALUE:" + name)
++    return raw
++
++
++def clean_book(raw: Any) -> dict[str, Any]:
++    if not isinstance(raw, dict) or set(raw) != {"schema", "state", "fence", "roots", "live"} or raw["schema"] != SCHEMA \
++            or raw["state"] not in STATES:
++        raise ValueError("ENTRY_BOOK_SHAPE")
++    fence, roots = raw["fence"], raw["roots"]
++    if not isinstance(fence, dict) or set(fence) != {"slot_total", "slot_stop", "review_by", "resume_after", "slot_since"} \
++            or not all(type(fence[key]) is float and 0 < fence[key] <= top for key, top in (("slot_total", SLOT_MAX), ("slot_stop", 0.5))) \
++            or not all(_day(fence[key]) for key in ("review_by", "slot_since")) \
++            or not (fence["resume_after"] is None or _day(fence["resume_after"])):
++        raise ValueError("ENTRY_FENCE")
++    if not isinstance(roots, dict) or not all(isinstance(name, str) and name for pair in roots.items() for name in pair):
++        raise ValueError("ENTRY_ROOTS")
++    clean_rule(raw["live"])
++    return raw
++
++
++def state_of(raw: Any) -> str:
++    """off without the section. A damaged section counts as on: it blocks the first buys of new stocks (evaluate)."""
++    if raw is None or isinstance(raw, dict) and raw.get("state") == "off":
++        return "off"
++    return "record" if isinstance(raw, dict) and raw.get("state") == "record" else "on"
++
++
++# The lane: the first buy of a new 1x stock of another root than the holdings. Anything else stays on the present path.
++LANE = {
++    "NOT_FIRST_BUY": lambda r, a: r["held"] is not False,
++    "NOT_ONE_TIMES": lambda r, a: r["leverage"] != 1,  # an index ETF comes with None
++    "SAME_ROOT_AS_HELD": lambda r, a: not r["root"] or r["root"] in a["held_roots"] or None in a["held_roots"],
++}
++# The fence: looked at last, whatever the rule's parts say. One hit closes the row. No rule holds one of these.
++FENCE = {
++    "REQUIREMENTS": lambda r, a, f: r["requirements"] != "ok",  # cells 1-4, product approval, data, card, not one share
++    "OWN_DAMAGE": lambda r, a, f: r["damage"] is None or bool(r["damage"]),
++    "SLOT_FULL": lambda r, a, f: a["slot"]["used"] is None or f["slot_total"] - a["slot"]["used"] < a["min_order"],
++    "SLOT_STOPPED": lambda r, a, f: a["slot"]["stopped_on"] is not None and (
++        f["resume_after"] is None or a["slot"]["stopped_on"] > f["resume_after"]),
++    "REVIEW_OVERDUE": lambda r, a, f: a["run_day"] > f["review_by"],
++    "OUTSIDE_HOLD": lambda r, a, f: a["outside_hold"] is not None,  # another module says "not today"
++}
++
++
++def slot_names(holdings: dict[str, dict[str, Any]], since: str) -> list[str]:
++    return sorted(s for s, h in holdings.items() if h["stock"] and (h["since"] is None or h["since"] > since))
++
++
++def slot_state(holdings: dict[str, dict[str, Any]], before: dict[str, Any] | None, fence: dict[str, Any], run_day: str
++               ) -> dict[str, Any]:
++    """The slot = every stock held since after slot_since (bought by hand too): no list, no file, read off the holdings.
++    Only the stop day is carried. holdings: {symbol: {weight, stock (no index or leveraged product), since (the first
++    reconciled day of this holding), close, peak}}; an unknown value makes the slot unknown (closed), and the others still stop it."""
++    mine = {s: holdings[s] for s in slot_names(holdings, fence["slot_since"])}
++    known = all(h["since"] and h["weight"] is not None and h["close"] and h["peak"] for h in mine.values())
++    drop = max((round(1 - h["close"] / h["peak"], 9) for h in mine.values() if h["close"] and h["peak"]), default=0.0)
++    stopped = (before or {}).get("stopped_on")
++    if drop >= fence["slot_stop"]:
++        stopped = run_day
++    return {"names": sorted(mine), "used": round(math.fsum(round(h["weight"], 6) for h in mine.values()), 6) if known else None,
++            "stopped_on": stopped}
++
++
++def judge(row: dict[str, Any], account: dict[str, Any], rule: dict[str, Any], fence: dict[str, Any]) -> dict[str, Any]:
++    """One symbol's answer. Pure, so the +/-1% check of a ticket calls it again with another close."""
++    out = {"symbol": row["symbol"], "lane": "first", "open": "ok", "why": [], "again": None}
++    other = [name for name, bad in LANE.items() if bad(row, account)]
++    if other:
++        return {**out, "lane": "main", "open": "no", "why": ["lane:" + name for name in other]}
++    for kind in ("gate", "trigger"):
++        part = entry_parts.PARTS[kind][rule[kind]["part"]][0]
++        try:
++            got = part(copy.deepcopy(row), {key: value for key, value in rule[kind].items() if key != "part"})
++            s, why, again = got["s"], str(got["why"]), got["again"]
++        except Exception as exc:  # noqa: BLE001 - a broken part = unknown = closed
++            s, why, again = "unk", "PART_ERROR:" + type(exc).__name__, None
++        if s != "ok":
++            out["open"] = "no" if s == "no" and out["open"] != "unk" else "unk"
++            out["why"].append(kind + ":" + why)
++            out["again"] = again if out["again"] is None else out["again"]
++    blocked = [name for name, bad in FENCE.items() if bad(row, account, fence)]
++    if blocked:
++        out["open"], out["why"] = "no", ["fence:" + name for name in blocked] + out["why"]
++    return out
++
++
++def run_rule(rows: list[dict[str, Any]], account: dict[str, Any], rule: dict[str, Any], fence: dict[str, Any]
++             ) -> dict[str, Any]:
++    judged = {row["symbol"]: judge(row, account, rule, fence) for row in rows}
++    part = entry_parts.PARTS["order"][rule["order"]["part"]][0]
++    # soft_block: blocked for a few days only - its earnings day, or the requirements pass and the gate rests. A symbol
++    # the lane does not take (the root already held) never keeps the slot empty for itself.
++    seen = [{**copy.deepcopy(row), "open": judged[row["symbol"]]["open"],
++             "soft_block": judged[row["symbol"]]["lane"] == "first" and (
++                 row["only_earnings"] or (row["requirements"] == "ok" and judged[row["symbol"]]["again"] is not None))}
++            for row in rows]
++    try:
++        line, why = part(seen, {key: value for key, value in rule["order"].items() if key != "part"})
++        line = [symbol for symbol in dict.fromkeys(line) if symbol in judged and judged[symbol]["open"] == "ok"]
++    except Exception as exc:  # noqa: BLE001 - no order = nothing is picked
++        line, why = [], "PART_ERROR:" + type(exc).__name__
++    return {"rule": "%s@%d" % (rule["id"], rule["version"]), "pick": line[0] if line else None, "line": line, "why": why,
++            "rows": [judged[symbol] for symbol in sorted(judged)]}
++
++
++def evaluate(book: Any, rows: list[dict[str, Any]], account: dict[str, Any]) -> dict[str, Any]:
++    """The decision's `entry` cell. What came in goes out with the answer, so any later rule can be run on that day."""
++    clean_book(book)
++    slot, fence, run_day = account["slot"], book["fence"], account["run_day"]
++    if fence["slot_since"] > run_day or (fence["resume_after"] or "") > run_day:
++        raise ValueError("ENTRY_FENCE_LATER_DAY")  # it would empty the slot, or shut off a stop that has not come yet
++    # Shut for every new 1x stock, also those of a held root on the present path: they end in the same slot.
++    shut = [name for name in ("SLOT_STOPPED", "REVIEW_OVERDUE", "OUTSIDE_HOLD") if FENCE[name](None, account, fence)]
++    room = 0.0 if slot["used"] is None or shut else max(0.0, round(fence["slot_total"] - slot["used"], 6))
++    problems = [name for name, hit in (
++        ("SLOT_UNKNOWN", slot["used"] is None), ("SLOT_OVER", slot["used"] is not None and slot["used"] > fence["slot_total"]),
++        ("SLOT_STOPPED", "SLOT_STOPPED" in shut), ("REVIEW_OVERDUE", "REVIEW_OVERDUE" in shut),
++        ("HELD_ROOT_UNKNOWN", None in account["held_roots"])) if hit]
++    return cell(book["state"], "OK", room, run_rule(rows, account, book["live"], fence),
++                copy.deepcopy({"rows": rows, "account": account}), problems, slot)
++
++
++def cell(state: str, status: str, room: float, live: dict[str, Any] | None, inputs: dict[str, Any] | None,
++         problems: list[str], slot: dict[str, Any]) -> dict[str, Any]:
++    return {"schema": "entry-cell/v1", "state": state, "status": status, "room": room, "live": live, "inputs": inputs,
++            "names": slot["names"], "stopped_on": slot["stopped_on"], "problems": problems, "order_authority": False, "quantity_authority": "none", "execution_quantity": None}
++
++
++def broken(raw: Any, exc: Exception, holdings: dict[str, dict[str, Any]], before: dict[str, Any] | None, run_day: str
++           ) -> dict[str, Any]:
++    """The sheet is damaged or the inputs could not be made: the first buys of new stocks and the adds to the slot's own
++    stocks are closed (state on), the sells, the other adds and the leveraged products stay as they are. In state record
++    it only says so. The stop is still looked at and carried: a stop reached meanwhile is not lost."""
++    fence = raw.get("fence") if isinstance(raw, dict) and isinstance(raw.get("fence"), dict) else {}
++    since, stop = fence.get("slot_since"), fence.get("slot_stop")
++    status = ("BOOK_INVALID:" + str(exc)) if isinstance(exc, ValueError) and str(exc).startswith("ENTRY_") else \
++        "ENTRY_ERROR:" + type(exc).__name__
++    return cell(state_of(raw), status, 0.0, None, None, [status],
++                slot_state(holdings, before, {"slot_since": since if _day(since) and since <= run_day else SLOT_SINCE,
++                                              "slot_stop": stop if type(stop) is float and 0 < stop <= 0.5 else SLOT_STOP}, run_day))
++
++
++def cap_shares(qty: int, room: float, equity: Decimal, price: Decimal) -> int:
++    """The slot's cut, after every other size rule. It never raises a quantity."""
++    return min(qty, int(math.floor(Decimal(str(room)) * equity / price)))
++
++
++# ---- what the core hands in --------------------------------------------------------------------------------------------
++
++def moves_of(series: dict[str, Any] | None) -> list[dict[str, Any]] | None:
++    """The symbol's own last moves: [{day, ret, sigma60}], the evaluation session last."""
++    if series is None:
++        return None
++    return [{"day": day, "ret": None if ret is None else round(ret, 8), "sigma60": None if sigma is None else round(sigma, 8)}
++            for day, ret, sigma in list(zip(series["days"], series["ret1"], series["sigma60"]))[-MOVES_KEPT:]]
++
++
++def overlap_of(symbol: str, series: dict[str, dict[str, Any] | None], weights: dict[str, float]) -> float | None:
++    """Correlation of the last 60 daily returns with the present holdings at their present weights; None = unknown."""
++    own = series.get(symbol)
++    held = {name: series.get(name) for name, weight in weights.items() if weight and name != symbol}
++    if own is None or not held or any(item is None for item in held.values()):
++        return None
++    days = own["days"][-OVERLAP_SESSIONS:]
++    if any(item["days"][-OVERLAP_SESSIONS:] != days for item in held.values()):
++        return None
++    mine = own["ret1"][-OVERLAP_SESSIONS:]
++    if len(days) < OVERLAP_SESSIONS or any(ret is None for item in [own, *held.values()] for ret in item["ret1"][-OVERLAP_SESSIONS:]):
++        return None
++    rest = [math.fsum(weights[name] * item["ret1"][-OVERLAP_SESSIONS:][index] for name, item in sorted(held.items()))
++            for index in range(len(days))]
++    mean_m, mean_r = math.fsum(mine) / len(mine), math.fsum(rest) / len(rest)
++    top = math.fsum((a - mean_m) * (b - mean_r) for a, b in zip(mine, rest))
++    low = math.sqrt(math.fsum((a - mean_m) ** 2 for a in mine) * math.fsum((b - mean_r) ** 2 for b in rest))
++    return round(top / low, 6) if low > 0 else None
++
++
++def stopped_before(previous_all: list[tuple[str, Any]], run_day: str) -> dict[str, Any] | None:
++    """{stopped_on} of the newest earlier decision that has an entry cell, however old and also of a damaged day. A cell
++    that cannot be read may have held a stop day, so it counts as one of today (only the sheet reopens it)."""
++    for _day_name, item in reversed(previous_all):
++        found = item.get("entry") if isinstance(item, dict) else None
++        if found is None:
++            continue
++        stop = found.get("stopped_on", "") if isinstance(found, dict) else ""
++        return {"stopped_on": stop if stop is None or _day(stop) else run_day}
++    return None
+diff --git a/manage-us-stock-strategy/scripts/auto_core_entry_parts.py b/manage-us-stock-strategy/scripts/auto_core_entry_parts.py
+new file mode 100644
+index 0000000..fbac573
+--- /dev/null
++++ b/manage-us-stock-strategy/scripts/auto_core_entry_parts.py
+@@ -0,0 +1,64 @@
++"""entry-slot (a): the parts of the first-buy rule. Pure functions only: no file, clock, account or policy read, no amount,
++no quantity, no order. A new rule = one function and one line in PARTS at the bottom.
++
++Every gate and trigger answers {"s": "ok|no|unk", "why": code, "again": sessions until another look or None}. Only an
++order part names symbols: (the open symbols in line, why the slot stays empty or None)."""
++
++from __future__ import annotations
++
++from typing import Any
++
++
++def say(s: str, why: str, again: int | None = None) -> dict[str, Any]:
++    return {"s": s, "why": why, "again": again}
++
++
++# gate: when to rest
++def own_shock_rest(row: dict[str, Any], v: dict[str, Any]) -> dict[str, Any]:
++    """Rest `rest` sessions after the symbol's own one-day fall of `sigma` x sigma60 or more."""
++    moves = row.get("moves")
++    if not moves or len(moves) < v["rest"] or any(m["ret"] is None or not m["sigma60"] for m in moves[-v["rest"]:]):
++        return say("unk", "OWN_PRICE_MISSING")
++    for ago, move in enumerate(reversed(moves[-v["rest"]:])):  # ago 0 = the evaluation session
++        if move["ret"] < 0 and move["ret"] <= -v["sigma"] * move["sigma60"]:
++            return say("no", "OWN_SHOCK:" + move["day"], v["rest"] - ago)
++    return say("ok", "NO_RECENT_SHOCK")
++
++
++def main_recovery(row: dict[str, Any], v: dict[str, Any]) -> dict[str, Any]:
++    """The recovery gate R-REC1 as the core already answered it."""
++    return say(row.get("main_gate") or "unk", "MAIN_RECOVERY_GATE")
++
++
++# trigger: when to open
++def while_valid(row: dict[str, Any], v: dict[str, Any]) -> dict[str, Any]:
++    return say("ok", "BASIS_VALID") if row.get("basis") else say("no", "NO_BASIS")
++
++
++def new_evidence(row: dict[str, Any], v: dict[str, Any]) -> dict[str, Any]:
++    return say("ok", "NEW_EVIDENCE") if row.get("new_basis") else say("no", "NOT_NEW_EVIDENCE")
++
++
++# order: what first. rows = each symbol's row and its answer ("open", "soft_block")
++def root_then_overlap(rows: list[dict[str, Any]], v: dict[str, Any]) -> tuple[list[str], str | None]:
++    """The user's roots first, then what moves least with the holdings. hold: while a symbol of a first root is only
++    briefly blocked (earnings day, the rest after a fall) the slot is not given to another root."""
++    first = set(v["first_roots"])
++    line = sorted((r for r in rows if r["open"] == "ok"),
++                  key=lambda r: (r["root"] not in first, 9.0 if r.get("overlap") is None else r["overlap"], r["symbol"]))
++    waiting = sorted(r["symbol"] for r in rows if r["root"] in first and r["open"] != "ok" and r["soft_block"])
++    if v["hold"] and waiting and line and line[0]["root"] not in first:
++        return [], "HOLD_FOR:" + ",".join(waiting)
++    return [r["symbol"] for r in line], None
++
++
++def by_symbol(rows: list[dict[str, Any]], v: dict[str, Any]) -> tuple[list[str], str | None]:
++    return sorted(r["symbol"] for r in rows if r["open"] == "ok"), None
++
++
++# kind -> part name -> (function, the values it takes and their span; whole-number ends = whole numbers only; bool / list = that type)
++PARTS: dict[str, dict[str, tuple[Any, dict[str, Any]]]] = {
++    "gate": {"own_shock_rest": (own_shock_rest, {"sigma": (1.0, 5.0), "rest": (1, 20)}), "main_recovery": (main_recovery, {})},
++    "trigger": {"while_valid": (while_valid, {}), "new_evidence": (new_evidence, {})},
++    "order": {"root_then_overlap": (root_then_overlap, {"first_roots": list, "hold": bool}), "by_symbol": (by_symbol, {})},
++}
+diff --git a/manage-us-stock-strategy/scripts/auto_core_entry_try.py b/manage-us-stock-strategy/scripts/auto_core_entry_try.py
+new file mode 100644
+index 0000000..f603b32
+--- /dev/null
++++ b/manage-us-stock-strategy/scripts/auto_core_entry_try.py
+@@ -0,0 +1,31 @@
++"""entry-slot (a): try another first-buy rule on the days already recorded (each decision's entry.inputs), outside the core.
++No policy, ticket or account is touched. Every rule keeps its own paper slot from the first day: "picked" is a calculation,
++never a fill."""
++
++from __future__ import annotations
++
++import copy
++
++import auto_core_entry as entry
++
++
++def try_rule(records, rule, fence, weight=0.032):
++    """records = [(day, inputs)] -> [(day, pick, why the slot stayed empty)]. The real slot is replaced by what this rule
++    would have picked, `weight` of the equity each."""
++    entry.clean_rule(rule)
++    out, mine = [], {}
++    for day, inputs in records:
++        rows, account = copy.deepcopy(inputs["rows"]), copy.deepcopy(inputs["account"])
++        for r in rows:
++            r["held"] = r["symbol"] in mine or (r["held"] and r["symbol"] not in inputs["account"]["slot"]["names"])
++        account["held_roots"] = account["core_roots"] + sorted(set(mine.values()))
++        account["slot"] = {"names": sorted(mine), "used": round(weight * len(mine), 6), "stopped_on": None}
++        got = entry.run_rule(rows, account, rule, fence)
++        out.append((day, got["pick"], got["why"]))
++        if got["pick"]:
++            mine[got["pick"]] = next(r["root"] for r in rows if r["symbol"] == got["pick"])
++    return out
++
++
++def summary(days):
++    return {"picked": [(d, p) for d, p, _ in days if p], "days_kept_empty": sum(bool(w) for _, _, w in days)}
+diff --git a/manage-us-stock-strategy/scripts/auto_core_tickets.py b/manage-us-stock-strategy/scripts/auto_core_tickets.py
+index 9dccc0d..6351af1 100644
+--- a/manage-us-stock-strategy/scripts/auto_core_tickets.py
++++ b/manage-us-stock-strategy/scripts/auto_core_tickets.py
+@@ -28,6 +28,7 @@ from auto_core_reconcile import ET, US_DAY_CLOSE, _kst_moment  # recon-dt2: T1's
+ from auto_core_reconcile import _clock as order_clock  # T1's ust21150 ord_time reading (KST, "17:29:23" or "172923")
+ from portfolio_exposure import WEIGHT_STEP, earnings_blackout, effective_exposure, floor_to_step
+ 
++import auto_core_entry
+ import auto_core_rules as rules
+ 
+ 
+@@ -55,6 +56,7 @@ SIZING: dict[str, tuple[Any, str]] = {
+     "R1_ATR_MULT": (Decimal("0.75"), "trade-timing-validation.md Stop and invalidation: 20EMA - 0.75 ATR14; display-only 1R (user decision ext-1012-setup B, 2026-10-12)"),
+ }
+ S = {name: value for name, (value, _source) in SIZING.items()}
++ENTRY_BAND_HIGH = 1 + S["PRICE_RANGE"]  # entry-slot: the +1% end of the valid close range
+ # Policy values the code relies on; checked against alert_policy through the S7 review on every run.
+ POLICY_EXPECTED = {"target_exposure": 1.55, "reduce_when_exposure_gte": 1.85,
+                    "hard_ceiling_when_exposure_gte": 1.9, "single_stock_nominal_cap": 0.4}
+@@ -68,6 +70,7 @@ ONE_X_UNREGISTERED = ("PWR", "LITE", "MRVL")
+ ONE_BUY = "ONE_BUY_PER_DAY"  # buy-joint: _one_buy
+ ALLOWED_NO_TICKET = ("DEADBAND", "LOT_ZERO", "CASH_ZERO", "REGRET_ZERO", "G2B_CAP", ONE_BUY)
+ CARD_EXIT_NO_BUY = "CARD_EXIT_NO_BUY"  # exit-buy: card_buy_limit
++ENTRY_SLOT = "ENTRY_SLOT"  # entry-slot: the first buy of a new 1x stock (auto_core_entry)
+ AUTHORITY = {"order_authority": False, "quantity_authority": "ORDER_TICKET_HUMAN_ENTRY", "execution_quantity": None}
+ SIDE_NAMES = {"sell": "\ub9e4\ub3c4", "buy": "\ub9e4\uc218"}  # Korean side names in ust21150 slby_tp_nm
+ LOC_TYPE = "Limit On Close"  # ust21150 frgn_trde_tp of a LOC order (measurements 2026-10-10)
+@@ -850,22 +853,54 @@ def _plan_buy(ctx: dict[str, Any], row: dict[str, Any], add_symbols: set[str], g
+     # buy-joint: a buy the one-a-day rule put off yesterday opens again while its evidence still meets the basis.
+     put_off = symbol in (ctx.get("put_off_buys") or ())
+     opened = evidence["new_basis_met"] or ((symbol in add_symbols or put_off) and evidence["basis_met"])
+-    if not opened:
++    # entry-slot: the module alone opens the symbols of its lane (neither new evidence, an S7 add nor yesterday's turn
++    # does), and a stock already in the slot takes no further buy.
++    entry = ctx.get("entry")
++    first = _in_entry_lane(ctx, symbol)
++    if (first and symbol != entry["pick"]) or (entry is not None and symbol in entry["names"]):
++        if opened:
++            blocked.append({"symbol": symbol, "side": "buy", "reasons": [
++                ENTRY_SLOT + ":" + (entry["why"].get(symbol, "CLOSED") if first else "HELD_NO_ADD")]})
+         return None
+-    candidates.append({"symbol": symbol, "side": "buy", "trigger": "NEW_EVIDENCE" if evidence["new_basis_met"]
++    if not (opened or first):
++        return None
++    candidates.append({"symbol": symbol, "side": "buy", "trigger": ENTRY_SLOT if first
++                       else "NEW_EVIDENCE" if evidence["new_basis_met"]
+                        else "S7_ADD_RECOMMENDATION" if symbol in add_symbols else ONE_BUY})
+     # r2 R2-1: without an OK research record of the day every buy (index ETFs included) is blocked.
+     research = [f"RESEARCH_RECORD_NOT_OK:{ctx['research_block']}"] if ctx["research_block"] is not None else []
+     # coreinput: an uncommitted or missing docs/claude judgment input blocks every buy too.
+     # buy-joint: a day the whole run is on hold (G0/G1) does not use up the turn of a buy that waits.
+     held_up = [ONE_BUY] if put_off and global_reasons else []
+-    reasons = list(global_reasons) + held_up + research + list(ctx.get("input_block") or []) + \
+-        list((ctx["checks"].get(symbol) or {}).get("reasons") or []) + ctx["data_reasons"].get(symbol, [])
+-    closed = card_buy_limit(ctx["checks"].get(symbol))[1]  # exit-buy
+-    reasons += [closed] if closed else []
++    reasons = list(global_reasons) + held_up + research + list(ctx.get("input_block") or []) + _own_buy_reasons(ctx, symbol)
+     return _buy_ticket(ctx, symbol, row, evidence, reasons, blocked)
+ 
+ 
++def _own_buy_reasons(ctx: dict[str, Any], symbol: str) -> list[str]:
++    """The symbol's own reasons before its size: its card check, its data and a card that takes no buy (exit-buy)."""
++    closed = card_buy_limit(ctx["checks"].get(symbol))[1]
++    return list((ctx["checks"].get(symbol) or {}).get("reasons") or []) + ctx["data_reasons"].get(symbol, []) + \
++        ([closed] if closed else [])
++
++
++def _in_entry_lane(ctx: dict[str, Any], symbol: str) -> bool:
++    return (ctx.get("entry") or {}).get("lanes", {}).get(symbol) == "first"
++
++
++def entry_requirements(ctx: dict[str, Any], symbol: str, room: float) -> tuple[str, bool]:
++    """entry-slot: (does a first buy of `symbol` pass everything but the recovery gate - "ok" or "no", is its earnings day
++    all that blocks it). The real ticket path run once with a scratch list, so the two cannot differ: requirement cells
++    1-4, product, card, data, target weight, evidence strength, decision key, one share inside the room, cash."""
++    row = next(item for item in ctx["buy_rows"] if item["code"] == symbol)
++    blocked: list[dict[str, Any]] = []
++    view = {**ctx, "entry": {"lanes": {symbol: "first"}, "names": [], "pick": symbol, "room": room, "rule": "", "why": {}}}
++    if _buy_ticket(view, symbol, row, ctx["evidence"][symbol]["buy"], _own_buy_reasons(ctx, symbol), blocked):
++        return "ok", False
++    reasons, close = blocked[-1]["reasons"], ctx["closes"].get(symbol)
++    share = close is not None and ctx["equity"] is not None and close * ENTRY_BAND_HIGH <= Decimal(str(room)) * ctx["equity"]
++    return "no", share and all(item == "REQ1_EARNINGS:no" or item.startswith("G2:EARNINGS_") for item in reasons)
++
++
+ # ---------------------------------------------------------------------------------------------
+ # close-confirm e: the hold range of a ticket (user decision 2026-10-20, close-confirm-monday-gap 2 e)
+ # ---------------------------------------------------------------------------------------------
+@@ -1157,7 +1192,8 @@ def _sell_ticket(ctx: dict[str, Any], symbol: str, source: str, target: Decimal,
+ def _buy_ticket(ctx: dict[str, Any], symbol: str, row: dict[str, Any], evidence: dict[str, Any], reasons: list[str],
+                 blocked: list[dict[str, Any]]) -> dict[str, Any] | None:
+     reasons = list(reasons)
+-    cells = row["c"]
++    first = _in_entry_lane(ctx, symbol)  # entry-slot: the module's gate stands for cell (5); the other cells stay
++    cells = row["c"][:4] if first else row["c"]
+     labels = ("REQ1_EARNINGS", "REQ2_EXPOSURE_CASH_PRODUCT", "REQ3_EVIDENCE", "REQ4_M6", "REQ5_RREC1")
+     for label, cell in zip(labels, cells[:5]):
+         if cell["s"] != "ok":
+@@ -1207,6 +1243,8 @@ def _buy_ticket(ctx: dict[str, Any], symbol: str, row: dict[str, Any], evidence:
+     key = decision_key(symbol, "buy", evidence["ids"], entry.get("section_sha256"), "S7_TARGET")
+     ledger = ctx["keys"].get(key) or {}
+     stop = reissue_block(ledger, ctx["config"])
++    if first and ledger.get("closed_reason") != "FILLED":
++        stop = None  # entry-slot: issued again until the first fill (its trigger is the standing evidence, not a new one)
+     if stop:
+         blocked.append({"symbol": symbol, "side": "buy", "reasons": [stop]})
+         return None
+@@ -1216,7 +1254,7 @@ def _buy_ticket(ctx: dict[str, Any], symbol: str, row: dict[str, Any], evidence:
+         price_info["price"] = Decimal(str(ledger["first_cap"]))
+         price_info["rule"] += " \u00b7 \uccab \uc0c1\ud55c \uc774\ud558(\ubbf8\uc785\ub825 \ub4a4 \uc7ac\ubc1c\ud589)"
+     gates: dict[str, Any] = {"G0": True, "G1": True, "G2": float(target), "G2b": "n/a", "G3": evidence["r_max"],
+-                             "G4": None, "G5": row["c"][4]["s"]}
++                             "G4": None, "G5": ENTRY_SLOT + ":" + ctx["entry"]["rule"] if first else row["c"][4]["s"]}
+     pct = ctx["config"].get("max_buy_ticket_pct_of_equity")
+     if pct is not None:
+         limit = int(math.floor(ctx["equity"] * Decimal(str(pct)) / price_info["price"]))
+@@ -1238,6 +1276,15 @@ def _buy_ticket(ctx: dict[str, Any], symbol: str, row: dict[str, Any], evidence:
+         blocked.append({"symbol": symbol, "side": "buy", "reasons": ["CASH_ZERO"]})
+         return None
+     gates["G4"] = gates["G4"] or "ok"
++    # entry-slot: every new 1x stock (whichever path opened it) ends inside the slot, counted at the highest price the
++    # screen can show (the LOC price at the +1% end of the band). Never in the target weight: its half would be 0 shares.
++    if ctx.get("entry") is not None and symbol in ctx["entry"]["lanes"]:
++        inside = auto_core_entry.cap_shares(qty, ctx["entry"]["room"], ctx["equity"], price_info["price"] * ENTRY_BAND_HIGH)
++        gates[ENTRY_SLOT] = f"size_capped:{inside}" if inside < qty else "ok"
++        qty = inside
++        if qty < 1:
++            blocked.append({"symbol": symbol, "side": "buy", "reasons": [ENTRY_SLOT + ":NO_ROOM"]})
++            return None
+     if Decimal(qty) * reference < ctx["equity"] * S["DEADBAND"]:
+         blocked.append({"symbol": symbol, "side": "buy", "reasons": ["DEADBAND"]})
+         return None
+@@ -1272,7 +1319,9 @@ def _one_buy(ctx: dict[str, Any], tickets: list[dict[str, Any]], blocked: list[d
+     buys = [ticket for ticket in tickets if ticket["side"] == "buy"]
+     if len(buys) < 2:
+         return tickets
+-    buys.sort(key=lambda ticket: buy_rank(ctx["evidence"][ticket["ticker"]]["buy"], ticket["ticker"]))
++    # entry-slot: a ticket on a closed key is a slot ticket left twice (_buy_ticket); it comes again, but after the others.
++    buys.sort(key=lambda ticket: (bool((ctx["keys"].get(ticket["decision_key"]) or {}).get("closed")),
++                                  *buy_rank(ctx["evidence"][ticket["ticker"]]["buy"], ticket["ticker"])))
+     waiting = [ticket["ticker"] for ticket in buys[1:]]
+     blocked.extend({"symbol": symbol, "side": "buy", "reasons": [ONE_BUY]} for symbol in waiting)
+     # Shown on the dashboard order line: which buys wait for the next trading day.
+diff --git a/manage-us-stock-strategy/tests/test_auto_core_entry.py b/manage-us-stock-strategy/tests/test_auto_core_entry.py
+new file mode 100644
+index 0000000..75267f1
+--- /dev/null
++++ b/manage-us-stock-strategy/tests/test_auto_core_entry.py
+@@ -0,0 +1,562 @@
++"""entry-slot (a), prototype tests: the first buy of a new 1x stock. The real decide() and the independent check on the same
++folder (synthetic prices, cards and account - TEST_ONLY). DELL plays the security stock, MU a software one, SOXL is held."""
++
++from __future__ import annotations
++
++import contextlib
++import copy
++import json
++import shutil
++import sys
++import unittest
++from pathlib import Path
++from unittest import mock
++
++TESTS = Path(__file__).resolve().parent
++sys.path.insert(0, str(TESTS))
++
++import test_t2rc_one_buy as one_buy  # noqa: E402
++from test_auto_core_decide import EMPTY_JOURNAL, LAST, RUN_DAY  # noqa: E402
++from validation_common import load_json, write_json  # noqa: E402
++
++import auto_core_entry as entry  # noqa: E402
++import auto_core_entry_parts as parts  # noqa: E402
++import auto_core_entry_try as entry_try  # noqa: E402
++
++chains, tk, helpers = one_buy.chains, one_buy.tk, one_buy.helpers
++buys, verdict = one_buy.buys, one_buy.verdict
++decide_module = chains.decide_module
++BOOK = {"schema": "entry-rules-1.0", "state": "on",
++        "fence": {"slot_total": 0.05, "slot_stop": 0.2, "review_by": "2027-07-20", "resume_after": None, "slot_since": "2026-10-01"},
++        "roots": {"SOXL": "ai_infra", "DELL": "security", "MU": "software", "PWR": "power"},
++        "live": {"id": "fast-first", "version": 1, "gate": {"part": "own_shock_rest", "sigma": 2, "rest": 2},
++                 "trigger": {"part": "while_valid"},
++                 "order": {"part": "root_then_overlap", "first_roots": ["security"], "hold": True}}}
++
++
++def book(state="on", *, fence=None, roots=None, **live):
++    out = copy.deepcopy(BOOK)
++    out["state"] = state
++    out["fence"].update(fence or {})
++    out["roots"].update(roots or {})
++    out["live"].update(live)
++    return out
++
++
++def plain(decision):
++    """The decision without what every run changes and what the wider target question changes (the S7 review id)."""
++    text = json.loads(json.dumps(decision, default=str))
++    for key in ("generated_at", "entry", "dirty_paths"):
++        text.pop(key, None)
++    text["inputs"].pop("s7_review", None)
++    text["inputs"].pop("alert_policy", None)
++    text["journal"].pop("decision_sha256", None)
++    for ticket in text["tickets"]:
++        ticket["inputs"].pop("s7_review_id", None)
++    return text
++
++
++class EntryCase(one_buy.OneBuyCase):
++    closes, sheet, no_facts = None, None, False
++
++    def exit_env(self, *, start, news=True, world=None):
++        env = super().exit_env(start=start, news=news, world=world)
++        for code, tail in (self.closes or {}).items():
++            days = env.world.days
++            values = helpers.zigzag(len(days), *self.PRICES.get(code, (200, 3.0, 0.2)))
++            values[-len(tail):] = [round(values[-len(tail) - 1] * ratio, 2) for ratio in tail]
++            env.bars[code] = helpers.bars(code, days, values)
++        if self.no_facts:
++            self.facts(env, ())
++        return env
++
++    def world_of(self, sheet, *codes, closes=None, facts=True, **kwargs):
++        self.closes, self.no_facts = closes, not facts
++        env = self.folder(*codes, **kwargs)
++        self.put(env, sheet)
++        return env
++
++    @staticmethod
++    def put(env, sheet):
++        policy = load_json(env.alert)
++        policy["portfolio_exposure_policy"].pop("entry_rules", None)
++        if sheet is not None:
++            policy["portfolio_exposure_policy"]["entry_rules"] = sheet
++        write_json(env.alert, policy)
++        env.world.policy = policy
++
++    @staticmethod
++    def equity(env):
++        return float(load_json(next((env.day_dir / "s7").rglob("*.json")))["equity"]["closing_equity_usd"])
++
++    def fresh(self, env):
++        (env.day_dir / "decision.json").unlink()
++        shutil.rmtree(env.day_dir / "s7")
++        write_json(env.journal, EMPTY_JOURNAL)
++
++    def both(self, env, expected, want="MATCH"):
++        """decide, then the check: the buys and the verdict."""
++        decision = self.decide(env)
++        self.assertEqual(buys(decision), expected, (decision["blocked"], decision.get("entry", {}).get("live")))
++        result = self.check(env)
++        self.assertEqual(result["verdict"], want, (verdict(result), result.get("entry")))
++        return decision, result
++
++    def row(self, decision, symbol):
++        return next(item for item in decision["entry"]["live"]["rows"] if item["symbol"] == symbol)
++
++    def gate_shut(self, env):
++        """The main recovery gate stays shut: the user's own event day (EV3 a) is the evaluation session."""
++        path = env.docs / "recovery-gate-R-REC1-2026-10-09.md"
++        path.write_text(f"- 이벤트 {LAST}(EV3a) TEST_ONLY\n", encoding="utf-8")
++
++
++class StateTests(EntryCase):
++    def test_e01_off_and_no_section_are_the_same_decision_but_for_the_policy_hash(self):
++        env = self.world_of(None)
++        none = self.decide(env)
++        self.assertNotIn("entry", none)
++        self.fresh(env)
++        self.put(env, book("off"))
++        off = self.decide(env)
++        self.assertNotIn("entry", off)
++        self.assertEqual(plain(none), plain(off))
++
++    def test_e02_record_only_adds_the_cell(self):
++        env = self.world_of(None)
++        none = self.decide(env)
++        self.fresh(env)
++        self.put(env, book("record"))
++        record, result = self.both(env, ["DELL"])
++        self.assertEqual(plain(none), plain(record))
++        self.assertEqual((record["entry"]["live"]["pick"], record["entry"]["state"]), ("DELL", "record"))
++        self.assertTrue(result["entry"]["match"])
++
++    def test_e03_on_buys_the_pick_inside_the_slot(self):
++        env = self.world_of(book())
++        decision, _ = self.both(env, ["DELL"])
++        ticket = next(t for t in decision["tickets"] if t["side"] == "buy")
++        self.assertTrue(ticket["gates"]["ENTRY_SLOT"].startswith("size_capped"))
++        self.assertEqual(ticket["gates"]["G5"], "ENTRY_SLOT:fast-first@1")
++        self.assertGreater(ticket["qty"], 0)
++
++    def test_e04_no_new_evidence_and_a_shut_main_gate(self):
++        env = self.world_of(None, facts=False)
++        self.gate_shut(env)
++        self.both(env, [])
++        self.fresh(env)
++        self.put(env, book())
++        decision, _ = self.both(env, ["DELL"])
++        self.assertEqual(next(r for r in decision["buy_requirements"] if r["code"] == "DELL")["c"][4]["s"], "no")
++
++    def test_e05_rules_changed_by_the_sheet_alone(self):
++        env = self.world_of(book(gate={"part": "main_recovery"}), facts=False)
++        self.gate_shut(env)
++        self.both(env, [])
++        self.fresh(env)
++        self.put(env, book(trigger={"part": "new_evidence"}))
++        self.both(env, [])
++        self.fresh(env)
++        self.put(env, book(order={"part": "by_symbol"}, roots={"DELL": "software", "MU": "security"}))
++        self.both(env, ["DELL"])
++        self.fresh(env)
++        self.put(env, book(roots={"DELL": "software", "MU": "security"}))
++        self.both(env, ["MU"])
++
++
++    def test_e25_the_quantity_is_the_floor_of_the_room_at_the_highest_screen_price(self):
++        env = self.world_of(book())
++        ticket = next(t for t in self.decide(env)["tickets"] if t["side"] == "buy")
++        equity = self.equity(env)
++        self.assertEqual(ticket["qty"], int(0.05 * equity // (ticket["price"] * 1.01)))
++        self.fresh(env)
++        self.put(env, book(fence={"slot_total": round(4 * ticket["price"] * 1.005 / equity, 6)}))  # 4 at the price, 3 at +1%
++        decision, _ = self.both(env, ["DELL"])
++        self.assertEqual(next(t for t in decision["tickets"] if t["side"] == "buy")["qty"], 3)
++
++
++class GateTests(EntryCase):
++    def test_e06_the_own_fall_rests_two_sessions_and_holds_the_slot(self):
++        for tail, expected in (((0.90,), []), ((0.90, 0.905), []), ((0.90, 0.905, 0.91), ["DELL"])):
++            with self.subTest(tail=tail):
++                env = self.world_of(book(), closes={"DELL": tail})
++                decision, _ = self.both(env, expected)
++                if not expected:        # MU is open but the slot waits for the first root
++                    self.assertEqual(decision["entry"]["live"]["why"], "HOLD_FOR:DELL")
++        env = self.world_of(book(order={**BOOK["live"]["order"], "hold": False}), closes={"DELL": (0.90,)})
++        self.both(env, ["MU"])
++
++    def test_e07_the_same_root_stays_on_the_present_path_but_inside_the_slot(self):
++        env = self.world_of(book(roots={"DELL": "ai_infra"}))
++        decision, _ = self.both(env, ["DELL"])
++        self.assertEqual(self.row(decision, "DELL")["lane"], "main")
++        ticket = next(t for t in decision["tickets"] if t["side"] == "buy")
++        self.assertEqual(ticket["gates"]["G5"], "ok")
++        self.assertTrue(ticket["gates"]["ENTRY_SLOT"].startswith("size_capped"))
++
++    def test_e08_an_unknown_root_of_a_holding_gives_everything_back(self):
++        sheet = book()
++        del sheet["roots"]["SOXL"]
++        env = self.world_of(sheet)
++        decision, _ = self.both(env, ["DELL"])
++        self.assertEqual({r["lane"] for r in decision["entry"]["live"]["rows"]}, {"main"})
++        self.assertIn("HELD_ROOT_UNKNOWN", decision["entry"]["problems"])
++
++    def test_e09_the_earnings_day_of_the_first_root_keeps_the_slot_empty(self):
++        env = self.world_of(book())
++        path = env.research_root / RUN_DAY / "research-record.json"
++        record = load_json(path)
++        del record["earnings"]["DELL"]
++        write_json(path, record)
++        decision, _ = self.both(env, [])
++        self.assertEqual(decision["entry"]["live"]["why"], "HOLD_FOR:DELL")
++
++    def test_e10_own_damage_shuts_only_its_own_symbol(self):
++        for code, expected in (("DELL", ["MU"]), ("MU", ["DELL"])):
++            with self.subTest(code=code):
++                env = self.world_of(book())
++                path = env.research_root / RUN_DAY / "research-record.json"
++                record = load_json(path)
++                fact = next(f for f in record["official_facts"] if f["symbol"] == code)
++                record["official_facts"].append({**fact, "fact_id": f"{code}-DMG", "direction": "-", "criterion_a": False,
++                                                 "root_thesis_damage": True})
++                write_json(path, record)
++                decision, _ = self.both(env, expected)
++                self.assertIn("fence:OWN_DAMAGE", self.row(decision, code)["why"])
++
++    def test_e11_the_engine_start_record_shuts_the_lane(self):
++        env = self.world_of(book(), engine=True)
++        decision = self.decide(env)
++        self.assertEqual(buys(decision), [])
++        self.assertEqual(decision["entry"]["inputs"]["account"]["outside_hold"], "INDEX_ENGINE")
++        self.assertIn("fence:OUTSIDE_HOLD", self.row(decision, "DELL")["why"])
++        self.assertEqual(self.check(env)["verdict"], "MATCH")
++
++
++class SlotTests(EntryCase):
++    HELD = {"SOXL": 40, "DELL": 4}
++
++    def test_e12_a_slot_stock_takes_no_further_buy(self):
++        env = self.world_of(book(fence={"slot_since": "2026-01-01"}), "DELL", "MU", holdings=self.HELD)
++        decision, _ = self.both(env, [])
++        self.assertEqual(decision["entry"]["inputs"]["account"]["slot"]["names"], ["DELL"])
++        self.assertIn({"symbol": "DELL", "side": "buy", "reasons": ["ENTRY_SLOT:HELD_NO_ADD"]}, decision["blocked"])
++        self.assertIn("fence:SLOT_FULL", self.row(decision, "MU")["why"])
++        self.fresh(env)
++        self.put(env, book())                             # a holding older than the slot: the present path adds to it
++        decision, _ = self.both(env, ["DELL"])
++        self.assertEqual(decision["entry"]["inputs"]["account"]["slot"]["names"], [])
++
++    def test_e13_the_stop_day_is_carried_and_only_the_sheet_reopens(self):
++        env = self.world_of(book())
++        first = self.decide(env)
++        self.day_after(env, first)
++        path = env.output / one_buy.PREVIOUS_RUN / "decision.json"
++        record = load_json(path)
++        record["entry"]["stopped_on"] = "2026-10-08"
++        record["blocked"] = []
++        write_json(path, record)
++        decision, _ = self.both(env, [])
++        self.assertEqual(decision["entry"]["problems"], ["SLOT_STOPPED"])
++        self.assertTrue(any(a["code"] == "ENTRY_SLOT" for a in decision["alerts"]))
++        self.fresh(env)
++        self.put(env, book(fence={"resume_after": "2026-10-08"}))
++        self.both(env, ["DELL"])
++
++    def test_e14_a_buy_put_off_yesterday_opens_only_by_the_module(self):
++        env = self.world_of(book())
++        first = self.decide(env)
++        self.day_after(env, first)          # MU waits since yesterday; DELL is the module's pick
++        self.both(env, ["DELL"])
++
++    def test_e15_a_ticket_not_entered_twice_comes_again_until_the_first_fill(self):
++        for reason, same, expected in (("NOT_ENTERED_TWICE", True, ["DELL"]), ("UNFILLED_TWICE", True, ["DELL"]),
++                                       ("FILLED", True, ["MU"]), ("FILLED", False, ["DELL"])):   # False: another evidence
++            with self.subTest(reason=reason, same=same):
++                env = self.world_of(book())
++                first = self.decide(env)
++                key = next(t for t in first["tickets"] if t["side"] == "buy")["decision_key"]
++                key = key if same else "0" * 64
++                self.day_after(env, first)
++                self.facts(env, ("DELL", "MU"))
++                path = env.output / one_buy.PREVIOUS_RUN / "decision.json"
++                record = load_json(path)
++                record.update(blocked=[], facts_seen=[], keys={key: {"first_cap": 1.0, "market_tests": 2, "consecutive_not_entered": 0,
++                                                                     "closed": True, "closed_reason": reason}},
++                              outcomes=[{"ticket_id": "T", "ticker": "DELL", "side": "buy", "decision_key": key,
++                                         "state": "filled" if reason == "FILLED" else "unfilled",
++                                         "filled_qty": 5 if reason == "FILLED" else 0}])
++                write_json(path, record)
++                self.both(env, expected)
++
++
++    def test_e20_the_second_stock_gets_only_the_room_left(self):
++        env = self.world_of(book(fence={"slot_since": "2026-01-01"}, roots={"MU": "security", "DELL": "software"}),
++                            "DELL", "MU", holdings={"SOXL": 40, "DELL": 2})
++        decision, _ = self.both(env, ["MU"])
++        ticket = next(t for t in decision["tickets"] if t["side"] == "buy")
++        slot, equity = decision["entry"]["inputs"]["account"]["slot"], self.equity(env)
++        self.assertGreater(slot["used"], 0)
++        self.assertLessEqual(slot["used"] + ticket["qty"] * ticket["price"] / equity, 0.05)
++        self.assertGreater(slot["used"] + (ticket["qty"] + 1) * ticket["price"] * 1.01 / equity, 0.05)
++
++    def test_e21_a_run_that_fails_later_keeps_the_stop_day(self):
++        env = self.world_of(book(fence={"slot_since": "2026-01-01"}), "DELL", "MU", holdings=self.HELD)
++        with mock.patch.object(decide_module.tickets_module, "plan", side_effect=RuntimeError("x")):
++            with self.assertRaises(AssertionError):
++                self.decide(env)
++        failed = load_json(env.day_dir / "decision.json")
++        self.assertNotEqual(failed["status"], "OK")
++        self.assertEqual(failed["entry"]["inputs"]["account"]["slot"]["names"], ["DELL"])
++        self.assertEqual(entry.stopped_before([("d", failed), ("e", None), ("f", {"status": "HOLD"})], RUN_DAY),
++                         {"stopped_on": failed["entry"]["stopped_on"]})
++
++
++class SlotOnBadDaysTests(EntryCase):
++    HELD = SlotTests.HELD
++    OWN = {"stock": True, "since": "2026-12-28", "weight": 0.04, "close": 80.0, "peak": 100.0}
++
++    def test_e27_a_damaged_sheet_or_module_adds_nothing_to_a_slot_stock(self):
++        fence = {"slot_since": "2026-01-01"}
++        for sheet, broken_part in (({**book(fence=fence), "extra": 1}, False), (book(fence=fence), True)):
++            env = self.world_of(sheet, "DELL", "MU", holdings=self.HELD)
++            with mock.patch.object(decide_module, "own_damage", side_effect=RuntimeError("x")) if broken_part else contextlib.nullcontext():
++                decision = self.decide(env)
++            self.assertEqual((buys(decision), decision["entry"]["names"]), ([], ["DELL"]), decision["entry"]["status"])
++            self.assertIn({"symbol": "DELL", "side": "buy", "reasons": ["ENTRY_SLOT:HELD_NO_ADD"]}, decision["blocked"])
++            if not broken_part:
++                self.assertEqual(self.check(env)["verdict"], "MATCH")
++        env = self.world_of({**book(), "extra": 1}, "DELL", "MU", holdings=self.HELD)     # held since before the slot: added to as today
++        self.both(env, ["DELL"])
++        env = self.world_of("x", "DELL", "MU", holdings=self.HELD)                         # no first day to read: the design's own
++        self.assertEqual(self.decide(env)["entry"]["names"], [])
++        self.assertEqual(entry.broken("x", ValueError(), {"A": self.OWN}, None, "2027-01-04")["names"], ["A"])
++
++    def test_e28_the_stop_and_the_review_day_shut_the_present_path_too(self):
++        roots = {"DELL": "ai_infra", "MU": "ai_infra"}
++        env = self.world_of(book(roots=roots, fence={"review_by": "2026-10-09"}))
++        decision, _ = self.both(env, [])
++        self.assertEqual((self.row(decision, "DELL")["lane"], decision["entry"]["room"]), ("main", 0.0))
++        self.assertIn({"symbol": "DELL", "side": "buy", "reasons": ["ENTRY_SLOT:NO_ROOM"]}, decision["blocked"])
++        self.fresh(env)
++        self.put(env, book(roots=roots))
++        self.day_after(env, self.decide(env))
++        self.facts(env, ("DELL", "MU"))
++        path = env.output / one_buy.PREVIOUS_RUN / "decision.json"
++        record = load_json(path)
++        record["entry"]["stopped_on"] = "2026-10-08"
++        record.update(blocked=[], facts_seen=[])
++        write_json(path, record)
++        decision, _ = self.both(env, [])
++        self.assertEqual((decision["entry"]["problems"], decision["entry"]["room"]), (["SLOT_STOPPED"], 0.0))
++
++    def test_e29_an_earlier_cell_that_cannot_be_read_never_stops_the_day(self):
++        for state, sheet in ((None, None), ("record", book("record")), ("on", book())):
++            env = self.world_of(sheet)
++            first = self.decide(env)
++            sells = [t["ticker"] for t in first["tickets"] if t["side"] == "sell"]
++            for cell in ("x", ["x"], {"names": []}, {"stopped_on": "soon"}, {"stopped_on": 5}):
++                with self.subTest(state=state, cell=cell):
++                    self.day_after(env, first)
++                    self.facts(env, ("DELL", "MU"))
++                    path = env.output / one_buy.PREVIOUS_RUN / "decision.json"
++                    write_json(path, {**load_json(path), "entry": cell, "blocked": [], "facts_seen": []})
++                    decision, _ = self.both(env, [] if state == "on" else ["DELL"])
++                    self.assertEqual([t["ticker"] for t in decision["tickets"] if t["side"] == "sell"], sells)
++                    if state:
++                        self.assertEqual(decision["entry"]["stopped_on"], RUN_DAY)
++
++    def test_e30_two_slot_stocks_weigh_the_same_on_both_sides(self):
++        for cents in range(6):
++            with self.subTest(cents=cents):
++                env = self.world_of(book(fence={"slot_since": "2026-01-01"}), "DELL", "MU", holdings={"SOXL": 40, "DELL": 1, "MU": 1},
++                                    cash=str(20000 + 137 * cents) + ".00")
++                decision, _ = self.both(env, [])
++                self.assertEqual(decision["entry"]["names"], ["DELL", "MU"])
++
++    def test_e31_a_slot_ticket_left_twice_goes_behind_a_holding(self):
++        # odd: outcomes that disagreed with the reconciled fills count on neither side
++        for left, odd, expected in ((1, 0, ["DELL"]), (2, 0, ["MU"]), (1, 1, ["DELL"])):
++            with self.subTest(left=left, odd=odd):
++                env = self.world_of(book(), "DELL", "MU", holdings={"SOXL": 40, "MU": 4})
++                first = self.decide(env)
++                self.assertEqual(buys(first), ["DELL"])
++                key = next(t for t in first["tickets"] if t["side"] == "buy")["decision_key"]
++                self.day_after(env, first)
++                self.facts(env, ("DELL", "MU"))
++                path = env.output / one_buy.PREVIOUS_RUN / "decision.json"
++                record = load_json(path)
++                record.update(blocked=[], facts_seen=[], outcomes=[
++                    {"ticket_id": f"T{n}", "ticker": "DELL", "side": "buy", "decision_key": key, "mode": "apply", "state": "not_entered",
++                     "filled_qty": 0, "reconcile_mismatch": n >= left} for n in range(left + odd)])
++                record["keys"] = decide_module.tickets_module.update_keys({}, record["outcomes"][:left])
++                write_json(path, record)
++                decision, _ = self.both(env, expected)
++                self.assertIn({"symbol": "MU" if left == 1 else "DELL", "side": "buy", "reasons": [one_buy.ONE_BUY]}, decision["blocked"])
++
++    def test_e34_a_stop_reached_while_the_sheet_is_damaged_is_not_lost(self):
++        env = self.world_of({**book(fence={"slot_since": "2026-01-01", "slot_stop": 0.001}), "extra": 1}, "DELL", "MU",
++                            closes={"DELL": (0.97,)}, holdings=self.HELD)
++        decision, _ = self.both(env, [])
++        self.assertEqual((decision["entry"]["status"], decision["entry"]["stopped_on"]), ("BOOK_INVALID:ENTRY_BOOK_SHAPE", RUN_DAY))
++        path = env.day_dir / "decision.json"                                       # the check asks for the stop day too
++        write_json(path, {**load_json(path), "entry": {**decision["entry"], "stopped_on": None}})
++        self.assertFalse(self.check(env)["entry"]["match"])
++        shut = lambda raw, held, before: entry.broken(raw, ValueError(), held, before, "2027-01-04")  # noqa: E731
++        first = shut("x", {"A": self.OWN}, None)                                 # a fifth below its peak, no stop to read: 0.2
++        self.assertEqual(first["stopped_on"], "2027-01-04")
++        self.assertIsNone(shut("x", {"A": {**self.OWN, "close": 81.0}}, None)["stopped_on"])
++        second = shut("x", {}, entry.stopped_before([("d", {"entry": first})], "2027-01-05"))      # sold while still damaged
++        self.assertEqual(entry.stopped_before([("d", {"entry": first}), ("e", {"entry": second}), ("f", {})], "2027-01-06"),
++                         {"stopped_on": "2027-01-04"})
++
++    def test_e35_a_sector_etf_without_leverage_is_a_slot_stock_on_both_sides(self):
++        table = {"SOXL": 3, "TQQQ": 3, "MVLL": 2, "DRAM": 1, "QQQ": 1, "PANW": 1}
++        for symbol, expected in (("XLE", True), ("XLV", True), ("GRID", True), ("SOXX", True), ("PANW", True),
++                                 ("QQQ", False), ("DRAM", False), ("SOXL", False), ("TQQQ", False), ("MVLL", False)):
++            with self.subTest(symbol=symbol):
++                self.assertEqual(decide_module.is_one_x_stock(symbol, table), expected)
++                self.assertEqual(self.oracle.one_times_stock({"nominal_multipliers": table}, symbol), expected)
++
++
++class CellTests(unittest.TestCase):
++    """Every cell of the lane and of the fence by itself: taking one out of the module makes its line here fail."""
++    ROW = {"symbol": "A", "held": False, "leverage": 1, "root": "security", "requirements": "ok", "only_earnings": False,
++           "basis": True, "new_basis": False, "moves": [{"day": "d1", "ret": 0.0, "sigma60": 0.02}, {"day": "d2", "ret": 0.0, "sigma60": 0.02}],
++           "damage": [], "main_gate": "no", "overlap": 0.1}
++    ACCOUNT = {"run_day": "2027-01-04", "held_roots": ["ai_infra"], "core_roots": ["ai_infra"], "min_order": 0.02,
++               "outside_hold": None, "slot": {"names": [], "used": 0.0, "stopped_on": None}}
++
++    def judge(self, row=None, account=None, fence=None):
++        return entry.judge({**self.ROW, **(row or {})}, {**self.ACCOUNT, **(account or {})}, BOOK["live"], {**BOOK["fence"], **(fence or {})})
++
++    def test_e22_each_cell_closes_alone(self):
++        slot = self.ACCOUNT["slot"]
++        self.assertEqual(self.judge()["open"], "ok")
++        for name, row, account, fence in (
++                ("lane:NOT_FIRST_BUY", {"held": True}, {}, {}), ("lane:NOT_ONE_TIMES", {"leverage": 3}, {}, {}),
++                ("lane:NOT_ONE_TIMES", {"leverage": None}, {}, {}), ("lane:SAME_ROOT_AS_HELD", {"root": "ai_infra"}, {}, {}),
++                ("lane:SAME_ROOT_AS_HELD", {"root": None}, {}, {}), ("lane:SAME_ROOT_AS_HELD", {}, {"held_roots": [None]}, {}),
++                ("fence:REQUIREMENTS", {"requirements": "no"}, {}, {}), ("fence:OWN_DAMAGE", {"damage": ["F1"]}, {}, {}),
++                ("fence:OWN_DAMAGE", {"damage": None}, {}, {}), ("fence:SLOT_FULL", {}, {"slot": {**slot, "used": 0.031}}, {}),
++                ("fence:SLOT_FULL", {}, {"slot": {**slot, "used": None}}, {}),
++                ("fence:SLOT_STOPPED", {}, {"slot": {**slot, "stopped_on": "2027-01-02"}}, {}),
++                ("fence:SLOT_STOPPED", {}, {"slot": {**slot, "stopped_on": "2027-01-02"}}, {"resume_after": "2027-01-01"}),
++                ("fence:REVIEW_OVERDUE", {}, {"run_day": "2027-07-21"}, {}), ("fence:OUTSIDE_HOLD", {}, {"outside_hold": "X"}, {})):
++            with self.subTest(name=name, row=row, account=account):
++                got = self.judge(row, account, fence)
++                self.assertEqual((got["open"], got["why"]), ("no", [name]))
++        self.assertEqual(self.judge(None, {"slot": {**slot, "stopped_on": "2027-01-02"}}, {"resume_after": "2027-01-02"})["open"], "ok")
++
++    def test_e23_the_slot_stops_at_a_fifth_below_the_peak_and_the_day_stays(self):
++        held = lambda close, **kw: {"A": {"weight": 0.04, "stock": True, "since": "2026-10-05", "close": close, "peak": 100.0, **kw}}  # noqa: E731
++        state = lambda holdings, before=None: entry.slot_state(holdings, before, BOOK["fence"], "2027-01-04")  # noqa: E731
++        self.assertIsNone(state(held(80.1))["stopped_on"])
++        self.assertEqual(state(held(80.0))["stopped_on"], "2027-01-04")
++        self.assertEqual(state(held(95.0), {"stopped_on": "2026-12-30"})["stopped_on"], "2026-12-30")
++        self.assertEqual(state({}, {"stopped_on": "2026-12-30"})["stopped_on"], "2026-12-30")
++        for hole in ({"since": None}, {"weight": None}, {"peak": None}):
++            self.assertIsNone(state(held(95.0, **hole))["used"], hole)
++        two = {**held(70.0), "B": {"weight": None, "stock": True, "since": None, "close": None, "peak": None}}
++        self.assertEqual(state(two), {"names": ["A", "B"], "used": None, "stopped_on": "2027-01-04"})   # B unknown, A still stops
++        self.assertEqual(state(held(95.0, stock=False))["names"], [])
++        self.assertEqual(state(held(95.0, since="2026-10-01"))["names"], [])
++
++    def test_e26_a_fall_on_a_day_without_a_record_is_unknown_damage(self):
++        days = [f"2026-09-{number:02d}" for number in range(1, 11)]
++        own = {"days": days, "ret1": [0.0] * 8 + [-0.02, 0.0], "sigma60": [0.02] * 10}
++        ask = lambda sessions, block=None, series=own: decide_module.own_damage(  # noqa: E731
++            "A", series, [], {"block": block, "sessions": sessions}, None)
++        self.assertEqual(ask(days), [])
++        self.assertIsNone(ask([day for day in days if day != days[8]]))
++        self.assertEqual(ask([day for day in days if day != days[7]]), [])     # a quiet day without a record
++        self.assertEqual(ask(days[9:]), [])                                    # before the first record: not a gap
++        self.assertIsNone(ask([]))
++        self.assertIsNone(ask(days, "MISSING"))
++        self.assertIsNone(ask(days, series=None))
++
++    def test_e24_the_part_answers_never_open_what_the_fence_shut_and_hold_no_amount(self):
++        cell = entry.evaluate(BOOK, [{**self.ROW, "requirements": "no"}], self.ACCOUNT)
++        self.assertEqual((cell["live"]["pick"], cell["order_authority"], cell["quantity_authority"], cell["execution_quantity"]),
++                         (None, False, "none", None))
++        self.assertEqual([entry.evaluate(BOOK, [self.ROW], {**self.ACCOUNT, "outside_hold": hold})["room"] for hold in (None, "X")], [0.05, 0.0])
++        self.assertFalse({"qty", "amount", "price", "shares"} & set(json.dumps(cell).replace('"', " ").split()))
++        self.assertEqual((entry.cap_shares(3, 0.05, 1000, 10), entry.cap_shares(9, 0.05, 1000, 10), entry.cap_shares(9, 0.0, 1000, 10)), (3, 5, 0))
++
++
++class DamagedTests(EntryCase):
++    BAD = ({"schema": "x"}, [], "x", {**BOOK, "extra": 1}, {**BOOK, "roots": {"A": 1}}, {**BOOK, "state": "ON"},
++           {**BOOK, "live": {**BOOK["live"], "gate": {"part": "zz"}}}, {**BOOK, "fence": {**BOOK["fence"], "slot_total": 0.5}})
++
++    def test_e16_a_damaged_sheet_shuts_only_the_first_buys(self):
++        env = self.world_of(None, "DELL", "MU")
++        sells = [t for t in plain(self.decide(env))["tickets"] if t["side"] == "sell"]
++        for number, sheet in enumerate(self.BAD):
++            with self.subTest(number):
++                self.fresh(env)
++                self.put(env, sheet)
++                decision = self.decide(env)
++                self.assertEqual(buys(decision), [])
++                self.assertTrue(decision["entry"]["status"].startswith("BOOK_INVALID"), decision["entry"]["status"])
++                self.assertEqual([{**t, "ticket_id": 0} for t in plain(decision)["tickets"] if t["side"] == "sell"],
++                                 [{**t, "ticket_id": 0} for t in sells])
++                self.assertEqual(self.check(env)["verdict"], "MISMATCH" if number == 6 else "MATCH", number)
++
++    def test_e17_a_broken_part_is_unknown_and_the_sells_stay(self):
++        def boom(row, values):
++            raise RuntimeError("x")
++        env = self.world_of(None)
++        sells = [t for t in plain(self.decide(env))["tickets"] if t["side"] == "sell"]
++        self.fresh(env)
++        self.put(env, book())
++        with mock.patch.dict(parts.PARTS["gate"], {"own_shock_rest": (boom, {"sigma": (1, 5), "rest": (1, 20)})}):
++            decision = self.decide(env)
++        self.assertEqual((buys(decision), plain(decision)["tickets"]), ([], sells))
++        self.assertEqual(self.check(env)["verdict"], "MISMATCH")
++        self.fresh(env)
++        with mock.patch.object(decide_module, "own_damage", side_effect=RuntimeError("x")):
++            decision = self.decide(env)
++        self.assertEqual((buys(decision), decision["entry"]["status"]), ([], "ENTRY_ERROR:RuntimeError"))
++
++
++    def test_e32_days_and_whole_numbers_are_read_strictly_on_both_sides(self):
++        rest = lambda value: {"gate": {"part": "own_shock_rest", "sigma": 2, "rest": value}}  # noqa: E731
++        env = self.world_of(None)
++        for sheet in (book(fence={"resume_after": "2099-12-31"}), book(fence={"resume_after": "zzzzzzzzzz"}), book(fence={"resume_after": ""}),
++                      book(fence={"review_by": "2027/07/20"}), book(fence={"slot_since": "2099-01-01"}), book(**rest(2.0)), book(**rest(1.5))):
++            with self.subTest(sheet=(sheet["fence"], sheet["live"]["gate"])):
++                self.put(env, sheet)
++                decision, _ = self.both(env, [])
++                self.assertTrue(decision["entry"]["status"].startswith("BOOK_INVALID:ENTRY_"), decision["entry"]["status"])
++                self.fresh(env)
++
++    def test_e33_the_alert_names_a_sheet_that_only_records_and_the_share_of_the_slot(self):
++        line = lambda decision: next((a["line"] for a in decision["alerts"] if a["code"] == "ENTRY_SLOT"), None)  # noqa: E731
++        env = self.world_of({**book("record"), "extra": 1})
++        self.assertIn("BOOK_INVALID:ENTRY_BOOK_SHAPE", line(self.decide(env)))
++        self.fresh(env)
++        self.put(env, book("record"))
++        self.assertIsNone(line(self.decide(env)))
++        env = self.world_of(book(fence={"slot_since": "2026-01-01"}), "DELL", "MU", holdings={"SOXL": 40, "DELL": 9})
++        decision = self.decide(env)
++        self.assertIn(f'SLOT_OVER \u00b7 \uc790\ub9ac {decision["entry"]["inputs"]["account"]["slot"]["used"] * 100:.1f}%', line(decision))
++
++
++class RangeAndReplayTests(EntryCase):
++    def test_e18_the_hold_range_asks_the_modules_own_gate(self):
++        env = self.world_of(book(gate={"part": "own_shock_rest", "sigma": 1, "rest": 1}), closes={"DELL": (0.985,)})
++        decision, _ = self.both(env, ["DELL"])
++        ticket = next(t for t in decision["tickets"] if t["side"] == "buy")
++        self.assertEqual(ticket["priceCalc"]["hold"]["lo_limit"], f"NO_TICKET:ENTRY_SLOT:gate:OWN_SHOCK:{LAST}", ticket["priceCalc"])
++
++    def test_e19_the_stored_inputs_give_the_same_answer_and_another_rule(self):
++        env = self.world_of(book("record"))
++        cell = json.loads(json.dumps(self.decide(env)["entry"]))
++        again = entry.run_rule(cell["inputs"]["rows"], cell["inputs"]["account"], BOOK["live"], BOOK["fence"])
++        self.assertEqual(again, cell["live"])
++        days = entry_try.try_rule([(RUN_DAY, cell["inputs"])], {**BOOK["live"], "order": {"part": "by_symbol"}}, BOOK["fence"])
++        self.assertEqual(days[0][1], "DELL")
++
++
++if __name__ == "__main__":
++    unittest.main()
