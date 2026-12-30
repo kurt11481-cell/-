@@ -45,15 +45,19 @@ else:
     res["T3"] = (st(br >= 30 and dd >= -5, br >= 20 or (hr is not None and hr >= 30)),
                  f"BBB {b[-1][1]:.2f}% (6개월 저점 {bl[1]:.2f}% {bl[0]} 대비 +{br}bp, 발동 +30bp) · {th} · S&P 500 52주 고점 대비 {dd:.1f}%")
 # T4 유가·물가: WTI 5거래일 연속 >= $100 그리고 CPI 전년비 2개월 연속 상승 (근접: WTI >= $95 또는 최근 20거래일 중 $100 이상)
-w = fred("DCOILWTICO", 60); c = fred("CPIAUCSL", 500)
+w = fred("DCOILWTICO", 60); c = fred("CPIAUCSL", 560)
 if stale(w, 10): res["T4"] = ("미확인", "WTI 없음/오래됨")
 else:
     five = len(w) >= 5 and all(v >= 100 for _, v in w[-5:])
-    yoy = [(c[-k][0], 100 * (c[-k][1] / c[-k-12][1] - 1)) for k in (3, 2, 1)] if len(c) >= 15 else []
-    up2 = len(yoy) == 3 and yoy[2][1] > yoy[1][1] > yoy[0][1]
+    m = dict(c)  # 같은 달끼리 나눈다(2025-10은 발표가 없어 자리로 세면 한 칸 밀림). 비교할 달이 없으면 None = 확인 불가
+    back = lambda d, n: (lambda k: f"{k // 12}-{k % 12 + 1:02d}-01")(int(d[:4]) * 12 + int(d[5:7]) - 1 - n)
+    pct = lambda d: 100 * (m[d] / m[back(d, 12)] - 1) if d in m and back(d, 12) in m else None
+    yoy = [(d, pct(d)) for d in (back(c[-1][0], n) for n in (2, 1, 0))] if c else []
+    step = [None if None in (p[1], q[1]) else q[1] > p[1] for p, q in zip(yoy, yoy[1:])]
+    up2 = False if False in step else (None if None in step or not step else True)  # None = 모름
     near = w[-1][1] >= 95 or any(v >= 100 for _, v in w[-20:])
-    s4 = "미확인" if (five and not yoy) else st(five and up2, near)
-    ct = " → ".join(f"{d[:7]} {v:.2f}%" for d, v in yoy) if yoy else "CPI 미확인"
+    s4 = "미확인" if (five and up2 is None) else st(five and up2, near)
+    ct = " → ".join(f"{d[:7]} " + ("확인 불가" if v is None else f"{v:.2f}%") for d, v in yoy) if yoy else "CPI 미확인"
     res["T4"] = (s4, f"WTI ${w[-1][1]:.2f} ({w[-1][0]}) · 최근 20거래일 중 $100 이상 {sum(1 for _, v in w[-20:] if v >= 100)}일 · CPI 전년비 {ct}")
 # T5 이익: 수동 (FactSet Earnings Insight)
 res["T5"] = ("수동", "FactSet Earnings Insight 최신호에서 forward 12M EPS 분기 변화·CY27 성장률 확인")
