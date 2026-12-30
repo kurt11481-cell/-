@@ -63,6 +63,9 @@ No retry inside a run; the same day twice gives the same judgments. In recording
 day whose core_decision is already in the journal with the same `decision_sha256` writes nothing (status as recorded,
 the day's files stay); a different one writes nothing either: it is HOLD
 (`CORE_DECISION_ALREADY_RECORDED_DIFFERENT`), kept only as `decision.rerun-<HHMMSS>.json` with a push for Cowork.
+A run that ends before it judges (exit-buy; for the facts also a G0/G1 HOLD) hands on the `facts_seen` and `alert_states`
+known before it (`known_before`, an earlier run of the same day included): a fact of that evaluated session is
+still new on the next one, and no old alert is sent again.
 `decision_sha256` hashes the decision without what changes between two runs on the same inputs (run time,
 journal block, dirty paths, research wait, the S7 review file and id, ticket issue time). Exit code 0 = OK/HOLD,
 1 = FAIL.
@@ -148,6 +151,9 @@ journal block, dirty paths, research wait, the S7 review file and id, ticket iss
   the blocked reason `ONE_BUY_PER_DAY` and open again on the next session while the basis is still met
   (`put_off_buys`: only the newest record, complete and of the session just before). A G0/G1 hold day keeps the wait;
   any other block ends it. Sells are untouched.
+- Card (exit-buy, `card_buy_limit`): a card EXIT takes no buy (`CARD_EXIT_NO_BUY`), a card TRIM takes one up to
+  `trim_target_weight` and none while that size is missing (`CARD_TRIM_SIZE_MISSING`). Such a symbol is no
+  redeployment candidate either (a TRIM with a size stays one).
 - G0 all previous tickets classified and no open order; G1 data (T1 reconcile OK, state = broker snapshot,
   S7 of the latest session and not fail-closed, policy thresholds as expected, symbol close and sigma);
   G2 S7 (E >= 1.9 no buy, E >= 1.85 buy pause, projected E <= 1.55, cap 0.4, policy-registered instrument,
@@ -160,7 +166,7 @@ journal block, dirty paths, research wait, the S7 review file and id, ticket iss
 
 - Sell gap = held - floor(target weight x S7 equity / reference): S7 reduce target, card EXIT 0, card TRIM
   target (missing = no ticket). Buy whole target W* = the largest 0.001 grid weight the S7 proposal
-  evaluation (`new_buy_within_band`) passes; first entry floor(W*/2), held W*.
+  evaluation (`new_buy_within_band`) passes, and at most the size of a card TRIM; first entry floor(W*/2), held W*.
 - Step r: design section 5 regret table (rows 0, 1/3, 1/2, 1; scenarios = 90th / 10th percentile of the last
   60 five-session returns, numpy 'linear'); r_max when its worst regret <= 3% of equity, else the minimax step
   <= r_max. Sell regret includes the redeployment bridge (hold / sell -> cash / sell -> best candidate).

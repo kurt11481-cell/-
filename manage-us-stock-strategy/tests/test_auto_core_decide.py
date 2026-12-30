@@ -1366,7 +1366,7 @@ class RegistryTests(unittest.TestCase):
                 check = inputs.card_check(symbol, registry, watchlist, held=symbol in ("MVLL", "SOXL", "NBIS"))
                 self.assertTrue(check["hash_ok"], check["reasons"])
                 entry = registry["entries"][symbol]
-                self.assertIsNone(entry["trim_target_weight"])
+                self.assertEqual(entry["trim_target_weight"] is not None, entry["card_action"] == "TRIM")
                 for item in entry["static_evidence"]:
                     self.assertNotEqual(item["e1_kind"], "technical")
 

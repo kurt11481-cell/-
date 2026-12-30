@@ -1490,6 +1490,33 @@ def mult_fn(policy):
     return f
 
 
+def facts_missed(repo, day, decide_at, reg, cal, ev, prev_seen, today):
+    """exit-buy: new official facts that only an earlier record holds (the core reads the facts of the last 10 records):
+    of the evaluated session, or of the one before it when the last decision had not used them (a morning on hold, or a
+    record written after it). Today's version of a fact wins."""
+    prev = cal.prev_session(ev)
+    ids, known = {f.get("fact_id") for f in today}, []
+    for p in sorted(glob.glob(os.path.join(repo, "workspace/outputs/research-records/*/research-record.json"))):
+        try:
+            r = load_json(p)
+        except Exception:
+            continue
+        rd, sess = (r.get("record_day_kst"), r.get("evaluation_session")) if isinstance(r, dict) else (None, None)
+        if not isinstance(rd, str) or rd != os.path.basename(os.path.dirname(p)) or rd >= day or sess not in (prev, ev):
+            continue
+        if not research_record_ok(r, rd, sess, decide_at, cal)[0]:
+            continue
+        for f in validate_facts(r, reg, cal, sess, decide_at, [])[0]:
+            fid, event = f.get("fact_id"), f.get("event_session")
+            if fid in ids or event > sess:
+                continue
+            ids.add(fid)                    # the first version counts, also when it is too old to be new
+            if not (event == ev or (event == prev and fid not in prev_seen)):
+                continue
+            known.append(dict(f, new=True))
+    return known
+
+
 def cmd_check(args):
     repo, day = args.repo, args.day
     res = {"schema": "t2rc-check-1.0", "oracle_version": ORACLE_VERSION, "oracle_sha256": sha256_lf(os.path.abspath(__file__)),
@@ -1595,6 +1622,7 @@ def cmd_check(args):
     dropped = []
     if rr_ok:
         facts, dropped = validate_facts(rr, reg, cal, ev, decide_at, prev_seen)
+        facts += facts_missed(repo, day, decide_at, reg, cal, ev, prev_seen, facts)
     res["facts"] = {"valid": None if facts is None else [f.get("fact_id") for f in facts], "dropped": dropped}
     history, hist_files = load_research_history(repo, day, decide_at, reg, cal)
     s7_add = symbols_of_list(s7["recommendations"]["add"])
@@ -1742,9 +1770,10 @@ def one_buy(env, checked):
 
 
 def buys_shown(dec):
-    """buy-joint: the buys the 08:50 alert counts: today's tickets and the orders carried on the dashboard."""
-    rows = [(t.get("ticket_id"), t.get("side")) for t in dec.get("tickets") or []]
-    rows += [(o.get("id"), o.get("side")) for o in (dec.get("dashboard") or {}).get("orders") or []]
+    """buy-joint: the buys the 08:50 alert counts: today's tickets and the orders carried on the dashboard. exit-buy: by
+    number and symbol, so two buys that carry the same number are two."""
+    rows = [((t.get("ticket_id"), t.get("ticker")), t.get("side")) for t in dec.get("tickets") or []]
+    rows += [((o.get("id"), o.get("ticker")), o.get("side")) for o in (dec.get("dashboard") or {}).get("orders") or []]
     return {key for key, side in rows if side == "buy"}
 
 
@@ -1951,6 +1980,18 @@ def first_entry_target(env, sym, best):
 
 
 
+def card_buy_limit(env, sym):
+    """exit-buy: (largest weight a buy may reach or None, closed). A card that sells all takes no buy; a card that trims
+    takes one up to its own size (0.001 grid, down) and none while the size is missing."""
+    e = ((env.get("reg") or {}).get("symbols") or {}).get(sym) or {}
+    if e.get("card_action") not in ("EXIT", "TRIM"):
+        return None, False
+    size = fnum(e.get("trim_target_weight"))
+    if e["card_action"] == "EXIT" or size is None:
+        return None, True
+    return float((Decimal(repr(size)) / WEIGHT_STEP).to_integral_value(rounding=ROUND_FLOOR) * WEIGHT_STEP), False
+
+
 def engine_suppressed(dec):
     """engine-3x: the decision's growth_engine cell says the index engine blocks every new buy (no cell = no)."""
     return (dec.get("growth_engine") or {}).get("suppress_new_buys") is True
@@ -1970,6 +2011,8 @@ def redeploy_candidates(env, sym):
         if c == sym or (c, "sell") in env["open"]:
             continue
         if c not in approved or d.get("status") != "OK" or d.get("registry") != "OK":
+            continue
+        if card_buy_limit(env, c)[1]:   # exit-buy: no buy of it tomorrow either
             continue
         reqs = buy_requirements(env, c)
         if any(reqs[k] != "ok" for k in (0, 2, 3, 4)):
@@ -2144,11 +2187,14 @@ def ticket_check(env, t):
     cur_w = (w or {}).get(sym, 0.0)
     best = None
     delta = 0
+    card_closed = False
     if side == "buy":
         best = w_star(env, w, sym)
         if best is None:
             out["not_recomputed"].append("W_STAR_NONE")
             best = cur_w
+        limit, card_closed = card_buy_limit(env, sym)
+        best = best if limit is None else min(best, limit)
         target = best if sym in env["held"] else float((Decimal(repr(best)) / 2 / WEIGHT_STEP).to_integral_value(rounding=ROUND_FLOOR) * WEIGHT_STEP)
         delta = int(math.floor((target - cur_w) * eq / ref))
         out["items"]["target_weight"] = {"w_star": best, "target": target, "current": cur_w}
@@ -2218,7 +2264,7 @@ def ticket_check(env, t):
           for g in ("G0", "G1", "G2", "G3")}
     out["items"]["gates"] = gm
     kill = bool((env.get("core_cfg") or {}).get("kill_switch"))
-    out["should_exist"] = ((sym, side) in env["open"] and all(gates.values()) and qty > 0 and not kill
+    out["should_exist"] = ((sym, side) in env["open"] and all(gates.values()) and qty > 0 and not kill and not card_closed
                            and all(reqs[k] == "ok" for k in (0, 1, 2, 3, 4)) and d.get("registry") == "OK")
     # (4) M6 is a ticket condition too (rule file 134 "막힘 = 매수 검토가 열리지 않음", Judge 2026-10-15 3-13)
     flat = [out["items"]["price"]["match"], out["items"]["qty"]["match"], out["items"]["cash"]["match"]]
@@ -2275,8 +2321,12 @@ def cmd_replay(args):
         hold = {s: q for s, q in pf["holdings"].items() if q > 0}
         members = [c for c in wm if c not in hold]
         rows, mism = [], []
+        before = None   # exit-buy: the session just before, for the buys it put off (none without its data)
+        gaps = {x.get("session") for x in pf.get("no_data") or []}
         for sess in pf["sessions"]:
             d = sess["session"]
+            put_off = put_off_buys(before, cal, d)
+            before = {"f6_ran": sess.get("status") == "OK" and d not in gaps, "evaluation_session": d, "blocked": sess.get("blocked")}
             # S7 add list (replay approximation, D): held card/ETF instrument, E <= add threshold, not in earnings blackout.
             # NBIS has no earnings record in E-R1 -> blackout; MVLL is sell-only. Reduce list: E >= reduce threshold.
             w = {}
@@ -2299,7 +2349,8 @@ def cmd_replay(args):
                 s7_add = {s for s in hold if s not in ("NBIS", "MVLL") and s in (set(policy.get("card_stock_core") or []) | set(policy.get("allowed_index_etfs") or []))}
             if E is not None and E >= red_ge:
                 s7_reduce = set(hold)
-            opened, _ = circuit_for_session(ctx, d, set(hold), set(members), reg, wm, [], s7_add, s7_reduce, mult_of)
+            opened, _ = circuit_for_session(ctx, d, set(hold), set(members), reg, wm, [], s7_add, s7_reduce, mult_of,
+                                            put_off=put_off)
             mine = {(c["symbol"], c["side"]) for c in opened}
             core = {(c["symbol"], c["side"]) for c in sess.get("candidates") or []}
             rows.append({"session": d, "oracle": sorted(map(list, mine)), "core": sorted(map(list, core)), "E_oracle": E, "E_core": sess.get("E")})

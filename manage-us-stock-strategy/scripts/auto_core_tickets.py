@@ -67,6 +67,7 @@ PARKING_ETFS = ("QQQ",)
 ONE_X_UNREGISTERED = ("PWR", "LITE", "MRVL")
 ONE_BUY = "ONE_BUY_PER_DAY"  # buy-joint: _one_buy
 ALLOWED_NO_TICKET = ("DEADBAND", "LOT_ZERO", "CASH_ZERO", "REGRET_ZERO", "G2B_CAP", ONE_BUY)
+CARD_EXIT_NO_BUY = "CARD_EXIT_NO_BUY"  # exit-buy: card_buy_limit
 AUTHORITY = {"order_authority": False, "quantity_authority": "ORDER_TICKET_HUMAN_ENTRY", "execution_quantity": None}
 SIDE_NAMES = {"sell": "\ub9e4\ub3c4", "buy": "\ub9e4\uc218"}  # Korean side names in ust21150 slby_tp_nm
 LOC_TYPE = "Limit On Close"  # ust21150 frgn_trde_tp of a LOC order (measurements 2026-10-10)
@@ -800,6 +801,18 @@ def plan(ctx: dict[str, Any]) -> dict[str, Any]:
             "no_action": {"value": no_action, "reasons": top[:5] if no_action else []}}
 
 
+def card_buy_limit(check: dict[str, Any] | None) -> tuple[Decimal | None, str | None]:
+    """exit-buy: what a symbol's card leaves to a buy: (largest weight or None = no limit, blocked reason or None).
+    EXIT: no buy. TRIM: up to trim_target_weight, the weight its sell goes down to; without that size no buy."""
+    entry = (check or {}).get("entry") or {}
+    action, size = entry.get("card_action"), entry.get("trim_target_weight")
+    if action == "EXIT":
+        return None, CARD_EXIT_NO_BUY
+    if action != "TRIM":
+        return None, None
+    return (None, "CARD_TRIM_SIZE_MISSING") if size is None else (floor_to_step(Decimal(str(size))), None)
+
+
 def _circuit_inputs(ctx: dict[str, Any]) -> tuple[list[str], dict[str, Any], set[str]]:
     """The G0/G1 reasons every ticket carries, the S7 reduce items by symbol and the S7 add symbols (plan() and
     hold_range read them the same way)."""
@@ -848,6 +861,8 @@ def _plan_buy(ctx: dict[str, Any], row: dict[str, Any], add_symbols: set[str], g
     held_up = [ONE_BUY] if put_off and global_reasons else []
     reasons = list(global_reasons) + held_up + research + list(ctx.get("input_block") or []) + \
         list((ctx["checks"].get(symbol) or {}).get("reasons") or []) + ctx["data_reasons"].get(symbol, [])
+    closed = card_buy_limit(ctx["checks"].get(symbol))[1]  # exit-buy
+    reasons += [closed] if closed else []
     return _buy_ticket(ctx, symbol, row, evidence, reasons, blocked)
 
 
@@ -1159,6 +1174,10 @@ def _buy_ticket(ctx: dict[str, Any], symbol: str, row: dict[str, Any], evidence:
     if reference is None or sigma is None or ctx["equity"] is None:
         blocked.append({"symbol": symbol, "side": "buy", "reasons": ["G1_PRICE_OR_SIGMA_MISSING"]})
         return None
+    # exit-buy: a TRIM card's size is the most a buy may reach (the half of a first entry is taken from it too).
+    limit_weight = card_buy_limit(ctx["checks"].get(symbol))[0]
+    trimmed = limit_weight is not None and limit_weight < target
+    target = limit_weight if trimmed else target
     held = symbol in ctx["holdings"]
     if held and symbol not in ctx["weights"]:  # core-failclose: an unknown current weight is not 0
         blocked.append({"symbol": symbol, "side": "buy", "reasons": ["CURRENT_WEIGHT_MISSING"]})
@@ -1224,7 +1243,8 @@ def _buy_ticket(ctx: dict[str, Any], symbol: str, row: dict[str, Any], evidence:
         return None
     ticket = _common_ticket(ctx, symbol=symbol, side="buy", qty=qty, price_info=price_info, reference=reference,
                             evidence=evidence, gates=gates, regret={**table, "chosen": fraction_text(step), "why": why},
-                            key=key, reason=f"\ub9e4\uc218 \uadfc\uac70 {evidence['composition']} \u00b7 S7 \ubaa9\ud45c {target}",
+                            key=key, reason=f"\ub9e4\uc218 \uadfc\uac70 {evidence['composition']} "
+                            + (f"\u00b7 \uce74\ub4dc \uc904\uc774\uae30 \ubaa9\ud45c {target}" if trimmed else f"\u00b7 S7 \ubaa9\ud45c {target}"),
                             r_text=fraction_text(step))
     ticket["gap"] = {"source": "S7_TARGET", "target_weight": float(goal), "whole_target": float(target),
                      "current_weight": float(current), "delta": delta, "first_entry": not held}
