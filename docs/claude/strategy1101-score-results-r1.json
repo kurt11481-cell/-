@@ -1,0 +1,138 @@
+{
+ "band": 0.01,
+ "caveats": [
+  "실행일 근사 — 줄이기 직전 보유 스냅샷이 바로 앞 세션이 아님",
+  "① 근사 세션 2/25 — 그날 보유 스냅샷이 없거나 종가가 빠져 앞 값으로 계산",
+  "하루 25% 넘는 움직임 2건 — 분할이 아닌 실제 움직임으로 계산함"
+ ],
+ "contract": {
+  "amended_at": [],
+  "body_sha256": "4aa91c0935fa3e90ceceef2c42f07d6731c34bff5aead6ad51aef49c64f8ddfe",
+  "fixed_at": "2026-11-02T10:07:19+09:00",
+  "runner_sha256": "2081c8b43b150e44a4239cb791422f15c7055c7a88cc50b5b16bf954ddfc6bb8"
+ },
+ "data_quality": {
+  "actual_approx_sessions": 2,
+  "actual_approx_share": 0.08,
+  "actual_missing_close_returns": 0,
+  "big_daily_moves": 2,
+  "supplemented_closes_used": 0,
+  "unverified_close_sessions": 0
+ },
+ "deltas_pctp": {
+  "decision": {
+   "dD": 3.933,
+   "dR": -2.593,
+   "dU": 1.34
+  },
+  "execution": {
+   "dD": 3.65,
+   "dR": -4.946,
+   "dU": -1.295
+  },
+  "simple": {
+   "dD": 2.495,
+   "dR": 15.014,
+   "dU": 17.509
+  }
+ },
+ "exposure": {
+  "E_actual_t0_calc": 1.2084,
+  "E_actual_t0_core": 1.2084,
+  "E_actual_t5_calc": 1.2932,
+  "E_b155_days_unavailable": 0,
+  "E_b155_t0": 1.55,
+  "E_b155_window_mean": 1.568,
+  "E_b19_t0": 1.89,
+  "E_pre_t0": 1.8926,
+  "E_simple": 1.568,
+  "b155_target_unreached": false,
+  "b19_target_unreached": false,
+  "later_cuts_5_sessions": 0
+ },
+ "first_session": "2026-11-02",
+ "inputs": {
+  "files": 76,
+  "sha256_of_sorted_list": "b1d107e84881972db1f273c62e6afa022184fb5d13e767d37f3ff092ccf9d7ac"
+ },
+ "need_closes": {
+  "allowed_missing_per_symbol": 1,
+  "missing": 0,
+  "missing_before_t0": 0,
+  "simple_baseline": {
+   "core_history_to_t0": true,
+   "missing": 0,
+   "missing_before_t0": 0,
+   "split_like_moves": 0,
+   "supplemented": 0
+  },
+  "split_like_moves": 0,
+  "supplemented": 0,
+  "symbols": 4,
+  "symbols_missing_first_or_last": 0,
+  "symbols_without_core_history_to_t0": 0,
+  "window_closes": 26
+ },
+ "paths": {
+  "actual": {
+   "MDD_pct": 13.784,
+   "R_pct": 27.444
+  },
+  "b155": {
+   "MDD_pct": 17.435,
+   "R_pct": 32.389
+  },
+  "b19": {
+   "MDD_pct": 21.367,
+   "R_pct": 34.982
+  },
+  "cash": {
+   "MDD_pct": 0.0,
+   "R_pct": 0.0
+  },
+  "simple": {
+   "MDD_pct": 19.929,
+   "R_pct": 17.375
+  },
+  "soxx": {
+   "MDD_pct": 12.846,
+   "R_pct": 13.432
+  }
+ },
+ "post_hoc_possible": false,
+ "replication": {
+  "first": "2026-10-13",
+  "last": "2026-11-20",
+  "max_abs_E_diff": 4.87e-05,
+  "max_abs_N_diff": 4.8e-05,
+  "max_abs_V_diff": 4.87e-05,
+  "pass": true,
+  "reference_sessions": 20,
+  "v_unavailable": 0
+ },
+ "round": 1,
+ "run_at_kst": "2026-12-30T09:44:34+09:00",
+ "schema": "strategy1101-score-2",
+ "signals": {
+  "L_lines_evaluated_sessions": 23,
+  "core_E_sessions": 24,
+  "core_E_window_median": 1.2803,
+  "precelebration_c_no_L4": "아니오",
+  "precelebration_d_rally_at_E_1_60": "예",
+  "premortem_a_1_9_better": "아니오",
+  "premortem_b_public_closes_used": "아니오"
+ },
+ "verdicts": {
+  "decision": "1.55가 나았음 — 수익은 1.0%p 이상 높지 않았고 낙폭이 더 얕음",
+  "execution": "목표 E와 다름(실제 E 1.21) · 실제가 ②′보다 못했음",
+  "simple": "구조(②′)가 단순 대안(④)보다 나았음"
+ },
+ "window": {
+  "earliest_trade_session": "2026-11-18",
+  "pre_snapshot": "2026-11-17",
+  "sessions": 25,
+  "t0": "2026-11-20",
+  "t0_exact": false
+ },
+ "window_end": "2026-12-29"
+}
