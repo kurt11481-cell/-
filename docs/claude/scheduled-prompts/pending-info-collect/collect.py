@@ -46,7 +46,7 @@ DAILY = ROOT / "daily"
 # 시나리오 확률 점검(v2.2)이 회사 전략 점검을 끝내면 한 줄씩 덧붙이는 파일 — 쓰는 쪽은 그 점검 하나, 여기는 읽기만.
 # 줄 모양: {"id": "D1", "since": "YYYY-MM-DD(KST)", "concluded_kst": "...", "result": "그대로|바꾸자", "reason": "..."}
 CLOSED_FILE = Path("/mnt/project-files/scenario-odds/out/data-checks-closed.jsonl")
-VERSION = "v0.8"
+VERSION = "v0.9"
 
 FRED_SERIES = {
     "BAMLH0A0HYM2": "HY 스프레드(%)",
@@ -83,7 +83,9 @@ BREADTH_H13 = "확인 전"                # H1-3(06:20 KST 값 = 마감 확정�
 BREADTH_KEYS = ("adv", "dec", "nh", "nl", "sma50_pct", "sma200_pct")   # 6칸(같은지 비교·표시)
 EARN_SOON_DAYS = 7          # v0.7: 실적일이 이 일수 안으로 들어오는 날 줄을 낸다
 _MONTHS = {m: i + 1 for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"))}
-X_ACCOUNTS = ("MgnStnlyDerivs", "neilsethinew", "markminervini")  # v0.3: 사장 11/18 07:49 KST 추가
+X_ACCOUNTS = ("MgnStnlyDerivs", "neilsethinew", "markminervini",  # v0.3: 사장 11/18 07:49 KST 추가
+              "FranVezz", "NickSchmidt")  # v0.9: 근거 사장 12/31 10:16 KST, 승인 여부는 README 10절
+X_QUIET = {"FranVezz": 7, "NickSchmidt": 7}  # v0.9: 거의 날마다 쓰는 계정. 새 글이 이 일수 동안 없으면 화면을 못 읽는 것일 수 있다(다른 계정이 읽히면 X_STREAK은 조용하다)
 _X_CANON = {a.lower(): a for a in X_ACCOUNTS}  # 화면 주소의 대소문자가 달라도 같은 계정으로
 
 # 데이터 점검 문턱 — 매매 규칙이 아니라 '회사 전략 점검을 여는 알림'이다(미검증 숫자).
@@ -347,7 +349,7 @@ def clean_post(p: dict) -> dict | None:
             "url": f"https://x.com/{acc}/status/{pid}",
             "class": p.get("class") if p.get("class") in X_CLASSES else "미분류",
             "summary": _our_note(p.get("summary"), 200),
-            "consumer": _our_note(p.get("consumer"), 80)}
+            "consumer": _our_note(p.get("consumer"), 300)}  # v0.9: 장부 꼴은 종목이 여럿이면 80자를 넘는다
 
 
 def eval_d1(obs: list[tuple[str, float]], st: dict, rule: dict) -> tuple[dict, tuple[str, str] | None]:
@@ -1134,8 +1136,19 @@ def cmd_x_add(a) -> int:
     xs = st.setdefault("x", {})
     xs["last_ok"] = a.day if posts else xs.get("last_ok")
     xs["fail_streak"] = 0 if posts else xs.get("fail_streak", 0) + 1
+    last = {}
+    for r in read_jsonl(DATA / "x.jsonl"):
+        last[r.get("account")] = max(last.get(r.get("account"), ""), r.get("day", ""))
+    quiet, base = [], xs.setdefault("quiet", {})   # 계정마다 마지막으로 센 날(처음 = 이 판이 돈 첫날). 알린 뒤에도 같은 간격으로만 다시
+    for acc, n in X_QUIET.items():
+        base[acc] = max(base.get(acc) or a.day, last.get(acc, ""))
+        if (dt.date.fromisoformat(a.day) - dt.date.fromisoformat(base[acc])).days >= n:
+            quiet.append(f"X_ACCOUNT_QUIET {acc} {n}일 넘게 새 글 없음(마지막 {last.get(acc) or '없음'})")
+            base[acc] = a.day
     save_json(STATE, st)
     print("x-add", a.day, "new", new, "fail_streak", xs["fail_streak"])
+    for q in quiet:
+        print(q)
     if notify_count(xs["fail_streak"]):
         print("X_STREAK", xs["fail_streak"])
     return 0 if posts else 2
