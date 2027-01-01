@@ -29,7 +29,7 @@ authority: "정책 파일 무변경(구역 자체를 넣지 않음 = 꺼진 채 
 | manage-us-stock-strategy/scripts/growth_engine.py | 5f1869fce0eb | 안 함 |
 
 4. worktree 이름 `entry-slot-a`, 브랜치 `worktree-entry-slot-a`. 이미 자기 worktree 안에서 시작했고 끝 커밋이 기준과 같으면 `git switch -C worktree-entry-slot-a <기준>`만 한다.
-5. 정책 파일(`stock-strategy-system/alert_policy.json`)에 `entry_rules`가 **없다**.
+5. 정책 파일(`stock-strategy-system/alert_policy.json`)의 `portfolio_exposure_policy` 안에 `entry_rules` 구역이 **없다**(글자가 비슷한 `watchlist.entry_rules_status`와 `…watch_only_entry_rules`라는 값은 원래 있던 다른 것이라 세지 않는다. 글자 찾기 말고 JSON으로 읽어 본다).
 6. 시작 전 시험(6절 '앞')을 코드 고치기 전에 잰다.
 
 먼저 읽을 것: CLAUDE.md(Hard safety · Change classes · Working rules) · 설계 문서 2-2~2-5, 9, 10, 11절 · 시제품 patch · 2절 표의 함수와 그 함수를 부르는 곳. 이 글은 행 번호 대신 함수 이름으로 적는다.
