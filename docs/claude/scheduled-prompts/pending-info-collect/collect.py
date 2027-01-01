@@ -9,6 +9,7 @@
   (D = YYYY-MM-DD 또는 today — today는 KST 날짜)
   numbers  --day D [--offline DIR]   FRED(HY·BBB·CCC·NFCI)·재무부 TGA·CFTC(나스닥100·S&P500 미니) 받기
                                      + v0.6 순유동성(FRED WALCL·WDTGAL·RRPONTSYD, 3년+ 이력)·세 지표 3년 백분위(표시 전용)
+                                     + v0.11 끝에 bin/reports.py collect(국내 증권사 미국주식 리포트 목록, 표시 전용)
   finviz   --day D [--tickers A,B | --tickers-file F]  종목 화면 숫자 일부(robots.txt 허용 경로, 25종목 이하, 2초 간격,
                                      목록을 안 주면 tickers.txt) + v0.7 기준 QQQ 한 줄(명단 밖)·FINVIZ_STREAK·FINVIZ_GAP
                                      + v0.8 finviz 첫 화면 시장 폭 6칸 → data/breadth.jsonl(미국 세션 날짜당 1줄, 표시 전용)
@@ -19,7 +20,8 @@
                                      → 새로 걸리면 pending-checks.json
   done     --id D1 --reason TEXT     점검 끝 기록(다시 걸리려면 해제선 아래로 내려왔다가 다시 넘어야 함)
   daily    --day D                   daily/D.md 쓰기
-  x-seen                             계정별 저장된 글 id(새 글만 읽기 위해)
+  x-seen                             계정별 저장된 글 id(새 글만 읽기 위해) · 멈춤 표시가 있으면 첫 줄 X_BLOCKED(v0.12)
+  x-block --day D --reason T | x-unblock --day D   X 경고 화면 때 멈춤 표시 남기기·풀기(v0.12, 풀기는 사장이 확인한 뒤)
   usage    --since D                 4주 쓸모 집계(G7)
   rules                              문턱 문장 출력
 종료 코드: 0 정상 · 2 일부 STALE(같은 자료 2회 연속이면 STALE_STREAK 줄) · 3 오류 · 10 열린 데이터 점검 있음(signals)
@@ -46,7 +48,7 @@ DAILY = ROOT / "daily"
 # 시나리오 확률 점검(v2.2)이 회사 전략 점검을 끝내면 한 줄씩 덧붙이는 파일 — 쓰는 쪽은 그 점검 하나, 여기는 읽기만.
 # 줄 모양: {"id": "D1", "since": "YYYY-MM-DD(KST)", "concluded_kst": "...", "result": "그대로|바꾸자", "reason": "..."}
 CLOSED_FILE = Path("/mnt/project-files/scenario-odds/out/data-checks-closed.jsonl")
-VERSION = "v0.9"
+VERSION = "v0.12"
 
 FRED_SERIES = {
     "BAMLH0A0HYM2": "HY 스프레드(%)",
@@ -84,8 +86,10 @@ BREADTH_KEYS = ("adv", "dec", "nh", "nl", "sma50_pct", "sma200_pct")   # 6칸(�
 EARN_SOON_DAYS = 7          # v0.7: 실적일이 이 일수 안으로 들어오는 날 줄을 낸다
 _MONTHS = {m: i + 1 for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"))}
 X_ACCOUNTS = ("MgnStnlyDerivs", "neilsethinew", "markminervini",  # v0.3: 사장 11/18 07:49 KST 추가
-              "FranVezz", "NickSchmidt")  # v0.9: 근거 사장 12/31 10:16 KST, 승인 여부는 README 10절
-X_QUIET = {"FranVezz": 7, "NickSchmidt": 7}  # v0.9: 거의 날마다 쓰는 계정. 새 글이 이 일수 동안 없으면 화면을 못 읽는 것일 수 있다(다른 계정이 읽히면 X_STREAK은 조용하다)
+              "FranVezz", "NickSchmidt",  # v0.9: 근거 사장 12/31 10:16 KST, 승인 여부는 README 10절
+              "DeItaone", "wallstengine", "NickTimiraos", "TheTranscript_", "eWhispers", "charliebilello")  # v0.12: 근거 사장 1/1 17:08 KST, 승인 여부는 README 10절
+X_QUIET = {"FranVezz": 7, "NickSchmidt": 7, "DeItaone": 7, "wallstengine": 7,
+           "NickTimiraos": 14, "TheTranscript_": 14, "eWhispers": 14, "charliebilello": 14}  # v0.9: 거의 날마다 쓰는 계정. 새 글이 이 일수 동안 없으면 화면을 못 읽는 것일 수 있다(다른 계정이 읽히면 X_STREAK은 조용하다)
 _X_CANON = {a.lower(): a for a in X_ACCOUNTS}  # 화면 주소의 대소문자가 달라도 같은 계정으로
 
 # 데이터 점검 문턱 — 매매 규칙이 아니라 '회사 전략 점검을 여는 알림'이다(미검증 숫자).
@@ -986,7 +990,21 @@ def cmd_numbers(a) -> int:
         if notify_count(n):
             print("STALE_STREAK", k, n)  # 2회 연속 → 이 스레드에 1줄, 그 뒤 3일(6회)마다
     prune_raw(day)
+    try:   # v0.11 증권사 리포트 목록(bin/reports.py) — 여기서 무슨 일이 나도 위 숫자 수집과 종료 코드는 그대로
+        if not a.offline or (Path(a.offline) / "reports.json").exists():
+            reports_mod().collect(a.day, a.offline)
+    except Exception as e:  # noqa: BLE001
+        print("REPORTS_ERROR", type(e).__name__, str(e)[:120])
     return 0 if not bad else 2
+
+
+def reports_mod():
+    """옆 파일 bin/reports.py를 읽는다(python3 -I는 옆 파일을 저절로 찾지 않는다)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("reports", ROOT / "bin" / "reports.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 
 def read_tickers(path: Path) -> list[str]:
@@ -1120,16 +1138,50 @@ def cmd_roster(a) -> int:
     return 0
 
 
+def ticker_lines(rows: list[dict]) -> list[str]:
+    """v0.12: 이번에 새로 들어온 글 가운데 소비자 칸이 '종목 <티커>'이고 판단에 쓸 글인 것 — 종목마다 1줄. 꼴이 틀리거나 명단(tickers.txt) 밖이면 X_TICKER_BAD."""
+    try:
+        names = {ln.split("#")[0].strip().upper() for ln in (ROOT / "tickers.txt").read_text(encoding="utf-8").splitlines()} - {""}
+    except OSError:
+        names = set()
+    out, more, bad = {}, {}, []
+    for r in rows:
+        if "종목" not in r.get("consumer", "") or r.get("class") not in ("P후보", "시나리오 증거"):
+            continue
+        m = re.fullmatch(r"종목 \$?([A-Z]{1,5})", r["consumer"])
+        if not m or m[1] not in names:
+            bad.append(f"X_TICKER_BAD {r['id']} @{r['account']} '{r['consumer'][:40]}'")
+        elif m[1] in out:
+            more[m[1]] = more.get(m[1], 0) + 1
+        else:
+            out[m[1]] = f"X_TICKER {m[1]} @{r['account']} {r['summary'][:120]} {r['url']}"
+    return [v + (f" (같은 종목 외 {more[k]}건은 daily)" if k in more else "") for k, v in out.items()] + bad
+
+
+def cmd_x_block(a) -> int:
+    """v0.12: X가 경고·제한·본인 확인 화면을 띄웠을 때 남기는 표시. 있는 동안 x-seen이 X_BLOCKED를 내고 예약 실행은 X를 열지 않는다."""
+    st = load_json(STATE, {})
+    xs = st.setdefault("x", {})
+    if a.cmd == "x-unblock":
+        xs.pop("blocked", None)
+    else:
+        xs["blocked"] = {"day": a.day, "reason": _our_note(a.reason, 120)}
+    save_json(STATE, st)
+    print(a.cmd, a.day, "OK")
+    return 0
+
+
 def cmd_x_add(a) -> int:
     posts = load_json(Path(a.file), [])
     have = {r["id"] for r in read_jsonl(DATA / "x.jsonl")}
-    new = 0
+    new, fresh = 0, []
     for p in posts if isinstance(posts, list) else []:
         c = clean_post(p)
         if c and c["id"] not in have:
             c["day"] = a.day
             c["at"] = now_kst()
             append_jsonl(DATA / "x.jsonl", c)
+            fresh.append(c)
             have.add(c["id"])
             new += 1
     st = load_json(STATE, {})
@@ -1147,7 +1199,7 @@ def cmd_x_add(a) -> int:
             base[acc] = a.day
     save_json(STATE, st)
     print("x-add", a.day, "new", new, "fail_streak", xs["fail_streak"])
-    for q in quiet:
+    for q in quiet + ticker_lines(fresh):
         print(q)
     if notify_count(xs["fail_streak"]):
         print("X_STREAK", xs["fail_streak"])
@@ -1176,6 +1228,9 @@ def prune_raw(day: dt.date) -> None:
 
 def cmd_x_seen(a) -> int:
     """계정별로 이미 저장한 글 id(최근 40개) — Chrome에서 새 글만 본문을 읽기 위해."""
+    b = (load_json(STATE, {}).get("x") or {}).get("blocked")
+    if b:
+        print("X_BLOCKED", b.get("day"), b.get("reason"))
     rows = read_jsonl(DATA / "x.jsonl")
     for acc in X_ACCOUNTS:
         ids = [r["id"] for r in rows if r.get("account") == acc][-40:]
@@ -1192,7 +1247,8 @@ def cmd_usage(a) -> int:
         cls = {}
         for r in mine:
             cls[r["class"]] = cls.get(r["class"], 0) + 1
-        used = sum(v for k, v in cls.items() if k in ("P후보", "시나리오 증거")) + sum(1 for r in mine if r.get("consumer"))
+        used = sum(1 for r in mine if r["class"] in ("P후보", "시나리오 증거")
+                   or (r["class"] != "버림" and r.get("consumer") not in (None, "", "없음")))  # v0.12: 글마다 한 번만, 버림과 "없음"은 세지 않는다
         print("X", acc, "글", len(mine), "분류", json.dumps(cls, ensure_ascii=False), "쓸모", used, "" if used else "→ 내리자 후보")
     pend = [x for x in load_json(PENDING, []) if x.get("since", "") >= since]
     print("DATA_CHECK 연 횟수", len(pend), "끝낸 횟수", sum(1 for x in pend if x.get("done")))
@@ -1495,6 +1551,10 @@ def cmd_daily(a) -> int:
             L.append(f"| @{r['account']} | [{r['id']}]({r['url']}) | {(r.get('summary') or r['text'][:160]).replace('|', '/')} | {r['class']} | {r.get('consumer', '')} |")
     else:
         L.append("- 새 글 없음 또는 Chrome 연결 안 됨")
+    try:
+        L += reports_mod().daily_lines(a.day)
+    except Exception as e:  # noqa: BLE001
+        L += ["", "## 국내 증권사 미국주식 리포트", "", f"- 이 절을 만들지 못함({type(e).__name__})"]
     L += ["", "## finviz (보유·관심 종목, 참고 — 가격 = 키움, 재무 = SEC)", ""]
     if fv:
         last = fv[-1]
@@ -1549,6 +1609,11 @@ def main(argv=None) -> int:
     p.add_argument("--day", required=True)
     p.add_argument("--status", required=True, choices=["checked", "changed", "skipped"])
     sub.add_parser("x-seen")
+    p = sub.add_parser("x-block")
+    p.add_argument("--day", required=True)
+    p.add_argument("--reason", required=True)
+    p = sub.add_parser("x-unblock")
+    p.add_argument("--day", required=True)
     p = sub.add_parser("usage")
     p.add_argument("--since", required=True)
     p = sub.add_parser("done")
@@ -1564,7 +1629,7 @@ def main(argv=None) -> int:
             a.day = today_kst()
         dt.date.fromisoformat(a.day)
     return {"numbers": cmd_numbers, "finviz": cmd_finviz, "x-add": cmd_x_add, "signals": cmd_signals,
-            "done": cmd_done, "daily": cmd_daily, "x-seen": cmd_x_seen, "usage": cmd_usage, "roster": cmd_roster}[a.cmd](a)
+            "done": cmd_done, "daily": cmd_daily, "x-seen": cmd_x_seen, "x-block": cmd_x_block, "x-unblock": cmd_x_block, "usage": cmd_usage, "roster": cmd_roster}[a.cmd](a)
 
 
 if __name__ == "__main__":
