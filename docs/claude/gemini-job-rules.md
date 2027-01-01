@@ -97,8 +97,9 @@
 ## 5. 전용 계정 일감 (gemini-d2, 2026-12-16 켬)
 
 - 성격: Donghan2 실행기 창구. 위 1~4절(글 창구)과 큐·장부·멈춤 파일이 모두 따로다 — 섞으면 글 창구 전체가 멈춘다. 원문은 사전 등록 `gemini-d2-prereg-2026-12-15.md`(1·4·6·7절), 실측·켜기 기록 `gemini-d2-vtest-2026-12-16.md`(7·8절), 이 절과 다르면 `gemini_d2_common.py`·`gemini_d2_feeder.py`가 맞다. 결과는 **자료 등급**(위 머리 줄과 같음).
-- **멈춤(2026-12-31 23:10 KST부터, `gemini-ask-all-1231`):** 전용 계정 큐에 새 일감을 넣지 않는다. 아래 2번째 창은 12/31에 채점을 끝냈고(`gemini-d2-judge-2026-12-31.md`) 기계로만 켜져 있다. 새 창은 사장이 켜면 `counter`에 목록 7건만 받는다(`gemini-d2-prereg-ideas-2026-12-31.md` 2절).
-- 창(2026-12-21 고침): **2번째 창 2026-12-21 14:27:39 ~ 2027-01-04 14:27:39 KST**(사전 등록 `gemini-d2-prereg-2026-12-21.md`, 켜기 카드 cmsg_0137MRzn9nuDvvQmVxm6WeX9QTHjPbo3ahTJgRcHjZDEi8). 켜진 kind = `ledger_draft`(Hydrogen, 틀 `gemini-templates/ledger_draft-v2.md`만 — v1은 '##' 때문에 P1 거부)·`counter`·`cross_check`·`diff_review`. 나머지 Hydrogen 3종은 HOLD 파일로 멈춤. 창 안에서 limits 다시 쓰기·넣기 쪽 코드 병합 금지. 1번째 창(12/16 16:19:38~)은 이 시각에 닫힘. 하루 20건(실행기 out 폴더 기준). 넣기 도구·실행기 모두 5분마다 1건.
+- **멈춤(2026-12-31 23:10 KST부터, `gemini-ask-all-1231`):** 전용 계정 큐에 새 일감을 넣지 않는다. 지금 창은 `counter`에 목록 7건만 받고, 스레드 '제미나이 의견 1/4보다 앞당겨 받기'만 넣는다(`gemini-d2-prereg-ideas-2026-12-31.md` 2절).
+- 창(2027-01-01 01:46 KST 고침): **3번째 창(아이디어 전용) 2027-01-01 01:43:31 ~ 2027-01-15 01:43:31 KST**(사전 등록 `gemini-d2-prereg-ideas-2026-12-31.md`, 켜기 카드 cmsg_0137MRzn9nuDvvQmVxm6WeX9Tg5GyMiyo4i9GdFxSJqvvG). 켜진 kind = `counter` 하나, 하루 7건. 나머지 7종은 HOLD 파일로 멈춤. 7건이 끝나거나 첫 질문 뒤 6일이 되면 손으로 큐 STOP을 두어 닫는다(같은 문서 7절).
+- 앞 창(닫힘, 2026-12-21 고침): **2번째 창 2026-12-21 14:27:39 ~ 2027-01-01 01:43:31 KST(예정 만료 1/4 14:27:39보다 일찍 닫음)**(사전 등록 `gemini-d2-prereg-2026-12-21.md`, 켜기 카드 cmsg_0137MRzn9nuDvvQmVxm6WeX9QTHjPbo3ahTJgRcHjZDEi8). 켜진 kind = `ledger_draft`(Hydrogen, 틀 `gemini-templates/ledger_draft-v2.md`만 — v1은 '##' 때문에 P1 거부)·`counter`·`cross_check`·`diff_review`. 나머지 Hydrogen 3종은 HOLD 파일로 멈춤. 창 안에서 limits 다시 쓰기·넣기 쪽 코드 병합 금지. 1번째 창(12/16 16:19:38~)은 이 시각에 닫힘. 하루 20건(실행기 out 폴더 기준). 넣기 도구·실행기 모두 5분마다 1건.
 
 | kind | 모델(표에 고정) | 파일 자리 | 출력 상한 | 비고 |
 |---|---|---|---|---|
