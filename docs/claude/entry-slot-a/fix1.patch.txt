@@ -1,0 +1,377 @@
+diff --git a/docs/claude/t2rc-check-run.ps1 b/docs/claude/t2rc-check-run.ps1
+index d6d4535..eda8a7b 100644
+--- a/docs/claude/t2rc-check-run.ps1
++++ b/docs/claude/t2rc-check-run.ps1
+@@ -13,7 +13,7 @@ param(
+ # (LF-normalized) and the result says ORACLE_SHA_MISMATCH (a calculator change needs a new pin and Judge confirmation, prereg C1).
+ # No retry. Exit code = calculator exit code (0 MATCH or NOT_CHECKED, 2 MISMATCH, 1 error); 3 = runner cannot start.
+ 
+-$ExpectedOracleSha256 = "a96fd2049681915860a5bd22270acec5130a6d364ca72a4afdfd0f2ea27e7754"
++$ExpectedOracleSha256 = "c29aed51f8248814b73b91933725d661a9390a6569e555fbb9a6ce4e902387e4"
+ 
+ $ErrorActionPreference = "Stop"
+ if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {
+diff --git a/docs/claude/t2rc-oracle.py b/docs/claude/t2rc-oracle.py
+index 7aa8b54..c0bb052 100644
+--- a/docs/claude/t2rc-oracle.py
++++ b/docs/claude/t2rc-oracle.py
+@@ -904,8 +904,6 @@ def evidence(sym, side, groups_t, groups_prev, entry, reg_status, facts, trig_t=
+             "new_kinds": sorted(new_kinds), "prev_unknown_kinds": sorted(prev_unknown),
+             "card_kinds": sorted(card_kinds), "card_defined_kinds": sorted(card_defined), "side": side,
+             "official": sorted(official),
+-            "key_ids": sorted(set(strong) | {t for g, (gs, st, m) in groups_t.items() if gs == want and st == "hit" for t in m}
+-                              | {sym + ":" + k[7:] for k in weak if k.startswith("static:")}),
+             "static_strong": sorted(x for x in strong if x not in set(new_strong)),
+             "basis_met": len(strong) >= 1 or len(weak) >= 2,
+             "new_basis_met": len(new_strong) >= 1 or len(new_kinds) >= 2}
+@@ -1298,6 +1296,7 @@ def circuit_for_session(ctx, eval_session, held, members, reg, watch_members, fa
+         d["indicators"] = ind.snapshot(i)
+         ev_b = evidence(sym, "buy", g_t, g_p, entry, rstat, facts, d["triggers"])
+         d["buy"] = ev_b
++        d["groups"] = g_t   # entry-slot: for buy_results only (circuit_detail leaves it out of the result file)
+         buy_open = ev_b["new_basis_met"] or ((sym in s7_add or sym in put_off) and ev_b["basis_met"])
+         if buy_open:
+             out.append({"symbol": sym, "side": "buy", "trigger": "NEW_EVIDENCE" if ev_b["new_basis_met"] else
+@@ -1679,6 +1678,8 @@ def cmd_check(args):
+     # tickets (prereg C2 / C3 items) and leaks (an oracle ticket that the core did not issue)
+     tickets = dec.get("tickets") or []
+     res["tickets"] = [ticket_check(env, t) for t in tickets]
++    for x in res["tickets"]:
++        x.pop("own_ok", None)   # entry-slot: for entry_needs only, never in the result file
+     issued = {(t.get("ticker"), t.get("side")) for t in tickets}
+     leaks = []
+     suppressed = engine_suppressed(dec)
+@@ -2008,6 +2009,12 @@ SLOT_SHARE_PAD = 0.01      # the +1% end of the close band
+ NOT_SLOT = {"SOXL", "TQQQ", "DRAM", "QQQ"}      # the index products; a sector ETF without leverage is a slot stock (next-sector-1230)
+ 
+ 
++def highest_screen_price(ref, sigma):
++    """The buy price on the screen when the close typed in is the last cent of the +1% band (the band ends at a whole cent)."""
++    last = (Decimal(repr(ref)) * (1 + Decimal(repr(SLOT_SHARE_PAD)))).quantize(CENT)
++    return loc_price(float(last), sigma, "buy")
++
++
+ def real_day(text):
+     if not isinstance(text, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+         return False
+@@ -2101,7 +2108,10 @@ def buy_results(env, sym):
+     """[(state, filled shares)] of the earlier order tickets of this same buy (symbol, evidence, card section), oldest first.
+     New evidence or a card change is another buy. An outcome without its key counts as this one. One that disagreed with the
+     reconciled fills counts as nothing (r2 R2-7): a real fill shows in the holdings."""
+-    ids = ((env["detail"].get(sym) or {}).get("buy") or {}).get("key_ids") or []
++    d = env["detail"].get(sym) or {}
++    buy = d.get("buy") or {}
++    ids = sorted(set(buy.get("strong") or []) | {sym + ":" + k[7:] for k in buy.get("weak_kinds") or [] if k.startswith("static:")}
++                 | {t for side, state, hit in (d.get("groups") or {}).values() if side == "+" and state == "hit" for t in hit})
+     section = ((env["reg"].get("symbols") or {}).get(sym) or {}).get("section_sha256") or ""
+     key = hashlib.sha256("|".join([sym, "buy", ",".join(ids), section, "S7_TARGET"]).encode("utf-8")).hexdigest()
+     found = []
+@@ -2252,7 +2262,7 @@ def entry_needs(env, sym, room):
+     trial = {**env, "entry": {"state": "on", "first": {sym}, "new": {sym}, "names": [], "room": room, "pick": sym}}
+     t = ticket_check(trial, {"ticker": sym, "side": "buy"})
+     reqs = buy_requirements(env, sym)
+-    ok = t["own_ok"] and not bought_before(env, sym)
++    ok = t.get("own_ok") is True and not bought_before(env, sym)   # no cell: no volatility yet (under 60 sessions)
+     ref, (_, eq) = env["ctx"].ind[sym].s.raw_c[env["ctx"].ind[sym].s.index[env["dec"]["evaluation_session"]]], weights_now(env)
+     approved = sym in (policy.get("card_stock_core") or [])
+     only = (reqs[0] == "no" and all(reqs[k] == "ok" for k in (1, 2, 3)) and approved and eq is not None
+@@ -2535,8 +2545,8 @@ def ticket_check(env, t):
+     e = env.get("entry") or {}
+     slot_on = side == "buy" and e.get("state") == "on"
+     by_module = slot_on and sym in e["first"]   # its own gate stands for requirement (5)
+-    if slot_on and sym in e["new"]:   # every new 1x stock: the slot's room at the screen price of the +1% close
+-        qty = min(qty, int(math.floor(Decimal(repr(e["room"])) * Decimal(repr(eq)) / (price * Decimal(repr(1 + SLOT_SHARE_PAD))))))
++    if slot_on and sym in e["new"]:   # every new 1x stock: the slot's room at the highest price the screen can show
++        qty = min(qty, int(math.floor(Decimal(repr(e["room"])) * Decimal(repr(eq)) / highest_screen_price(ref, ind.sigma[i]))))
+     if qty > 0 and qty * ref < DEADBAND * eq:
+         qty = 0        # deadband on the final quantity (design 7-1 4)
+     out["items"]["qty"] = {"oracle": qty, "core": t.get("qty"), "match": qty == t.get("qty"), "delta": delta,
+diff --git a/manage-us-stock-strategy/references/auto-core-decision.md b/manage-us-stock-strategy/references/auto-core-decision.md
+index 7fbbbb9..929a072 100644
+--- a/manage-us-stock-strategy/references/auto-core-decision.md
++++ b/manage-us-stock-strategy/references/auto-core-decision.md
+@@ -161,11 +161,12 @@ journal block, dirty paths, research wait, the S7 review file and id, ticket iss
+   product, the card, cash and S7 stay, one symbol a day is picked, and the ticket is issued again until its first fill.
+   A 1x stock here is every stock or sector ETF without leverage, the four index products (SOXL, TQQQ, DRAM, QQQ) apart.
+   Every new 1x stock ends inside the slot (`slot_total` of the equity less what the stocks bought after `slot_since`
+-  weigh, at the +1% screen price; the last cut before the deadband), and a slot stock takes no further buy
++  weigh, at the highest buy price the screen can show in the +/-1% band; the last cut before the deadband), and a slot stock takes no further buy
+   (`ENTRY_SLOT:HELD_NO_ADD`). A ticket left twice comes again behind the other buys of the day. A slot stock at
+   `slot_stop` below its peak stops every buy of a new 1x stock until the sheet's `resume_after` names that day; so do a
+   passed `review_by` and the index engine's start record (room 0). A damaged sheet, a broken part or missing data closes
+-  the buys of new stocks and of the slot's own stocks and still records a stop reached that day (`stopped_on`); sells, the other adds and leveraged products never read the
++  the buys of new stocks and of the slot's own stocks and still records a stop reached that day (`stopped_on`).
++  A later run of the same day that ends early keeps the cell of the earlier one. Sells, the other adds and leveraged products never read the
+   module. To stop buying while slot stocks are held, set `review_by` to a past day: state `off` gives those stocks back
+   to the present path, which may add to them. The cell holds every input, so another rule can be
+   tried on a recorded day (`auto_core_entry_try.py`).
+diff --git a/manage-us-stock-strategy/scripts/auto_core_decide.py b/manage-us-stock-strategy/scripts/auto_core_decide.py
+index 391e19b..f9b7fe0 100644
+--- a/manage-us-stock-strategy/scripts/auto_core_decide.py
++++ b/manage-us-stock-strategy/scripts/auto_core_decide.py
+@@ -148,6 +148,14 @@ def known_before(previous_all: list[tuple[str, dict[str, Any] | None]], output_d
+     return {"facts_seen": sorted(seen), "alert_states": states[-1] if states else {}}
+ 
+ 
++def _earlier_today(output_directory: Path) -> dict[str, Any] | None:
++    try:
++        item = load_json(Path(output_directory) / DECISION_FILE)
++    except (OSError, ValueError):
++        return None
++    return item if isinstance(item, dict) else None
++
++
+ def ledger_carry(previous_all: list[tuple[str, dict[str, Any] | None]]) -> dict[str, Any]:
+     """The re-issue ledger and the unclassified tickets to start from (r2 R2-2): those of the most recent record
+     whose F6 classification ran and stood (f6_ran true), however many records came after it. Its unclassified
+@@ -582,7 +590,14 @@ def decide(*, output_root: Path = AUTO_OUTPUT_ROOT, config_path: Path = core.CON
+                           if run_day >= oldest and item is not None and item.get("growth_engine") is not None), None),
+         "cell": None, "resolve": resolve_session}
+     carry["known"] = known_before(previous_all, output_directory)
+-    carry["entry"] = {"before": auto_core_entry.stopped_before(previous_all, day), "cell": None}  # entry-slot
++    # entry-slot: an earlier run of the same day counts too, since this run may replace its file (_settle keeps its cell).
++    today = _earlier_today(output_directory)
++    # The later stop day of the two counts. A kept cell that cannot be read becomes a shut one, never a failed run.
++    stops = [found for found in (auto_core_entry.stopped_before(rows, day) for rows in (previous_all, [(day, today)])) if found]
++    before, kept = max(stops, key=lambda item: item["stopped_on"] or "", default=None), (today or {}).get("entry")
++    if kept is not None and validate_instance({**_empty_decision(day, now), "entry": kept}, DECISION_SCHEMA):
++        kept = auto_core_entry.cell("on", "KEPT_CELL_UNREADABLE", 0.0, None, None, ["KEPT_CELL_UNREADABLE"], {"names": [], **before})
++    carry["entry"] = {"before": before, "kept": kept and {**kept, "stopped_on": before["stopped_on"]}, "cell": None}
+     try:
+         # 1 configuration, kill switch, provenance, profile alias.
+         config, config_reasons = core.load_config(config_path)
+@@ -1649,8 +1664,10 @@ def _settle(decision: dict[str, Any], carry: dict[str, Any]) -> None:
+                         attributed_orders=[dict(entry) for entry in carry["attributed_orders"]],
+                         open_tickets=[dict(ticket) for ticket in carry["open_tickets"]])
+         _engine_carry(decision, carry["engine"])
+-        if carry["entry"]["cell"] is not None:  # entry-slot: a stop found by a run that failed later is not lost
+-            decision["entry"] = carry["entry"]["cell"]
++        # entry-slot: a stop found by a run that failed later, or by an earlier run of this day, is not lost.
++        cell = carry["entry"]["cell"] if carry["entry"]["cell"] is not None else carry["entry"]["kept"]
++        if cell is not None:
++            decision["entry"] = cell
+         # exit-buy: nothing was judged, so the next run compares with what was known before this one.
+         decision["facts_seen"] = list(carry["known"]["facts_seen"])
+         decision["alert_states"] = decision["alert_states"] or dict(carry["known"]["alert_states"])
+diff --git a/manage-us-stock-strategy/scripts/auto_core_tickets.py b/manage-us-stock-strategy/scripts/auto_core_tickets.py
+index 6351af1..20bde39 100644
+--- a/manage-us-stock-strategy/scripts/auto_core_tickets.py
++++ b/manage-us-stock-strategy/scripts/auto_core_tickets.py
+@@ -400,6 +400,13 @@ def loc_price(side: str, reference: Decimal, sigma: float) -> dict[str, Any]:
+                                                    "hi": float(high), "label": "\ud0a4\uc6c0 \uae30\uc900\uc885\uac00 \u00d7 mult"}}
+ 
+ 
++def screen_top(price_info: dict[str, Any]) -> Decimal:
++    """entry-slot: the buy price the screen shows when the close typed in is the last cent of the band (calc hi x mult, cent
++    down). The band ends at a rounded cent, so this can be above the price x 1.01 on a cheap stock."""
++    calc = price_info["calc"]
++    return (Decimal(str(calc["hi"])) * Decimal(str(calc["mult"]))).quantize(CENT, rounding=ROUND_FLOOR)
++
++
+ def decision_key(symbol: str, side: str, evidence_ids: list[str], section_hash: str | None, gap_source: str) -> str:
+     text = "|".join([symbol, side, ",".join(sorted(evidence_ids)), section_hash or "", gap_source])
+     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+@@ -1277,9 +1284,9 @@ def _buy_ticket(ctx: dict[str, Any], symbol: str, row: dict[str, Any], evidence:
+         return None
+     gates["G4"] = gates["G4"] or "ok"
+     # entry-slot: every new 1x stock (whichever path opened it) ends inside the slot, counted at the highest price the
+-    # screen can show (the LOC price at the +1% end of the band). Never in the target weight: its half would be 0 shares.
++    # screen can show (screen_top). Never in the target weight: its half would be 0 shares.
+     if ctx.get("entry") is not None and symbol in ctx["entry"]["lanes"]:
+-        inside = auto_core_entry.cap_shares(qty, ctx["entry"]["room"], ctx["equity"], price_info["price"] * ENTRY_BAND_HIGH)
++        inside = auto_core_entry.cap_shares(qty, ctx["entry"]["room"], ctx["equity"], screen_top(price_info))
+         gates[ENTRY_SLOT] = f"size_capped:{inside}" if inside < qty else "ok"
+         qty = inside
+         if qty < 1:
+diff --git a/manage-us-stock-strategy/tests/test_auto_core_entry.py b/manage-us-stock-strategy/tests/test_auto_core_entry.py
+index 75267f1..1e516cb 100644
+--- a/manage-us-stock-strategy/tests/test_auto_core_entry.py
++++ b/manage-us-stock-strategy/tests/test_auto_core_entry.py
+@@ -9,6 +9,7 @@ import json
+ import shutil
+ import sys
+ import unittest
++from decimal import ROUND_FLOOR, Decimal
+ from pathlib import Path
+ from unittest import mock
+ 
+@@ -168,13 +169,28 @@ class StateTests(EntryCase):
+         env = self.world_of(book())
+         ticket = next(t for t in self.decide(env)["tickets"] if t["side"] == "buy")
+         equity = self.equity(env)
+-        self.assertEqual(ticket["qty"], int(0.05 * equity // (ticket["price"] * 1.01)))
++        top = tk.loc_price("buy", Decimal(str(ticket["priceCalc"]["band"]["hi"])), 0)["price"] * Decimal(str(ticket["priceCalc"]["mult"]))
++        self.assertEqual(ticket["qty"], int(0.05 * equity // float(top.quantize(tk.CENT, rounding=ROUND_FLOOR))))
+         self.fresh(env)
+         self.put(env, book(fence={"slot_total": round(4 * ticket["price"] * 1.005 / equity, 6)}))  # 4 at the price, 3 at +1%
+         decision, _ = self.both(env, ["DELL"])
+         self.assertEqual(next(t for t in decision["tickets"] if t["side"] == "buy")["qty"], 3)
+ 
+ 
++    def test_e36_a_cheap_stock_stays_inside_at_every_price_the_screen_can_show(self):
++        over = 0
++        for cents in range(400, 701, 7):
++            close, sigma = Decimal(cents) / 100, 0.031
++            info = tk.loc_price("buy", close, sigma)
++            hi, mult = Decimal(str(info["calc"]["hi"])), Decimal(str(info["calc"]["mult"]))
++            shown = [(Decimal(c) / 100 * mult).quantize(tk.CENT, rounding=ROUND_FLOOR) for c in range(cents, int(hi * 100) + 1)]
++            self.assertEqual((max(shown), self.oracle.highest_screen_price(float(close), sigma)), (tk.screen_top(info),) * 2)
++            equity = Decimal(40000)
++            self.assertLessEqual(entry.cap_shares(10 ** 6, 0.05, equity, tk.screen_top(info)) * max(shown), equity * Decimal("0.05"))
++            over += max(shown) > info["price"] * Decimal("1.01")
++        self.assertGreater(over, 0)          # the price x 1.01 was too low for some of them
++
++
+ class GateTests(EntryCase):
+     def test_e06_the_own_fall_rests_two_sessions_and_holds_the_slot(self):
+         for tail, expected in (((0.90,), []), ((0.90, 0.905), []), ((0.90, 0.905, 0.91), ["DELL"])):
+@@ -224,6 +240,22 @@ class GateTests(EntryCase):
+                 decision, _ = self.both(env, expected)
+                 self.assertIn("fence:OWN_DAMAGE", self.row(decision, code)["why"])
+ 
++    def test_e40_a_card_accepted_again_clears_the_damage_on_both_sides(self):
++        for accepted, expected in ((None, ["MU"]), (LAST, ["DELL"])):
++            with self.subTest(accepted=accepted):
++                env = self.world_of(book())
++                path = env.research_root / RUN_DAY / "research-record.json"
++                record = load_json(path)
++                fact = next(f for f in record["official_facts"] if f["symbol"] == "DELL")
++                record["official_facts"].append({**fact, "fact_id": "DELL-DMG", "direction": "-", "criterion_a": False,
++                                                 "root_thesis_damage": True, "announced_at": LAST + "T09:00:00+09:00"})
++                write_json(path, record)
++                if accepted:
++                    registry = load_json(env.registry)
++                    registry["symbols"]["DELL"]["accepted"] = {**registry["symbols"]["DELL"]["accepted"], "date": accepted}
++                    write_json(env.registry, registry)
++                self.both(env, expected)
++
+     def test_e11_the_engine_start_record_shuts_the_lane(self):
+         env = self.world_of(book(), engine=True)
+         decision = self.decide(env)
+@@ -312,6 +344,78 @@ class SlotTests(EntryCase):
+                          {"stopped_on": failed["entry"]["stopped_on"]})
+ 
+ 
++    def test_e37_an_earlier_run_of_the_day_is_not_lost_with_its_file(self):
++        env = self.world_of(book(fence={"slot_since": "2026-01-01", "slot_stop": 0.001}), "DELL", "MU",
++                            closes={"DELL": (0.97,)}, holdings=self.HELD)
++        path, config = env.day_dir / "decision.json", load_json(env.config)
++        first = self.decide(env)
++        self.assertEqual(first["entry"]["stopped_on"], RUN_DAY)
++        t1 = next(p for p in env.day_dir.glob("*.json") if p.name == decide_module.T1_RESULT_FILE)
++        good = load_json(t1)
++        for name, kill, result in (("switch", True, good), ("account check", False, {**good, "status": "FAIL"})):
++            with self.subTest(name):
++                write_json(path, json.loads(json.dumps(first, default=str)))
++                write_json(env.config, {**config, "kill_switch": kill})
++                write_json(t1, result)
++                for _ in range(2):                                          # and a third run
++                    with self.assertRaises(AssertionError):
++                        self.decide(env)
++                    record = load_json(path)
++                    self.assertEqual((record["status"], record["tickets"], record["entry"]["stopped_on"]), ("HOLD", [], RUN_DAY))
++                self.assertEqual(entry.stopped_before([(RUN_DAY, record)], "2026-12-31"), {"stopped_on": RUN_DAY})
++        write_json(env.config, config)
++        write_json(t1, good)
++        self.fresh(env)
++        write_json(path, {**record, "entry": {**record["entry"], "stopped_on": RUN_DAY}})
++        self.put(env, book(fence={"slot_since": "2026-01-01"}))             # a whole later run without the fall: the stop stays
++        decision = self.decide(env)
++        self.assertEqual((decision["entry"]["stopped_on"], decision["entry"]["room"], buys(decision)), (RUN_DAY, 0.0, []))
++        path.unlink()
++        write_json(env.config, {**config, "kill_switch": True})
++        with self.assertRaises(AssertionError):
++            self.decide(env)
++        self.assertNotIn("entry", load_json(path))                         # nothing earlier that day: nothing added
++
++    def held_run(self, env):
++        """A run that ends early (the kill switch), then the switch back: its record."""
++        config = load_json(env.config)
++        write_json(env.config, {**config, "kill_switch": True})
++        with self.assertRaises(AssertionError):
++            self.decide(env)
++        write_json(env.config, config)
++        return load_json(env.day_dir / "decision.json")
++
++    def test_e41_the_later_stop_day_counts_whichever_record_holds_it(self):
++        env = self.world_of(book())
++        first = self.decide(env)
++        self.day_after(env, first)
++        self.facts(env, ("DELL", "MU"))
++        older, path = env.output / one_buy.PREVIOUS_RUN / "decision.json", env.day_dir / "decision.json"
++        write_json(older, {**load_json(older), "entry": {**first["entry"], "stopped_on": "2026-10-08"}, "blocked": [], "facts_seen": []})
++        for stop, expected in ((None, "2026-10-08"), ("2026-10-07", "2026-10-08"), (RUN_DAY, RUN_DAY)):
++            with self.subTest(stop=stop):           # an earlier run of today that had not seen the older record
++                write_json(path, {**json.loads(json.dumps(first, default=str)), "entry": {**first["entry"], "stopped_on": stop}})
++                self.assertEqual(self.held_run(env)["entry"], {**first["entry"], "stopped_on": expected})
++                write_json(path, {**load_json(path), "entry": {**first["entry"], "stopped_on": stop}})
++                decision = self.decide(env)
++                self.assertEqual((decision["entry"]["stopped_on"], decision["entry"]["problems"], buys(decision)), (expected, ["SLOT_STOPPED"], []))
++                self.fresh(env)
++
++    def test_e42_a_kept_cell_that_cannot_be_read_never_fails_a_hold(self):
++        for sheet in (None, book()):
++            env = self.world_of(sheet)
++            first, path = self.decide(env), env.day_dir / "decision.json"
++            good = first.get("entry") or {"state": "off", "names": []}
++            for cell, stop in (("x", RUN_DAY), ([1], RUN_DAY), ({**good, "room": "soon", "stopped_on": "2026-10-08"}, "2026-10-08"),
++                               ({**good, "extra": 1, "stopped_on": None}, None)):
++                with self.subTest(sheet=sheet is not None, cell=cell):
++                    write_json(path, {**json.loads(json.dumps(first, default=str)), "entry": cell})
++                    record = self.held_run(env)
++                    self.assertEqual((record["status"], record["reasons"], record["alerts"]), ("HOLD", ["KILL_SWITCH_ON"], []))
++                    self.assertEqual((record["entry"]["status"], record["entry"]["room"], record["entry"]["stopped_on"]),
++                                     ("KEPT_CELL_UNREADABLE", 0.0, stop))
++
++
+ class SlotOnBadDaysTests(EntryCase):
+     HELD = SlotTests.HELD
+     OWN = {"stock": True, "since": "2026-12-28", "weight": 0.04, "close": 80.0, "peak": 100.0}
+@@ -419,6 +523,26 @@ class SlotOnBadDaysTests(EntryCase):
+                 self.assertEqual(self.oracle.one_times_stock({"nominal_multipliers": table}, symbol), expected)
+ 
+ 
++    def test_e38_a_watched_stock_with_a_short_record_never_stops_the_check(self):
++        for sheet in (None, book("record"), book()):                         # under 60 sessions: no volatility, so no order price
++            with self.subTest(sheet=sheet and sheet["state"]):
++                env = self.world_of(sheet)
++                days = env.world.days[-40:]
++                env.bars["MU"] = helpers.bars("MU", days, helpers.zigzag(len(days), 200, 3.0, 0.2))
++                shutil.rmtree(env.root / "workspace/outputs/regular-session-closes/pages/MU")
++                self.write_pages(env, "MU", env.bars["MU"]["raw"]["sessions"], env.calendar["sessions"])
++                self.both(env, ["DELL"])
++
++    def test_e39_the_result_file_has_no_new_cell(self):
++        for sheet in (None, book("record"), book()):
++            env = self.world_of(sheet)
++            self.assertEqual({t["side"] for t in self.decide(env)["tickets"]}, {"buy", "sell"})
++            self.check(env)
++            text = (env.root / "check.json").read_text(encoding="utf-8")
++            for name in ("key_ids", "own_ok", "groups"):
++                self.assertNotIn(f'"{name}"', text)
++
++
+ class CellTests(unittest.TestCase):
+     """Every cell of the lane and of the fence by itself: taking one out of the module makes its line here fail."""
+     ROW = {"symbol": "A", "held": False, "leverage": 1, "root": "security", "requirements": "ok", "only_earnings": False,
+@@ -457,6 +581,9 @@ class CellTests(unittest.TestCase):
+         self.assertEqual(state({}, {"stopped_on": "2026-12-30"})["stopped_on"], "2026-12-30")
+         for hole in ({"since": None}, {"weight": None}, {"peak": None}):
+             self.assertIsNone(state(held(95.0, **hole))["used"], hole)
++        again = state(held(79.0), {"stopped_on": "2026-12-30"})                # reopened by the sheet, then a second stop
++        self.assertEqual(again["stopped_on"], "2027-01-04")
++        self.assertEqual(self.judge(None, {"slot": {**again, "used": 0.0}}, {"resume_after": "2026-12-30"})["why"], ["fence:SLOT_STOPPED"])
+         two = {**held(70.0), "B": {"weight": None, "stock": True, "since": None, "close": None, "peak": None}}
+         self.assertEqual(state(two), {"names": ["A", "B"], "used": None, "stopped_on": "2027-01-04"})   # B unknown, A still stops
+         self.assertEqual(state(held(95.0, stock=False))["names"], [])
+@@ -517,6 +644,10 @@ class DamagedTests(EntryCase):
+         with mock.patch.object(decide_module, "own_damage", side_effect=RuntimeError("x")):
+             decision = self.decide(env)
+         self.assertEqual((buys(decision), decision["entry"]["status"]), ([], "ENTRY_ERROR:RuntimeError"))
++        self.fresh(env)
++        with mock.patch.dict(parts.PARTS["order"], {"root_then_overlap": (boom, parts.PARTS["order"]["root_then_overlap"][1])}):
++            decision = self.decide(env)
++        self.assertEqual((buys(decision), decision["entry"]["live"]["why"], plain(decision)["tickets"]), ([], "PART_ERROR:RuntimeError", sells))
+ 
+ 
+     def test_e32_days_and_whole_numbers_are_read_strictly_on_both_sides(self):
