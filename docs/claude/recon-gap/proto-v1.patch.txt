@@ -1,0 +1,1350 @@
+diff --git a/manage-us-stock-strategy/references/broker-snapshot-reconciliation.md b/manage-us-stock-strategy/references/broker-snapshot-reconciliation.md
+index bafea5c..5cc7a16 100644
+--- a/manage-us-stock-strategy/references/broker-snapshot-reconciliation.md
++++ b/manage-us-stock-strategy/references/broker-snapshot-reconciliation.md
+@@ -338,6 +338,31 @@ Invariants (all must pass before anything is recorded; `auto_core_reconcile.py`)
+   slots and rows dated on or before the first counted fill's KST day belong to
+   fills before the baseline and are never counted (a settlement does not move the
+   order-available cash).
++- Fills at or before the baseline that share a session or a settlement date with
++  the counted ones (recon-gap). When I3 fails only with `FILL_SOURCES_DISAGREE`,
++  `SETTLEMENT_OUTSIDE_FEE_RANGE`, `SETTLEMENT_QUANTITY_MISMATCH`,
++  `SETTLEMENT_NOT_MATCHED_TO_FILLS` or `SETTLEMENT_BEFORE_FILL`, the run reads
++  `ust21150` for Monday to Friday of the 7 days before the first planned order day
++  and `ust21610` of every Monday to Friday of those and the planned days (at most once a
++  run, never an I1 read). Anything unreadable, and any day whose two reads do not tell the
++  same fills, keeps the hold and its reason. The same matching then runs
++  again with broker fills put back: those of the same sessions, then the sessions
++  just before, latest first and one more at a time. Only the counted share of an
++  amount (by gross, each side on its own) enters the cash, which must still fit
++  within 1.00 USD. These matches are stricter than the first one: the fill prices
++  must add up to the day amounts, a fee
++  must go the right way, an amount carried from an earlier run must be as new as the
++  fills that can settle today, and every way to match must
++  give the same cash within 0.05 USD. A pending amount that fits without one of the
++  counted sessions does not show that session's money, so it holds until it settles.
++  Otherwise the run holds with its first reasons.
++  An outflow without a row is never accepted then (no `ust21132` read, B2-N).
++  I3 keeps the first reasons in `window_reasons`, and a split date adds
++  `counted_gross_sell_usd` / `counted_gross_buy_usd`. Cases: a session filled on both
++  sides of the 06:15 record; a Thursday fill (it settles on Monday in Korea) followed
++  by a Friday fill; two or more sessions that settle on one Korean date. One order
++  filled on both sides of the record stays one broker row and still holds, and so
++  does a date whose earlier fill is smaller than the fee range of the counted ones.
+ - A settlement due today (KST, D0) is not visible before the broker's morning
+   processing (about 08:07): D0 has no slot amounts and the trade row comes later
+   (T1 r3 C4). (a) When the previous run's `reconcile.json` recorded that date as a
+@@ -401,13 +426,23 @@ Invariants (all must pass before anything is recorded; `auto_core_reconcile.py`)
+ - Cash-flow evidence (F3): the period starts on the last recorded evidence
+   `period_to` (that day is covered again so rows processed later that day are
+   never skipped; counted rows are deduplicated by key) or the S5 activation date,
+-  and ends today (KST). Only the sanitized evidence is kept
+-  (`workspace/private_inputs/cash_flow_evidence/auto-core-*.json`, collection
++  and ends today (KST). It never starts later than the end of the unbroken, fully
++  declared coverage since the activation (`cash_flow_chain`; recon-gap), so a
++  human-path block left undeclared or recorded after a gap is read again. A block
++  declared in part is a person's answer and is not. When the days read again cannot be
++  settled (an unresolved row), do not come whole (too many pages; one more read), or lie
++  more than 365 days back, the period starts where it did before. Whenever it starts
++  after that coverage the warning `CASH_FLOW_COVERAGE_STILL_OPEN` names the open day.
++  Only the sanitized evidence is kept (`workspace/private_inputs/cash_flow_evidence/auto-core-*.json`, collection
+   `AUTO_CORE_BRIDGE_READ`). The external net is declared in full automatically,
+   so the HWM needs no human declaration. A normalization failure or an
+   unresolved row is a HOLD.
+ - compare mode never writes the state, ledger, backups or journal. It records
+   `would_apply` in `workspace/outputs/auto-core/<YYYY-MM-DD>/reconcile.json`.
++  A second run on the same day replaces that file and `reconciliation_proposal.json`;
++  each proposal also stays as a create-once `reconciliation_proposal.<id16>.json`, and
++  fills an earlier run of the day recorded stay first in `fills` (named again in
++  `fills_recorded_earlier_today`) unless a run in between failed (recon-gap).
+   When the fill window since the last record passes 80% of its 14-day limit,
+   `LATEST.json` `next_action_for_user` says `기록 모드 켜기 필요(기준 오래됨)`
+   (the run is not failed for it; over the limit the reconciliation still fails and
+diff --git a/manage-us-stock-strategy/scripts/auto_core_reconcile.py b/manage-us-stock-strategy/scripts/auto_core_reconcile.py
+index 8729f39..6ccdb85 100644
+--- a/manage-us-stock-strategy/scripts/auto_core_reconcile.py
++++ b/manage-us-stock-strategy/scripts/auto_core_reconcile.py
+@@ -42,7 +42,7 @@ from apply_user_confirmed_broker_snapshot import (
+     preview_updated_state,
+ )
+ from cash_flow_evidence import (
+-    CashFlowError, build_declaration, classify_row, load_classification, normalize_transaction_history,
++    CashFlowError, build_declaration, cash_flow_chain, classify_row, load_classification, normalize_transaction_history,
+     read_ledger_blocks,
+ )
+ from kiwoom_account_readonly_bridge import invoke_account_bridge_batch
+@@ -77,10 +77,14 @@ D0_SOURCE = "D0_NOT_SHOWN"
+ D0_NOT_SHOWN = "SETTLEMENT_D0_NOT_SHOWN"
+ D0_ONLY = re.compile(r"(?:I3:)?" + D0_NOT_SHOWN + r":\d{4}-\d{2}-\d{2}")
+ SNAPSHOT_FILE = "kiwoom_broker_snapshot.shadow.json"
++RESULT_FILE = "reconcile.json"  # written by the callers (daily, reconcile_broker_state auto) after each run
+ # R2-2: where a human-path ledger entry's proposal (and through it the recorded snapshot) is found.
+ BASELINE_SEARCH_ROOTS = (REPO_ROOT / "workspace/outputs/reconciliation", REPO_ROOT / "workspace/outputs/auto-core")
+ BASELINE_UNKNOWN = "BASELINE_ORDER_AVAILABLE_UNKNOWN"
+ FILL_WINDOW_MAXIMUM_DAYS = 14
++# recon-gap: how far before the planned order days the sessions sharing a settlement date are looked for (only when
++# I3 holds for it). A week covers the longest run of Korean holidays on weekdays with the weekend beside it.
++PRIOR_SESSION_DAYS = 7
+ # T1 r3 C4: in compare mode the record stays where it is; past this share of the window the user is told to
+ # switch recording on before the window limit stops the run.
+ STALE_WINDOW_SHARE = Decimal("0.8")
+@@ -182,19 +186,46 @@ def evidence_period_start(ledger_blocks: list[Any], activation_date: str | None)
+     It is the last recorded evidence period_to (the day is covered again, so rows that Kiwoom
+     processed later on that day are never skipped; rows already counted are deduplicated by key in
+     build_declaration), or the S5 activation date when no evidence was recorded yet.
++    recon-gap: it is never later than the end of the unbroken, fully declared coverage (cash_flow_chain from the
++    activation date). A human-path block left undeclared, or one that starts after a gap, does not advance that
++    coverage, so its days are read again and declared instead of being skipped or left as a gap for good. A block that
++    a person declared in part is their answer: nothing is read again over it.
+     """
++    last, covered = recorded_through(ledger_blocks), open_coverage(ledger_blocks, activation_date)
++    if last is None or covered is None:
++        return last or covered
++    answered_in_part = any(isinstance(block, dict) and block.get("declaration_status") == "PARTIALLY_DECLARED"
++                           and recorded_through([block]) is not None and recorded_through([block]) > covered
++                           for block in ledger_blocks)
++    return last if answered_in_part else min(last, covered)
++
++
++def open_coverage(ledger_blocks: list[Any], activation_date: str | None) -> date | None:
++    """covered_through from the activation date, or None without one."""
++    try:
++        return covered_through(ledger_blocks, date.fromisoformat(str(activation_date))) if activation_date else None
++    except ValueError:
++        return None
++
++
++def recorded_through(ledger_blocks: list[Any]) -> date | None:
++    """The last evidence period_to of these blocks, whatever was declared."""
+     ends = []
+     for block in ledger_blocks:
+         try:
+             ends.append(date.fromisoformat(block["evidence"]["period_to"]))
+         except (KeyError, TypeError, ValueError):
+             continue
+-    if ends:
+-        return max(ends)
+-    try:
+-        return date.fromisoformat(str(activation_date)) if activation_date else None
+-    except ValueError:
+-        return None
++    return max(ends, default=None)
++
++
++def covered_through(ledger_blocks: list[Any], activated: date) -> date:
++    """The end of the unbroken, fully declared coverage, by the rule that holds the HWM (cash_flow_chain). Every
++    block is walked as a post-activation one: a block recorded before the activation ends no later than it."""
++    chain = cash_flow_chain(
++        [{"as_of": activated.isoformat(), "state_revision": None, "block": block, "post_activation": True}
++         for block in ledger_blocks], start_date=activated.isoformat())
++    return date.fromisoformat(chain["covered_through"])
+ 
+ 
+ def plan_reads(*, recorded_at: datetime, evidence_from: date, now: datetime) -> dict[str, Any]:
+@@ -210,6 +241,13 @@ def plan_reads(*, recorded_at: datetime, evidence_from: date, now: datetime) ->
+             "history_from": history_from, "evidence_from": evidence_from}
+ 
+ 
++def prior_fill_requests(first: date) -> list[dict[str, Any]]:
++    """recon-gap: the order days (Monday to Friday) in the PRIOR_SESSION_DAYS days before the first planned one."""
++    days = [first - timedelta(days=offset) for offset in range(PRIOR_SESSION_DAYS, 0, -1)]
++    return [{"operation": "account_daily_fills_read", "params": {"ord_dt": _ymd(day)}}
++            for day in days if day.weekday() < 5]
++
++
+ def dated_requests(plan: dict[str, Any]) -> list[dict[str, Any]]:
+     requests = [{"operation": "account_daily_fills_read", "params": {"ord_dt": _ymd(day)}}
+                 for day in plan["fill_dates"]]
+@@ -364,23 +402,41 @@ def fill_net(fills: list[dict[str, Any]]) -> dict[str, int]:
+     return net
+ 
+ 
++def prior_day_trade_requests(planned: list[date], fills: list[dict[str, Any]]) -> list[dict[str, Any]]:
++    """recon-gap: the day totals of every Monday to Friday of the earlier and the planned order days, with fills or
++    not: a day whose fill rows are missing shows only there."""
++    days = [*(planned[0] - timedelta(days=offset) for offset in range(PRIOR_SESSION_DAYS, 0, -1)), *planned]
++    return day_trade_requests([{"session_date": day.isoformat()} for day in days if day.weekday() < 5] + fills)
++
++
+ def day_trade_requests(fills: list[dict[str, Any]]) -> list[dict[str, Any]]:
+     sessions = sorted({item["session_date"] for item in fills})
+     return [{"operation": "account_day_trades_read", "params": {"base_dt": session.replace("-", "")}}
+             for session in sessions]
+ 
+ 
+-def fill_sessions(fills: list[dict[str, Any]], day_trade_results: list[dict[str, Any]]
+-                  ) -> tuple[list[dict[str, Any]], list[str]]:
++def fill_sessions(fills: list[dict[str, Any]], day_trade_results: list[dict[str, Any]],
++                  earlier: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+     """The fills bound to the broker's day-trade read, one bundle per U.S. session.
+ 
+     Each (session, ticker) group must appear in that session's day-trade read (ust21610) with exactly the
+     same bought and sold quantities. The read gives the gross amounts (quantity x price) only: its fee
+     column is an estimate and is not used.
++
++    recon-gap: `earlier` are broker fills at or before the baseline that share a session or a settlement date with
++    `fills`. They join the day totals; "counted" is the gross of `fills` alone, split by the broker's own fill records
++    (ust21150 quantity x price per order), which must then add up to the day amounts. Without `earlier` the
++    bundles are as before, with no such key.
+     """
+     groups: dict[tuple[str, str], dict[str, int]] = {}
+     last_day: dict[str, date] = {}
+-    for item in fills:
++    recorded: dict[tuple[str, str, str], Decimal] = {}
++    counted: dict[tuple[str, str, str], Decimal] = {}
++    for part, items in ((recorded, earlier or []), (counted, fills)):
++        for item in items:
++            key = (item["session_date"], item["ticker"], item["side"])
++            part[key] = part.get(key, Decimal("0")) + item["quantity"] * Decimal(item["price"])
++    for item in [*(earlier or []), *fills]:
+         group = groups.setdefault((item["session_date"], item["ticker"]), {"BUY": 0, "SELL": 0})
+         group[item["side"]] += item["quantity"]
+         day = datetime.fromisoformat(item["filled_at_kst"]).date()
+@@ -407,9 +463,17 @@ def fill_sessions(fills: list[dict[str, Any]], day_trade_results: list[dict[str,
+             continue
+         bundle = sessions.setdefault(session, {
+             "session_date": session, "last_fill_day": last_day[session],
+-            "gross": {"SELL": Decimal("0"), "BUY": Decimal("0")}, "quantities": {}})
+-        bundle["gross"]["SELL"] += sell_amount
+-        bundle["gross"]["BUY"] += buy_amount
++            "gross": {"SELL": Decimal("0"), "BUY": Decimal("0")}, "quantities": {},
++            **({"counted": {"SELL": Decimal("0"), "BUY": Decimal("0")}, "last_fill_at": max(
++                datetime.fromisoformat(item["filled_at_kst"]) for item in [*earlier, *fills]
++                if item["session_date"] == session)} if earlier else {})})
++        for side, amount in (("SELL", sell_amount), ("BUY", buy_amount)):
++            bundle["gross"][side] += amount
++            before, after = (part.get((session, ticker, side), Decimal("0")) for part in (recorded, counted))
++            if earlier and abs(before + after - amount) > AMOUNT_ROUNDING_USD + PRICE_ROUNDING_USD * (bought + sold):
++                errors.append(f"FILL_SOURCES_DISAGREE:{session}:{ticker}")
++            if earlier:
++                bundle["counted"][side] += amount * after / (before + after) if before else amount
+         for side in ("BUY", "SELL"):
+             if quantities[side]:
+                 bundle["quantities"][(ticker, side)] = quantities[side]
+@@ -483,7 +547,9 @@ def _bundle_failures(day: date, amounts: dict[str, Any], sessions: list[dict[str
+         return failures
+     for side in ("SELL", "BUY"):
+         gross = sum((item["gross"][side] for item in sessions), Decimal("0"))
+-        if not _within_fee_range(amounts[side], gross):
++        # recon-gap: with earlier fills a fee must also go the right way (less for a sale, more for a purchase).
++        gain = (amounts[side] - gross) * (1 if side == "SELL" else -1)
++        if not _within_fee_range(amounts[side], gross) or ("counted" in sessions[0] and gain > SAME_CASH_USD):
+             failures.append(f"SETTLEMENT_OUTSIDE_FEE_RANGE:{day.isoformat()}:{side}:{_money(amounts[side] - gross)}")
+     if amounts["source"] == "SETTLED":
+         expected: dict[tuple[str, str], int] = {}
+@@ -495,6 +561,16 @@ def _bundle_failures(day: date, amounts: dict[str, Any], sessions: list[dict[str
+     return failures
+ 
+ 
++def _would_not_be_missed(day: date, amounts: dict[str, Any], sessions: list[dict[str, Any]]) -> bool:
++    """recon-gap, with earlier fills only: a counted session so small that this date's amounts fit without it too, so
++    they do not show that its money is there. Settled rows name their quantities and leave no such doubt."""
++    if len(sessions) < 2 or "counted" not in sessions[0] or amounts["source"] in ("SETTLED", D0_SOURCE):
++        return False
++    return any(any(item["counted"].values())
++               and not _bundle_failures(day, amounts, [one for one in sessions if one is not item])
++               for item in sessions)
++
++
+ def _partitions(count: int, parts: int):
+     """Every split of `count` ordered items into `parts` non-empty consecutive runs, as (start, end) pairs."""
+     if parts == 1:
+@@ -512,19 +588,41 @@ def _settlement_detail(day: date, amounts: dict[str, Any], sessions: list[dict[s
+               "buy_usd": _money(amounts["BUY"]) if amounts["BUY"] is not None else None,
+               "gross_sell_usd": _money(sum((item["gross"]["SELL"] for item in sessions), Decimal("0"))),
+               "gross_buy_usd": _money(sum((item["gross"]["BUY"] for item in sessions), Decimal("0")))}
++    if any(_counted(item) != item["gross"] for item in sessions):
++        # recon-gap: part of this date belongs to fills before the baseline; this is the gross that is counted.
++        for side, name in (("SELL", "sell"), ("BUY", "buy")):
++            detail[f"counted_gross_{name}_usd"] = _money(sum((_counted(item)[side] for item in sessions), Decimal("0")))
+     if "carried_from" in amounts:
+         detail["carried_from"] = amounts["carried_from"]
+     return detail
+ 
+ 
+-def _assign(sessions: list[dict[str, Any]], dated: dict[date, dict[str, Any]]
++def _counted(session: dict[str, Any]) -> dict[str, Decimal]:
++    """The gross of the counted fills of this session (all of it unless earlier fills were put back)."""
++    return session.get("counted", session["gross"])
++
++
++def _counted_cash(amounts: dict[str, Any], sessions: list[dict[str, Any]]) -> Decimal:
++    """This date's settlement cash that belongs to the counted fills: the whole amount, or (recon-gap) on each side
++    the counted share of the gross when fills before the baseline settle on the same date."""
++    total = Decimal("0")
++    for side, sign in (("SELL", 1), ("BUY", -1)):
++        gross = sum((item["gross"][side] for item in sessions), Decimal("0"))
++        counted = sum((_counted(item)[side] for item in sessions), Decimal("0"))
++        total += sign * (amounts[side] if counted == gross else amounts[side] * counted / gross)
++    return total
++
++
++def _assign(sessions: list[dict[str, Any]], dated: dict[date, dict[str, Any]], *, every: bool = False
+             ) -> tuple[Decimal, list[dict[str, Any]], list[str]]:
+     """The first assignment of the sessions (in order) to the dates (in order) that passes, as (cash, details,
+-    []), else (0, [], failures). A date left open (D0_SOURCE) adds nothing to the cash."""
++    []), else (0, [], failures). A date left open (D0_SOURCE) adds nothing to the cash. With `every` (recon-gap) all
++    that pass must give the same cash, else [SETTLEMENT_AMBIGUOUS]."""
+     days = sorted(dated)
+     if not days:
+         return Decimal("0"), [], ["SETTLEMENT_AMOUNT_NOT_FOUND:" + ",".join(item["session_date"] for item in sessions)]
+     candidates = list(_partitions(len(sessions), len(days))) if len(days) <= len(sessions) else []
++    passed: tuple[Decimal, list[dict[str, Any]], list[str]] | None = None
+     for runs in candidates:
+         failures = [failure for day, (start, end) in zip(days, runs)
+                     for failure in _bundle_failures(day, dated[day], sessions[start:end])]
+@@ -532,16 +630,25 @@ def _assign(sessions: list[dict[str, Any]], dated: dict[date, dict[str, Any]]
+             if len(candidates) == 1:
+                 return Decimal("0"), [], failures
+             continue
++        if any(_would_not_be_missed(day, dated[day], sessions[start:end]) for day, (start, end) in zip(days, runs)):
++            return Decimal("0"), [], [AMBIGUOUS]
+         details = [_settlement_detail(day, dated[day], sessions[start:end]) for day, (start, end) in zip(days, runs)]
+-        return sum((dated[day]["SELL"] - dated[day]["BUY"] for day in days if dated[day]["source"] != D0_SOURCE),
+-                   Decimal("0")), details, []
++        cash = sum((_counted_cash(dated[day], sessions[start:end]) for day, (start, end) in zip(days, runs)
++                    if dated[day]["source"] != D0_SOURCE), Decimal("0"))
++        if not every:
++            return cash, details, []
++        if passed is not None and abs(cash - passed[0]) > SAME_CASH_USD:
++            return Decimal("0"), [], [AMBIGUOUS]
++        passed = passed or (cash, details, [])
++    if passed is not None:
++        return passed
+     return Decimal("0"), [], ["SETTLEMENT_NOT_MATCHED_TO_FILLS:" + ",".join(day.isoformat() for day in days)]
+ 
+ 
+ def fill_settlement(fills: list[dict[str, Any]], day_trade_results: list[dict[str, Any]], *,
+                     slots: list[dict[str, Any]], slot_errors: list[str], trades: list[dict[str, Any]],
+-                    today: date | None = None, carried: dict[date, dict[str, Any]] | None = None
+-                    ) -> tuple[Decimal, list[dict[str, Any]], list[str]]:
++                    today: date | None = None, carried: dict[date, dict[str, Any]] | None = None,
++                    earlier: list[dict[str, Any]] | None = None) -> tuple[Decimal, list[dict[str, Any]], list[str]]:
+     """Cash effect of the fills from the broker's actual settlement amounts (redesign T1 r2, R2-1).
+ 
+     A fill moves the order-available cash by its settlement amount, fees included: while pending, the
+@@ -560,10 +667,15 @@ def fill_settlement(fills: list[dict[str, Any]], day_trade_results: list[dict[st
+     slot (`carried`), that amount stands for it. (b) Otherwise, if every other date matches with today's left
+     open, the only failure is SETTLEMENT_D0_NOT_SHOWN:<today> and the open date adds no cash (explain_change
+     checks the residual against those sessions' gross).
++
++    recon-gap: with `earlier` (fill_sessions) each date is matched as a whole and only the counted share of its
++    amounts is returned. A carried amount that does not fit then, or was read before a later fill that can settle
++    today, leaves today open as in (b). More than one way to match that gives other cash, or a counted session that
++    the amounts would not miss, is [SETTLEMENT_AMBIGUOUS]: which one is true is not known.
+     """
+     if not fills:
+         return Decimal("0"), [], []
+-    sessions, errors = fill_sessions(fills, day_trade_results)
++    sessions, errors = fill_sessions(fills, day_trade_results, earlier)
+     if errors:
+         return Decimal("0"), [], errors
+     first_day = min(max(item["last_fill_day"], date.fromisoformat(item["session_date"]) + timedelta(days=1))
+@@ -600,18 +712,101 @@ def fill_settlement(fills: list[dict[str, Any]], day_trade_results: list[dict[st
+     if errors:
+         return Decimal("0"), [], errors
+     unseen_today = today is not None and today > first_day and today not in dated
+-    if unseen_today and today in (carried or {}):
+-        dated[today] = {**carried[today], "source": CARRIED_SOURCE}
+-        unseen_today = False
+-    total, details, failures = _assign(sessions, dated)
+-    if failures and unseen_today:
++    read_dates = dated
++    if unseen_today and today in (carried or {}) and not (earlier and _read_too_early(carried[today], sessions, today)):
++        dated = {**dated, today: {**carried[today], "source": CARRIED_SOURCE}}
++        unseen_today = bool(earlier)
++    total, details, failures = _assign(sessions, dated, every=bool(earlier))
++    if failures and failures != [AMBIGUOUS] and unseen_today:
+         open_total, open_details, open_failures = _assign(
+-            sessions, {**dated, today: {"source": D0_SOURCE, "SELL": None, "BUY": None}})
++            sessions, {**read_dates, today: {"source": D0_SOURCE, "SELL": None, "BUY": None}})
+         if not open_failures:
+             return open_total, open_details, [f"{D0_NOT_SHOWN}:{today.isoformat()}"]
+     return total, details, failures
+ 
+ 
++def _read_too_early(amounts: dict[str, Any], sessions: list[dict[str, Any]], today: date) -> bool:
++    """recon-gap: a session that can settle today still had a fill after these amounts were read, so they need not
++    be the whole of today."""
++    read_at = _parse_utc(amounts["carried_from"])
++    return read_at is None or any(
++        item["last_fill_at"] > read_at and date.fromisoformat(item["session_date"]) + timedelta(days=1) < today
++        for item in sessions)
++
++
++# recon-gap, only when earlier fills are put back. Two matches are the same when their cash is this close. The day
++# amount is quantity x average price to the cent and ust21150 gives the average with four decimals.
++AMBIGUOUS = "SETTLEMENT_AMBIGUOUS"
++SAME_CASH_USD = Decimal("0.05")
++AMOUNT_ROUNDING_USD = Decimal("0.01")
++PRICE_ROUNDING_USD = Decimal("0.0001")
++# recon-gap: the only I3 fill reasons that fills at or before the baseline can cause.
++SHARED_DATE_REASONS = ("FILL_SOURCES_DISAGREE:", "SETTLEMENT_OUTSIDE_FEE_RANGE:", "SETTLEMENT_QUANTITY_MISMATCH:",
++                       "SETTLEMENT_NOT_MATCHED_TO_FILLS:", "SETTLEMENT_BEFORE_FILL:")
++
++
++def _reads_disagree(before: list[dict[str, Any]], fills: list[dict[str, Any]], results: list[dict[str, Any]]) -> bool:
++    """recon-gap: the two reads of a day do not tell the same fills (a ticker that traded without a fill row on any day
++    read; any difference on the earlier days). A try without that day could then match by luck, so none is made."""
++    known = {(item["session_date"].replace("-", ""), item["ticker"]) for item in [*before, *fills]}
++    for result in results:
++        for row in result.get("data") or []:
++            if not isinstance(row, dict):
++                return True
++            key = ((result.get("request_params") or {}).get("base_dt"), str(row.get("stk_cd") or "").strip().upper())
++            if key not in known and any(_decimal(row.get(name)) != 0 for name in ("tdy_buyq", "tdy_sellq")):
++                return True
++    return bool(before and fill_sessions([], results, before)[1])
++
++
++def window_settlement(window: list[dict[str, Any]], fills: list[dict[str, Any]],
++                      day_trade_results: list[dict[str, Any]], *,
++                      prior_sessions: Callable[[], dict[str, Any] | None] | None = None, **reads: Any
++                      ) -> tuple[Decimal, list[dict[str, Any]], list[str], list[str]]:
++    """fill_settlement of the fills after the baseline; when it fails only for reasons that earlier fills can cause,
++    the same matching with those earlier fills put back (recon-gap).
++
++    1. Nothing changes while the window alone matches, or fails for any other reason. 2. The fills at or before the
++    baseline of the same sessions are added. 3. Then the sessions just before, latest first and one more at a time
++    (two sessions can settle on one Korean date; a Thursday session settles after the day the Friday window starts).
++    prior_sessions() reads them once and returns {"fills", "results"}, or None when any of it is not readable. When
++    the two reads of a day disagree, nothing is put back. Every try is made: the ones that match all dates must give
++    one and the same cash (a small earlier session that could settle today, unseen, or with a later date shows as two
++    tries). Else the first that only misses today's settlement is used, else the window's own result:
++    the reasons stay as they were. The last value is the window's own reasons when earlier fills were put back, else
++    empty.
++    """
++    first = fill_settlement(window, day_trade_results, **reads)
++    if not first[2] or not all(reason.startswith(SHARED_DATE_REASONS) for reason in first[2]):
++        return (*first, [])
++    sessions = {item["session_date"] for item in window}
++    same_day = [item for item in fills if item["session_date"] in sessions and item not in window]
++    prior = prior_sessions() if prior_sessions is not None else None
++    if prior is None:
++        return (*first, [])
++    before = [item for item in [*prior["fills"], *fills] if item["session_date"] < min(sessions)]
++    results = day_trade_results + prior["results"]
++    if _reads_disagree(before, fills, results):
++        return (*first, [])
++    days = sorted({item["session_date"] for item in before}, reverse=True)
++    tries = [same_day] + [[item for item in before if item["session_date"] in days[:count]] + same_day
++                          for count in range(1, len(days) + 1)]
++    matched = open_today = None
++    for earlier in tries:
++        if not earlier:
++            continue
++        found = fill_settlement(window, results, earlier=earlier, **reads)
++        if found[2] == [AMBIGUOUS] or (not found[2] and matched is not None
++                                       and abs(found[0] - matched[0]) > SAME_CASH_USD):
++            return (*first, [])
++        if not found[2]:
++            matched = matched or found
++        elif open_today is None and d0_only(found[2]):
++            open_today = found
++    used = matched or open_today
++    return (*used, first[2]) if used else (*first, [])
++
++
+ def carried_settlements(previous: dict[str, Any] | None, today: date) -> dict[date, dict[str, Any]]:
+     """T1 r3 C4 (a): today's settlement amounts as the previous run read them while they were pending.
+ 
+@@ -879,7 +1074,8 @@ def explain_change(*, baseline_holdings: Any, baseline_time: datetime, cash_base
+                    rows: list[dict[str, Any]], slots: list[dict[str, Any]], slot_errors: list[str],
+                    open_order_count: int, now: datetime, table: dict[str, Any],
+                    carried: dict[date, dict[str, Any]] | None = None,
+-                   outflow_ledger: Callable[[datetime], dict[str, Any]] | None = None) -> dict[str, Any]:
++                   outflow_ledger: Callable[[datetime], dict[str, Any]] | None = None,
++                   prior_sessions: Callable[[], dict[str, Any] | None] | None = None) -> dict[str, Any]:
+     """I2 and I3 for one baseline (the last record, or the previous run's would_apply).
+ 
+     cash_baseline is {"cash": Decimal | None, "at": datetime | None, "reason": unknown-baseline code,
+@@ -889,7 +1085,8 @@ def explain_change(*, baseline_holdings: Any, baseline_time: datetime, cash_base
+     the fee range of the sessions put on today (one 0.50 per side, plus the 1.00 tolerance), else
+     SETTLEMENT_D0_OUTSIDE_FEE_RANGE. The run holds either way; the open date never makes I3 pass.
+     B2-N (cf-b2n): when the only I3 reason is CASH_CHANGE_NOT_EXPLAINED for an outflow, outflow_ledger(cash
+-    baseline time) gives the ust21132 reads and unverified_outflow decides; it is called in no other case.
++    baseline time) gives the ust21132 reads and unverified_outflow decides; it is called in no other case, and not
++    when earlier fills were put back (recon-gap): such a morning stays on hold.
+     """
+     window = fills_after(fills, baseline_time)
+     net = fill_net(window)
+@@ -911,13 +1108,16 @@ def explain_change(*, baseline_holdings: Any, baseline_time: datetime, cash_base
+     settlements: list[dict[str, Any]] = []
+     flow_items: list[dict[str, Any]] = []
+     cash_window: list[dict[str, Any]] = []
++    window_reasons: list[str] = []
+     if baseline_cash is None or cash_at is None:
+         i3_reasons.append(cash_baseline.get("reason") or BASELINE_UNKNOWN)
+     else:
+         cash_window = fills_after(fills, cash_at)
+-        trades, settlements, trade_errors = fill_settlement(
+-            cash_window, day_trade_results, slots=slots, slot_errors=slot_errors,
++        trades, settlements, trade_errors, window_reasons = window_settlement(
++            cash_window, fills, day_trade_results, prior_sessions=prior_sessions, slots=slots, slot_errors=slot_errors,
+             trades=settlement_rows(rows, table), today=now.astimezone(KST).date(), carried=carried)
++        if window_reasons:
++            outflow_ledger = None  # recon-gap: B2-N accepts no more than before
+         flows, flow_items, flow_errors = flow_cash(rows, after=cash_at, until=now, table=table)
+         i3_reasons += trade_errors + flow_errors
+     if open_order_count:
+@@ -928,7 +1128,8 @@ def explain_change(*, baseline_holdings: Any, baseline_time: datetime, cash_base
+         difference = broker_cash - baseline_cash - trades - flows
+         unseen = next((item for item in settlements if item["source"] == D0_SOURCE), None)
+         if unseen is not None:
+-            gross_sell, gross_buy = Decimal(unseen["gross_sell_usd"]), Decimal(unseen["gross_buy_usd"])
++            gross_sell, gross_buy = (Decimal(unseen.get(f"counted_gross_{side}_usd", unseen[f"gross_{side}_usd"]))
++                                     for side in ("sell", "buy"))
+             allowed = ((gross_sell + gross_buy) * SETTLEMENT_FEE_RATE + CASH_TOLERANCE_USD
+                        + SETTLEMENT_FEE_FIXED_USD * sum(1 for gross in (gross_sell, gross_buy) if gross))
+             off = difference - (gross_sell - gross_buy)
+@@ -953,7 +1154,8 @@ def explain_change(*, baseline_holdings: Any, baseline_time: datetime, cash_base
+                "broker_cash_usd": _money(broker_cash), "fills_counted": len(cash_window),
+                "fill_cash_usd": _money(trades), "settlements": settlements,
+                "flow_cash_usd": _money(flows), "unexplained_usd": _money(difference) if difference is not None else None,
+-               "flows": flow_items, **(outflow or {})},
++               "flows": flow_items, **({"window_reasons": window_reasons} if window_reasons else {}),
++               **(outflow or {})},
+         "holdings_change": changes, "fills": window,
+     }
+ 
+@@ -1071,6 +1273,19 @@ def invariant_i5(state: dict[str, Any], proposal: dict[str, Any]) -> dict[str, A
+ # The run
+ # ---------------------------------------------------------------------------------------------
+ 
++def recorded_earlier_today(output_directory: Path) -> list[dict[str, Any]]:
++    """The fills that an earlier run of the same day folder already recorded (recon-gap): a rerun's own window starts
++    after that record, while the decide run compares the day's tickets with every fill explained today."""
++    try:
++        earlier = load_json(Path(output_directory) / RESULT_FILE)
++    except (OSError, ValueError):
++        return []
++    if not isinstance(earlier, dict):
++        return []
++    kept = earlier.get("fills" if earlier.get("applied") else "fills_recorded_earlier_today")
++    return list(kept) if isinstance(kept, list) else []
++
++
+ def _broker_holdings(snapshot: dict[str, Any]) -> dict[str, int] | None:
+     holdings: dict[str, int] = {}
+     for item in snapshot.get("holdings") or []:
+@@ -1151,6 +1366,10 @@ def run_auto(*, mode: str, kill_switch: bool, state_path: Path, journal_activati
+     evidence_from = evidence_period_start(blocks, journal_activation_date)
+     if evidence_from is None:
+         raise AutoReconcileError("CASH_FLOW_PERIOD_START_UNKNOWN")
++    evidence_last, open_from = recorded_through(blocks), open_coverage(blocks, journal_activation_date)
++    if evidence_last is not None and \
++            (started.astimezone(KST).date() - evidence_from).days > TRANSACTION_HISTORY_MAXIMUM_DAYS:
++        evidence_from = evidence_last  # recon-gap: an old open period never stops the run
+     plan = plan_reads(recorded_at=recorded_at, evidence_from=evidence_from, now=started)
+     if len(plan["fill_dates"]) > FILL_WINDOW_MAXIMUM_DAYS:
+         raise AutoReconcileError(f"FILL_WINDOW_TOO_LONG:{len(plan['fill_dates'])}")
+@@ -1162,6 +1381,14 @@ def run_auto(*, mode: str, kill_switch: bool, state_path: Path, journal_activati
+                               runtime=runtime, policy=rate_policy)
+     expected = dated_requests(plan)
+     dated_results = reader(expected, runtime=runtime, policy=rate_policy)
++    if evidence_last is not None and evidence_from < evidence_last and not all(
++            _read_passed(item) for item in dated_results
++            if item.get("operation") == "account_transaction_history_read"):
++        # recon-gap: the longer history did not come whole (too many pages): the period is the one before, once.
++        evidence_from = evidence_last
++        plan = plan_reads(recorded_at=recorded_at, evidence_from=evidence_from, now=started)
++        expected = dated_requests(plan)
++        dated_results = reader(expected, runtime=runtime, policy=rate_policy)
+     fills, fill_errors = parse_fills(dated_results)
+     baseline_time = _parse_utc((compare_baseline or {}).get("as_of_timestamp"))
+     earliest = min(recorded_at, baseline_time) if baseline_time is not None else recorded_at
+@@ -1186,7 +1413,12 @@ def run_auto(*, mode: str, kill_switch: bool, state_path: Path, journal_activati
+     if not any(reason.startswith("REQUIRED_READ") and "transaction_history" in reason
+                for reason in invariants["I1"]["reasons"]):
+         evidence, declaration, evidence_reasons = cash_flow_evidence_block(
+-            rows, period_from=plan["evidence_from"], period_to=plan["today"], prior_blocks=blocks, table=table)
++            rows, period_from=evidence_from, period_to=plan["today"], prior_blocks=blocks, table=table)
++        if evidence_reasons and evidence_last is not None and evidence_from < evidence_last:
++            # recon-gap: the days read again cannot be settled, so this record covers what it covered before.
++            evidence_from = evidence_last
++            evidence, declaration, evidence_reasons = cash_flow_evidence_block(
++                rows, period_from=evidence_from, period_to=plan["today"], prior_blocks=blocks, table=table)
+     evidence_path = write_evidence(evidence, evidence_root) if evidence is not None else None
+ 
+     ledger = ledger_status(ledger_path)
+@@ -1208,6 +1440,12 @@ def run_auto(*, mode: str, kill_switch: bool, state_path: Path, journal_activati
+     if not kept_snapshot.exists():
+         write_json(kept_snapshot, snapshot)
+     write_json(output_directory / "reconciliation_proposal.json", proposal)
++    # recon-gap: the same for the proposal. The ledger names it by id, and the exposure review reads it back to
++    # value a held session, so a later run on the same day must not take it away.
++    kept_proposal = output_directory / f"reconciliation_proposal.{proposal['proposal_id'][:16]}.json"
++    if not kept_proposal.exists():
++        write_json(kept_proposal, proposal)
++    recorded_fills = recorded_earlier_today(output_directory)
+ 
+     broker_holdings = _broker_holdings(snapshot)
+     broker_cash = _decimal((snapshot.get("cash") or {}).get("order_available_cash"))
+@@ -1245,6 +1483,25 @@ def run_auto(*, mode: str, kill_switch: bool, state_path: Path, journal_activati
+                 return {"reason": f"{OUTFLOW_UNAVAILABLE}:READ_FAILED"}
+         return ledger_reads[days]
+ 
++    prior_reads: list[dict[str, Any] | None] = []
++
++    def prior_sessions() -> dict[str, Any] | None:
++        # recon-gap: never an I1 read; anything unreadable here only keeps the I3 hold. Read at most once a run.
++        if not prior_reads:
++            prior_reads.append(None)
++            try:
++                reads = reader(prior_fill_requests(plan["fill_dates"][0]), runtime=runtime, policy=rate_policy)
++                found, errors = parse_fills(reads)
++                wanted = [item for item in prior_day_trade_requests(plan["fill_dates"], found + fills)
++                          if item not in needed]
++                trades = reader(wanted, runtime=runtime, policy=rate_policy) if wanted else []
++                if not errors and all(_read_passed(item) and isinstance(item.get("data") or [], list)
++                                      for item in [*reads, *trades]) and len(trades) == len(wanted):
++                    prior_reads[0] = {"fills": found, "results": trades}
++            except (ValueError, KeyError, TypeError, OSError, RuntimeError, AttributeError, ArithmeticError):
++                pass
++        return prior_reads[0]
++
+     explained: dict[str, Any] = {"holdings_change": [], "fills": []}
+     if broker_holdings is None or broker_cash is None or invariants["I1"]["status"] != "PASS":
+         reason = "BROKER_SNAPSHOT_UNUSABLE" if invariants["I1"]["status"] == "PASS" else "I1_FAILED"
+@@ -1257,7 +1514,7 @@ def run_auto(*, mode: str, kill_switch: bool, state_path: Path, journal_activati
+             broker_holdings=broker_holdings, broker_cash=broker_cash, fills=fills, fill_errors=fill_errors,
+             day_trade_results=day_results, rows=rows, slots=slots, slot_errors=slot_errors,
+             open_order_count=open_order_count, now=now(), table=table, carried=carried,
+-            outflow_ledger=outflow_ledger)
++            outflow_ledger=outflow_ledger, prior_sessions=prior_sessions)
+         invariants["I2"], invariants["I3"] = explained["I2"], explained["I3"]
+     invariants["I4"] = invariant_i4(state, ledger_path)
+     invariants["I5"] = invariant_i5(state, proposal)
+@@ -1276,7 +1533,7 @@ def run_auto(*, mode: str, kill_switch: bool, state_path: Path, journal_activati
+                 broker_holdings=broker_holdings, broker_cash=broker_cash, fills=fills, fill_errors=fill_errors,
+                 day_trade_results=day_results, rows=rows, slots=slots, slot_errors=slot_errors,
+                 open_order_count=open_order_count, now=now(), table=table, carried=carried,
+-                outflow_ledger=outflow_ledger)
++                outflow_ledger=outflow_ledger, prior_sessions=prior_sessions)
+             compare = {"explained": check["I2"]["status"] == "PASS" and check["I3"]["status"] == "PASS",
+                        "reasons": check["I2"]["reasons"] + check["I3"]["reasons"]}
+ 
+@@ -1308,6 +1565,8 @@ def run_auto(*, mode: str, kill_switch: bool, state_path: Path, journal_activati
+     warnings = proposal_warnings(proposal)
+     if invariants["I3"].get("unverified_outflow_usd") is not None:
+         warnings.append(f"UNVERIFIED_EXTERNAL_OUTFLOW:{invariants['I3']['unverified_outflow_usd']}")
++    if open_from is not None and open_from < evidence_from:
++        warnings.append(f"CASH_FLOW_COVERAGE_STILL_OPEN:{open_from.isoformat()}")
+     return {
+         "schema_version": RESULT_SCHEMA_VERSION, "generated_at": generated_at, "mode": mode,
+         "status": status, "reasons": reasons, "kill_switch": kill_switch,
+@@ -1317,7 +1576,7 @@ def run_auto(*, mode: str, kill_switch: bool, state_path: Path, journal_activati
+         "invariants": invariants,
+         "cash_flow_evidence": {
+             "status": "HOLD" if evidence_reasons else "OK", "reasons": evidence_reasons,
+-            "period_from": plan["evidence_from"].isoformat(), "period_to": plan["today"].isoformat(),
++            "period_from": evidence_from.isoformat(), "period_to": plan["today"].isoformat(),
+             "evidence_path": _repo_relative(evidence_path) if evidence_path else None,
+             "declaration_status": (declaration or {}).get("declaration_status"),
+             "hwm_adjustment_usd": (declaration or {}).get("hwm_adjustment_usd")},
+@@ -1325,7 +1584,9 @@ def run_auto(*, mode: str, kill_switch: bool, state_path: Path, journal_activati
+                      "change_kind": proposal["change_kind"], "warnings": proposal["warnings"],
+                      "path": _repo_relative(output_directory / "reconciliation_proposal.json")},
+         "would_apply": would_apply, "applied": applied,
+-        "holdings_change": explained["holdings_change"], "fills": explained["fills"],
++        "holdings_change": explained["holdings_change"],
++        "fills": recorded_fills + [item for item in explained["fills"] if item not in recorded_fills],
++        **({"fills_recorded_earlier_today": recorded_fills} if recorded_fills else {}),
+         "compare_check": compare, "state_revision": state.get("state_revision"),
+         "account_identifier_stored": False, "inferred_fills": False, "order_authority": False,
+         "quantity_authority": "none", "execution_quantity": None,
+@@ -1403,7 +1664,7 @@ def git_provenance(repo: Path = REPO_ROOT, *, guarded: list[str] | None = None,
+                    encoding="utf-8", check=False, timeout=30)
+         status = run(["git", "-C", str(repo), "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+                      capture_output=True, text=True, encoding="utf-8", check=False, timeout=60)
+-    except (OSError, ValueError) as exc:
++    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+         return {"status": "UNAVAILABLE", "reason": type(exc).__name__, "commit_sha": None,
+                 "dirty_paths": [], "guarded_dirty_paths": []}
+     commit = (head.stdout or "").strip().lower()
+diff --git a/manage-us-stock-strategy/scripts/run_portfolio_exposure_review.py b/manage-us-stock-strategy/scripts/run_portfolio_exposure_review.py
+index 45002b6..20308ad 100644
+--- a/manage-us-stock-strategy/scripts/run_portfolio_exposure_review.py
++++ b/manage-us-stock-strategy/scripts/run_portfolio_exposure_review.py
+@@ -60,9 +60,11 @@ DEFAULT_OUTPUT_ROOT = REPO_ROOT / "workspace/outputs/exposure-review"
+ REVIEW_FILE_PREFIX = "portfolio-exposure-review"
+ HISTORY_SUFFIX = ".close-history.json"
+ PROTECTED_OUTPUT_PARENTS = ("stock-strategy-system", "workspace/policies", "workspace/state")
+-# Saved reconciliation proposals (human path, then the auto-core); both are outside git (.gitignore).
++# Saved reconciliation proposals (human path, then the auto-core); both are outside git (.gitignore). The auto-core
++# also keeps one create-once copy per proposal, reconciliation_proposal.<id16>.json (recon-gap).
+ PROPOSAL_GLOBS = ("workspace/outputs/reconciliation/*/reconciliation_proposal.json",
+-                  "workspace/outputs/auto-core/*/reconciliation_proposal.json")
++                  "workspace/outputs/auto-core/*/reconciliation_proposal.json",
++                  "workspace/outputs/auto-core/*/reconciliation_proposal.*.json")
+ VERIFIED_CASH_STATUSES = ("VERIFIED_ZERO", "VERIFIED_POSITIVE")
+ UNSETTLED_FIELDS = ("d1_sell_settlement_usd", "d1_buy_settlement_usd", "d2_sell_settlement_usd",
+                     "d2_buy_settlement_usd")
+diff --git a/manage-us-stock-strategy/tests/test_auto_core.py b/manage-us-stock-strategy/tests/test_auto_core.py
+index 90afb4f..a187e07 100644
+--- a/manage-us-stock-strategy/tests/test_auto_core.py
++++ b/manage-us-stock-strategy/tests/test_auto_core.py
+@@ -431,7 +431,7 @@ class BridgeReadTests(unittest.TestCase):
+ 
+ class EvidenceTests(Workspace):
+     def test_period_restarts_on_the_last_covered_day(self):
+-        self.assertEqual(core.evidence_period_start([empty_block()], "2026-10-01").isoformat(), "2026-10-13")
++        self.assertEqual(core.evidence_period_start([empty_block()], "2026-10-12").isoformat(), "2026-10-13")
+         self.assertEqual(core.evidence_period_start([], "2026-10-01").isoformat(), "2026-10-01")
+         self.assertIsNone(core.evidence_period_start([], None))
+ 
+diff --git a/manage-us-stock-strategy/tests/test_auto_core_reconcile_gap.py b/manage-us-stock-strategy/tests/test_auto_core_reconcile_gap.py
+new file mode 100644
+index 0000000..67adb8e
+--- /dev/null
++++ b/manage-us-stock-strategy/tests/test_auto_core_reconcile_gap.py
+@@ -0,0 +1,649 @@
++"""recon-gap (K3): the automatic reconciliation no longer stays on hold for something it can explain itself.
++
++g01-g12, g21-g31, g36-g38  4-3: fills before the baseline that share a U.S. session or a Korean settlement date with
++                   the counted ones.
++g13-g16, g32-g34, g39, g40  4-4: the evidence period starts at the end of the unbroken, fully declared coverage.
++g17-g19, g35  4-9: a second run on the same day keeps the first run's proposal and recorded fills.
++g20      4-11: a git timeout is a recorded failure, not a crash.
++All account data are synthetic (TEST_ONLY). No network, no Kiwoom runtime.
++"""
++
++from __future__ import annotations
++
++import json
++import subprocess
++import sys
++import unittest
++from datetime import date, datetime, timedelta, timezone
++from decimal import Decimal
++from pathlib import Path
++from unittest import mock
++
++ROOT = Path(__file__).resolve().parents[2]
++sys.path.insert(0, str(ROOT / "manage-us-stock-strategy/scripts"))
++sys.path.insert(0, str(Path(__file__).resolve().parent))
++
++import auto_core_reconcile as core  # noqa: E402
++import cash_flow_evidence as cfe  # noqa: E402
++import run_portfolio_exposure_review as review  # noqa: E402
++import test_auto_core as base  # noqa: E402
++from test_auto_core import BUY, SELL, FakeBroker, base_state, day_trade, empty_block, fill, holding  # noqa: E402
++
++
++def moment(text):
++    """A run or record time given in KST."""
++    return datetime.fromisoformat(text + "+09:00").astimezone(timezone.utc)
++
++
++def detail(*slots):
++    """The cash-detail row: (settlement date, sell, buy) for d1, d2, ..."""
++    row = {}
++    for index, (day, sell, buy) in enumerate(slots, 1):
++        row.update({f"d{index}_setl_dt": day, f"d{index}_usd_sell_excta": sell, f"d{index}_usd_buy_excta": buy})
++    return row or {"d1_usd_sell_excta": "0"}
++
++
++class GapWorkspace(base.Workspace):
++    def start(self, record, holdings, cash=1000.0, period_to=None):
++        state = base_state()
++        state["last_confirmed_broker_snapshot"]["as_of_timestamp"] = base.utc(moment(record))
++        state["holdings"] = dict(holdings)
++        state["average_cost_usd"] = {ticker: 100.0 for ticker in holdings}
++        state["position_cost_basis_usd"] = {ticker: 100.0 * quantity for ticker, quantity in holdings.items()}
++        state["aggregate_cost_basis_usd"] = 100.0 * sum(holdings.values())
++        state["available_cash_usd"] = cash
++        day = record[:10]
++        self.write_state(state, block=empty_block(day, period_to or day))
++
++    def run_at(self, now, broker, **kwargs):
++        broker.retrieved = moment(now) - timedelta(seconds=5)
++        return self.auto(broker, now=moment(now), day=now[:10], **kwargs)
++
++    def assert_ok(self, result):
++        self.assertEqual((result["status"], result["reasons"]), ("OK", []))
++        self.assertLessEqual(abs(Decimal(result["invariants"]["I3"]["unexplained_usd"])), Decimal("0.05"))
++
++    def order_days(self, broker):
++        return [item["params"]["ord_dt"] for item in broker.requests if item["operation"] == "account_daily_fills_read"]
++
++
++# AAA 5 x 100 filled 06:10 (recorded at 06:20) and 7 x 101 filled 06:40 of the same U.S. session 10/12: the day
++# total is 12 for 1207.00 and the settlement of both, 1207.84, comes on one date.
++def split_broker(**changes):
++    values = dict(
++        holdings=[holding("AAA", 17, settled=10), holding("BBB", 5)], ord_cash="292.51", pymn_cash="292.51",
++        fills={"20261012": [fill("AAA", BUY, 5, "100.0000", order_no="0001", cntr_time="06:10:00"),
++                            fill("AAA", BUY, 7, "101.0000", order_no="0002", cntr_time="06:40:00")]},
++        day_trades={"20261012": [day_trade("AAA", bought=12, buy_amount="1207.00")]},
++        detail=detail(("20261015", "0.00", "1207.84")))
++    values.update(changes)
++    return FakeBroker(**values)
++
++
++# AAA 5 x 100 bought in the Thursday 10/22 session (recorded Friday 06:20, settles Monday 10/26) and 7 x 101 in the
++# Friday 10/23 session (settles Tuesday 10/27). The Thursday amount is still pending on Saturday.
++def thursday_friday_broker(**changes):
++    values = dict(
++        holdings=[holding("AAA", 17, settled=10), holding("BBB", 5)], ord_cash="292.51", pymn_cash="292.51",
++        fills={"20261022": [fill("AAA", BUY, 5, "100.0000", ord_time="22:31:00", cntr_time="23:40:00")],
++               "20261023": [fill("AAA", BUY, 7, "101.0000", ord_time="22:31:00", cntr_time="23:40:00")]},
++        day_trades={"20261022": [day_trade("AAA", bought=5, buy_amount="500.00")],
++                    "20261023": [day_trade("AAA", bought=7, buy_amount="707.00")]},
++        detail=detail(("20261026", "0.00", "500.35"), ("20261027", "0.00", "707.49")))
++    values.update(changes)
++    return FakeBroker(**values)
++
++
++class SharedDateTests(GapWorkspace):
++    def split(self):
++        self.start("2026-10-13T06:20:00", {"AAA": 10, "BBB": 5})
++
++    def thursday(self):
++        self.start("2026-10-23T06:20:00", {"AAA": 10, "BBB": 5})
++
++    def test_g01_one_session_split_by_the_record_counts_only_the_later_fill(self):
++        self.split()
++        result = self.run_at("2026-10-14T06:15:00", split_broker())
++        self.assert_ok(result)
++        item, = result["invariants"]["I3"]["settlements"]
++        self.assertEqual((item["gross_buy_usd"], item["counted_gross_buy_usd"], item["buy_usd"]),
++                         ("1207.00", "707.00", "1207.84"))
++        self.assertEqual([row["quantity"] for row in result["fills"]], [7])
++
++    def test_g02_thursday_and_friday_fills_of_one_stock(self):
++        self.thursday()
++        broker = thursday_friday_broker()
++        result = self.run_at("2026-10-24T06:15:00", broker)
++        self.assert_ok(result)
++        self.assertEqual(result["invariants"]["I3"]["fill_cash_usd"], "-707.49")
++        self.assertEqual([row["session_date"] for row in result["fills"]], ["2026-10-23"])
++        # What the window alone said stays visible.
++        self.assertEqual(result["invariants"]["I3"]["window_reasons"],
++                         ["SETTLEMENT_NOT_MATCHED_TO_FILLS:2026-10-26,2026-10-27"])
++        # The sessions before the plan are read only here: Monday to Friday of the week before its first day.
++        self.assertEqual(self.order_days(broker)[3:], ["20261015", "20261016", "20261019", "20261020", "20261021"])
++
++    def test_g03_thursday_and_friday_fills_of_two_stocks(self):
++        self.start("2026-10-23T06:20:00", {"AAA": 15, "BBB": 5}, cash=1499.65)
++        broker = thursday_friday_broker(
++            holdings=[holding("AAA", 15, settled=10), holding("BBB", 2, settled=5)], ord_cash="1802.44",
++            fills={"20261022": [fill("AAA", BUY, 5, "100.0000", ord_time="22:31:00", cntr_time="23:40:00")],
++                   "20261023": [fill("BBB", SELL, 3, "101.0000", ord_time="22:31:00", cntr_time="23:40:00")]},
++            day_trades={"20261022": [day_trade("AAA", bought=5, buy_amount="500.00")],
++                        "20261023": [day_trade("BBB", sold=3, sell_amount="303.00")]},
++            detail=detail(("20261026", "0.00", "500.35"), ("20261027", "302.79", "0.00")))
++        result = self.run_at("2026-10-24T06:15:00", broker)
++        self.assert_ok(result)
++        self.assertEqual(result["invariants"]["I3"]["fill_cash_usd"], "302.79")
++
++    def test_g04_two_sessions_on_one_settlement_date(self):
++        # Friday 10/09 and Monday 10/12 (U.S. bank holiday) both settle on KST 10/14.
++        self.start("2026-10-10T06:20:00", {"AAA": 5, "BBB": 5})
++        broker = FakeBroker(
++            holdings=[holding("AAA", 5, settled=10), holding("BBB", 2, settled=5)], ord_cash="1302.79",
++            pymn_cash="500.00",
++            fills={"20261009": [fill("AAA", SELL, 5, "100.0000", ord_time="22:31:00", cntr_time="23:40:00")],
++                   "20261012": [fill("BBB", SELL, 3, "101.0000", ord_time="22:31:00", cntr_time="23:40:00")]},
++            day_trades={"20261009": [day_trade("AAA", sold=5, sell_amount="500.00")],
++                        "20261012": [day_trade("BBB", sold=3, sell_amount="303.00")]},
++            detail=detail(("20261014", "802.44", "0.00")))
++        result = self.run_at("2026-10-13T06:15:00", broker)
++        self.assert_ok(result)
++        item, = result["invariants"]["I3"]["settlements"]
++        self.assertEqual((item["gross_sell_usd"], item["counted_gross_sell_usd"]), ("803.00", "303.00"))
++
++    def test_g05_three_sessions_on_one_settlement_date(self):
++        # A run of Korean holidays: 10/09, 10/12 and 10/13 all on KST 10/16. 10/09 is outside the planned reads.
++        self.start("2026-10-13T06:20:00", {"AAA": 5, "BBB": 5})
++        broker = FakeBroker(
++            holdings=[holding("AAA", 3, settled=15), holding("BBB", 5)], ord_cash="1203.86", pymn_cash="500.00",
++            fills={day: [fill("AAA", SELL, quantity, price, ord_time="22:31:00", cntr_time="23:40:00")]
++                   for day, quantity, price in (("20261009", 6, "100.0000"), ("20261012", 4, "101.0000"),
++                                                ("20261013", 2, "102.0000"))},
++            day_trades={"20261009": [day_trade("AAA", sold=6, sell_amount="600.00")],
++                        "20261012": [day_trade("AAA", sold=4, sell_amount="404.00")],
++                        "20261013": [day_trade("AAA", sold=2, sell_amount="204.00")]},
++            detail=detail(("20261016", "1207.16", "0.00")))
++        result = self.run_at("2026-10-14T06:15:00", broker)
++        self.assert_ok(result)
++        item, = result["invariants"]["I3"]["settlements"]
++        self.assertEqual(item["sessions"], ["2026-10-09", "2026-10-12", "2026-10-13"])
++
++    def test_g06_an_unreadable_earlier_session_keeps_the_hold_and_its_reason(self):
++        self.thursday()
++        for failing in ({("account_daily_fills_read", json.dumps({"ord_dt": "20261020"}, sort_keys=True))},
++                        {("account_day_trades_read", json.dumps({"base_dt": "20261022"}, sort_keys=True))}):
++            with self.subTest(failing=failing):
++                result = self.run_at("2026-10-24T06:15:00", thursday_friday_broker(failing=failing))
++                self.assertEqual(result["status"], "HOLD")
++                self.assertEqual(result["invariants"]["I1"]["status"], "PASS")
++                self.assertEqual(result["reasons"][0].rpartition(":")[0], "I3:SETTLEMENT_NOT_MATCHED_TO_FILLS")
++                self.assertIsNone(result["would_apply"])
++
++    def test_g07_cash_that_does_not_fit_still_holds(self):
++        for start, broker, now in ((self.split, split_broker, "2026-10-14T06:15:00"),
++                                   (self.thursday, thursday_friday_broker, "2026-10-24T06:15:00")):
++            for cash in ("290.51", "294.51"):
++                with self.subTest(now=now, cash=cash):
++                    start()
++                    result = self.run_at(now, broker(ord_cash=cash))
++                    self.assertEqual(result["status"], "HOLD")
++                    self.assertTrue(any("CASH_CHANGE_NOT_EXPLAINED" in reason for reason in result["reasons"]),
++                                    result["reasons"])
++
++    def test_g08_a_settlement_amount_that_does_not_fit_still_holds(self):
++        # 20.00 more than the gross of both fills: outside the fee range with or without the earlier fill.
++        self.split()
++        result = self.run_at("2026-10-14T06:15:00", split_broker(detail=detail(("20261015", "0.00", "1227.84"))))
++        self.assertEqual(result["status"], "HOLD")
++        self.assertTrue(result["reasons"][0].startswith("I3:FILL_SOURCES_DISAGREE:"), result["reasons"])
++
++    def test_g09_a_day_trade_total_that_does_not_fit_still_holds(self):
++        # The day total shows 13 shares, the two fills 12: no earlier fill explains it.
++        self.split()
++        broker = split_broker(day_trades={"20261012": [day_trade("AAA", bought=13, buy_amount="1307.00")]})
++        result = self.run_at("2026-10-14T06:15:00", broker)
++        self.assertEqual(result["status"], "HOLD")
++        self.assertTrue(result["reasons"][0].startswith("I3:FILL_SOURCES_DISAGREE:"), result["reasons"])
++
++    def test_g10_settlement_day_of_a_split_session(self):
++        # KST 10/15 06:15, before the morning processing: no slot and no row. Without the earlier read it is the known
++        # one-day hold; an earlier read of the whole date explains it; one read before the later fill (500.35) does not.
++        self.split()
++        cut = {"generated_at": "2026-10-14T06:15:00+09:00", "invariants": {"I3": {"settlements": [
++            {"source": "PENDING", "settlement_date": "2026-10-15", "sell_usd": "0.00", "buy_usd": "1207.84"}]}}}
++        result = self.run_at("2026-10-15T06:15:00", split_broker(detail=detail()))
++        self.assertEqual((result["status"], result["reasons"]), ("HOLD", ["I3:SETTLEMENT_D0_NOT_SHOWN:2026-10-15"]))
++        result = self.run_at("2026-10-15T06:15:00", split_broker(detail=detail()), previous_run=cut)
++        self.assert_ok(result)
++        self.assertEqual(result["invariants"]["I3"]["settlements"][0]["source"], core.CARRIED_SOURCE)
++        cut["invariants"]["I3"]["settlements"][0]["buy_usd"] = "500.35"
++        result = self.run_at("2026-10-15T06:15:00", split_broker(detail=detail()), previous_run=cut)
++        self.assertEqual((result["status"], result["reasons"]), ("HOLD", ["I3:SETTLEMENT_D0_NOT_SHOWN:2026-10-15"]))
++        # Money that the counted fill does not explain is still named on that day.
++        result = self.run_at("2026-10-15T06:15:00", split_broker(detail=detail(), ord_cash="192.51",
++                                                                 pymn_cash="192.51"))
++        self.assertTrue(any("SETTLEMENT_D0_OUTSIDE_FEE_RANGE" in reason for reason in result["reasons"]),
++                        result["reasons"])
++
++    def test_g11_nothing_more_is_read_when_the_window_matches_or_fails_otherwise(self):
++        for changes in ({}, {"ord_cash": "1500.00"}, {"detail": detail()}):
++            with self.subTest(changes=changes):
++                broker = base.sale_broker(**changes)
++                self.assertNotIn("window_reasons", self.auto(broker)["invariants"]["I3"])
++                self.assertEqual(self.order_days(broker), ["20261012", "20261013", "20261014"])
++
++    def test_g12_one_stock_bought_before_and_sold_after_the_record(self):
++        # Each side is split on its own: the day shows 5 bought (recorded) and 6 sold (counted).
++        self.start("2026-10-13T06:20:00", {"AAA": 15, "BBB": 5})
++        broker = split_broker(
++            holdings=[holding("AAA", 9, settled=10), holding("BBB", 5)], ord_cash="1605.58", pymn_cash="1000.00",
++            fills={"20261012": [fill("AAA", BUY, 5, "100.0000", order_no="0001", cntr_time="06:10:00"),
++                                fill("AAA", SELL, 6, "101.0000", order_no="0002", cntr_time="06:40:00")]},
++            day_trades={"20261012": [day_trade("AAA", bought=5, buy_amount="500.00", sold=6, sell_amount="606.00")]},
++            detail=detail(("20261015", "605.58", "500.35")))
++        result = self.run_at("2026-10-14T06:15:00", broker)
++        self.assert_ok(result)
++        self.assertEqual(result["invariants"]["I3"]["fill_cash_usd"], "605.58")
++
++    def test_g21_an_earlier_settlement_that_puts_the_later_ones_before_their_fills(self):
++        # Thursday 11/05 (recorded, settles 11/09) shifts Friday, Tuesday and Wednesday by one date: Tuesday's fill
++        # would then settle on the day it was made.
++        self.start("2026-11-07T06:20:00", {"AAA": 5, "BBB": 5})
++        broker = FakeBroker(
++            holdings=[holding("AAA", 5), holding("BBB", 5, settled=7)], ord_cash="1020.85", pymn_cash="899.93",
++            fills={"20261105": [fill("BBB", SELL, 5, "100.0000", ord_time="22:31:00", cntr_time="23:40:00")],
++                   "20261106": [fill("BBB", BUY, 2, "50.0000", ord_time="22:31:00", cntr_time="07:42:00")],
++                   "20261110": [fill("BBB", SELL, 1, "60.0000", ord_time="22:31:00", cntr_time="23:40:00")],
++                   "20261111": [fill("BBB", SELL, 1, "61.0000", ord_time="22:31:00", cntr_time="23:40:00")]},
++            day_trades={"20261105": [day_trade("BBB", sold=5, sell_amount="500.00")],
++                        "20261106": [day_trade("BBB", bought=2, buy_amount="100.00")],
++                        "20261110": [day_trade("BBB", sold=1, sell_amount="60.00")],
++                        "20261111": [day_trade("BBB", sold=1, sell_amount="61.00")]},
++            history=[base.trade_row("20261109", "000000001", "BBB", SELL, 5, "500.00", "0.35", "499.65"),
++                     base.trade_row("20261110", "000000001", "BBB", BUY, 2, "100.00", "0.07", "100.07")],
++            detail=detail(("20261113", "120.92", "0.00")))
++        result = self.run_at("2026-11-12T06:15:00", broker)
++        self.assert_ok(result)
++        self.assertEqual(result["invariants"]["I3"]["fill_cash_usd"], "20.85")
++
++    def test_g22_the_nearest_earlier_session_is_tried_first(self):
++        # A Tuesday 10/20 fill that settled long ago is in the same read and must not join the matching.
++        self.thursday()
++        broker = thursday_friday_broker()
++        broker.fills["20261020"] = [fill("AAA", BUY, 4, "99.0000", ord_time="22:31:00", cntr_time="23:40:00")]
++        broker.day_trades["20261020"] = [day_trade("AAA", bought=4, buy_amount="396.00")]
++        result = self.run_at("2026-10-24T06:15:00", broker)
++        self.assert_ok(result)
++        self.assertEqual(result["invariants"]["I3"]["fill_cash_usd"], "-707.49")
++
++    def test_g23_an_outflow_without_a_row_is_not_accepted_with_earlier_fills(self):
++        # 50.00 left without a history row. B2-N could explain it, but such a morning was on hold before recon-gap.
++        self.thursday()
++        broker = thursday_friday_broker(ord_cash="242.51", pymn_cash="242.51")
++        result = self.run_at("2026-10-24T06:15:00", broker, mode="apply")
++        self.assertEqual((result["status"], result["reasons"]), ("HOLD", ["I3:CASH_CHANGE_NOT_EXPLAINED:-50.00"]))
++        self.assertIsNone(result["applied"])
++        self.assertNotIn(core.LEDGER_OPERATION, {item["operation"] for item in broker.requests})
++
++    def three_sales(self, small, cash, record="2026-10-10T06:20:00"):
++        """10/09 sells 10000.00 (recorded), 10/12 sells `small`, 10/13 sells 10000.00; the first two settle together."""
++        sold = {"ord_time": "22:31:00", "cntr_time": "23:40:00"}
++        self.start(record, {"AAA": 100, "BBB": 100 if record < "2026-10-13" else 99})
++        both = Decimal("10000") + Decimal(small) - Decimal("7.00") - round(Decimal(small) * Decimal("0.0007"), 2)
++        return self.run_at("2026-10-14T06:15:00", FakeBroker(
++            holdings=[holding("AAA", 0, settled=100), holding("BBB", 99, settled=100)], ord_cash=cash,
++            pymn_cash="1000.00",
++            fills={"20261009": [fill("CCC", SELL, 100, "100.0000", **sold)],
++                   "20261012": [fill("BBB", SELL, 1, small, **sold)],
++                   "20261013": [fill("AAA", SELL, 100, "100.0000", **sold)]},
++            day_trades={"20261009": [day_trade("CCC", sold=100, sell_amount="10000.00")],
++                        "20261012": [day_trade("BBB", sold=1, sell_amount=small)],
++                        "20261013": [day_trade("AAA", sold=100, sell_amount="10000.00")]},
++            detail=detail(("20261015", str(both), "0.00"), ("20261016", "9993.00", "0.00"))))
++
++    def test_g24_two_ways_to_match_that_give_other_cash_hold(self):
++        # 5.00 is less than the fee of 7.00: it fits the fee range and direction on either date, 5.00 apart in cash,
++        # counted (first) or recorded (then).
++        for cash, record in (("10998.00", "2026-10-10T06:20:00"), ("10993.00", "2026-10-10T06:20:00"),
++                             ("10993.00", "2026-10-13T06:20:00"), ("10988.01", "2026-10-13T06:20:00")):
++            with self.subTest(cash=cash, record=record):
++                result = self.three_sales("5.00", cash, record)
++                self.assertEqual(result["status"], "HOLD")
++                self.assertTrue(result["reasons"][0].startswith("I3:SETTLEMENT_"), result["reasons"])
++
++    def test_g36_two_earlier_sessions_that_both_fit_with_other_cash_hold(self):
++        # The sale of 10000.00 settles with Thursday's 6000.00. Wednesday's 5.00 fits into the same date too: 3.12
++        # apart.
++        sold = {"ord_time": "22:31:00", "cntr_time": "23:40:00"}
++        self.start("2026-10-16T06:20:00", {"AAA": 100, "BBB": 5})
++        result = self.run_at("2026-10-17T06:15:00", FakeBroker(
++            holdings=[holding("AAA", 0, settled=100), holding("BBB", 5)], ord_cash="10993.00", pymn_cash="1000.00",
++            fills={"20261014": [fill("BBB", SELL, 1, "5.0000", **sold)],
++                   "20261015": [fill("CCC", SELL, 60, "100.0000", **sold)],
++                   "20261016": [fill("AAA", SELL, 100, "100.0000", **sold)]},
++            day_trades={"20261014": [day_trade("BBB", sold=1, sell_amount="5.00")],
++                        "20261015": [day_trade("CCC", sold=60, sell_amount="6000.00")],
++                        "20261016": [day_trade("AAA", sold=100, sell_amount="10000.00")]},
++            detail=detail(("20261020", "15988.80", "0.00"))))
++        self.assertEqual(result["status"], "HOLD")
++        self.assertTrue(result["reasons"][0].startswith("I3:SETTLEMENT_OUTSIDE_FEE_RANGE:"), result["reasons"])
++
++    def test_g37_two_reads_of_an_earlier_day_that_disagree_hold(self):
++        # Before Seollal 2027 the U.S. 2/04 and 2/05 both settle on KST 2/10. 2/05 is split by the record and 2/04 holds
++        # a small purchase of 45.00. Without it the cash would seem to fit at 9952.06; the true cash is 9993.00.
++        bought = {"ord_time": "22:31:00", "cntr_time": "23:40:00"}
++        small = {"fills": [fill("BBB", BUY, 1, "45.0000", **bought)],
++                 "day": [day_trade("BBB", bought=1, buy_amount="45.00")]}
++        for name, changes in (("other amount", {"day": [day_trade("BBB", bought=1, buy_amount="45.50")]}),
++                              ("no fill row", {"fills": []}), ("no day row", {"day": []})):
++            with self.subTest(name=name):
++                one = {**small, **changes}
++                self.start("2027-02-06T06:20:00", {"AAA": 20, "BBB": 5}, cash=20000.0)
++                result = self.run_at("2027-02-09T06:15:00", FakeBroker(
++                    holdings=[holding("AAA", 120, settled=10), holding("BBB", 5, settled=4)], ord_cash="9952.06",
++                    pymn_cash="9952.06",
++                    fills={"20270204": one["fills"],
++                           "20270205": [fill("AAA", BUY, 10, "100.0000", order_no="0001", cntr_time="06:10:00"),
++                                        fill("AAA", BUY, 100, "100.0000", order_no="0002", cntr_time="06:40:00")]},
++                    day_trades={"20270204": one["day"],
++                                "20270205": [day_trade("AAA", bought=110, buy_amount="11000.00")]},
++                    detail=detail(("20270210", "0.00", "11052.73"))))
++                self.assertEqual(result["status"], "HOLD")
++                self.assertEqual(result["reasons"][0], "I3:FILL_SOURCES_DISAGREE:2027-02-05:AAA")
++
++    def test_g38_a_small_sale_whose_money_is_not_shown_holds_until_it_settles(self):
++        # BBB 40.00 is counted, but 10092.93 is what the 101 AAA shares alone bring: 40.00 could be missing unseen.
++        self.start("2026-10-13T06:20:00", {"AAA": 200, "BBB": 5})
++        result = self.run_at("2026-10-14T06:15:00", FakeBroker(
++            holdings=[holding("AAA", 100, settled=201), holding("BBB", 4, settled=5)], ord_cash="10993.00",
++            pymn_cash="1000.00",
++            fills={"20261012": [fill("AAA", SELL, 1, "100.0000", order_no="0001", cntr_time="06:10:00"),
++                                fill("AAA", SELL, 100, "100.0000", order_no="0002", cntr_time="06:40:00")],
++                   "20261013": [fill("BBB", SELL, 1, "40.0000", ord_time="22:31:00", cntr_time="23:40:00")]},
++            day_trades={"20261012": [day_trade("AAA", sold=101, sell_amount="10100.00")],
++                        "20261013": [day_trade("BBB", sold=1, sell_amount="40.00")]},
++            detail=detail(("20261015", "10092.93", "0.00"))))
++        self.assertEqual((result["status"], result["reasons"][0]), ("HOLD", "I3:FILL_SOURCES_DISAGREE:2026-10-12:AAA"))
++
++    def test_g25_fill_prices_that_do_not_add_up_to_the_day_amount_hold(self):
++        # The later 7 shares are listed at 111 while the day amount says 101: the split by price would hide 27.39.
++        self.split()
++        broker = split_broker(ord_cash="265.12", pymn_cash="265.12")
++        broker.fills["20261012"][1] = fill("AAA", BUY, 7, "111.0000", order_no="0002", cntr_time="06:40:00")
++        result = self.run_at("2026-10-14T06:15:00", broker)
++        self.assertEqual(result["status"], "HOLD")
++        self.assertTrue(result["reasons"][0].startswith("I3:FILL_SOURCES_DISAGREE:"), result["reasons"])
++
++    def test_g26_an_earlier_session_does_not_stand_in_for_a_missing_fill(self):
++        # Friday's CCC round trip is in the day read but not among the fills; Tuesday's has nearly the same amounts.
++        def trip(day):
++            return day_trade("CCC", bought=10, buy_amount="1000.00", sold=10, sell_amount="1000.50")
++        self.thursday()
++        broker = thursday_friday_broker(ord_cash="291.61", pymn_cash="291.61",
++                                        detail=detail(("20261027", "999.80", "1708.19")))
++        broker.fills["20261022"], broker.day_trades["20261022"] = [], []
++        broker.fills["20261020"] = [
++            fill("CCC", BUY, 10, "100.0000", order_no="0001", ord_time="22:31:00", cntr_time="23:40:00"),
++            fill("CCC", SELL, 10, "100.0500", order_no="0002", ord_time="22:31:00", cntr_time="23:41:00")]
++        broker.day_trades["20261020"] = [trip("20261020")]
++        broker.day_trades["20261023"].append(trip("20261023"))
++        result = self.run_at("2026-10-24T06:15:00", broker)
++        self.assertEqual(result["status"], "HOLD")
++        self.assertTrue(result["reasons"][0].startswith("I3:SETTLEMENT_OUTSIDE_FEE_RANGE:"), result["reasons"])
++
++    def test_g27_a_carried_amount_read_before_a_later_fill_is_not_used(self):
++        # 499.65 was pending at 06:30, before the sale of 2.00 at 06:40: it is not the whole of KST 10/15.
++        self.start("2026-10-13T06:20:00", {"AAA": 10, "BBB": 5})
++        cut = {"generated_at": "2026-10-13T06:30:00+09:00", "invariants": {"I3": {"settlements": [
++            {"source": "PENDING", "settlement_date": "2026-10-15", "sell_usd": "499.65", "buy_usd": "0.00"}]}}}
++        broker = FakeBroker(
++            holdings=[holding("AAA", 10, settled=15), holding("BBB", 4, settled=5)], ord_cash="1002.00",
++            pymn_cash="500.35",
++            fills={"20261012": [fill("AAA", SELL, 5, "100.0000", order_no="0001", cntr_time="06:10:00"),
++                                fill("BBB", SELL, 1, "2.0000", order_no="0002", cntr_time="06:40:00")]},
++            day_trades={"20261012": [day_trade("AAA", sold=5, sell_amount="500.00"),
++                                     day_trade("BBB", sold=1, sell_amount="2.00")]}, detail=detail())
++        result = self.run_at("2026-10-15T06:15:00", broker, previous_run=cut)
++        self.assertEqual((result["status"], result["reasons"][0]), ("HOLD", "I3:SETTLEMENT_D0_NOT_SHOWN:2026-10-15"))
++
++    def test_g28_a_fee_that_goes_the_wrong_way_holds(self):
++        # 1206.00 for purchases of 1207.00: no fee makes a purchase cheaper.
++        self.split()
++        result = self.run_at("2026-10-14T06:15:00", split_broker(
++            detail=detail(("20261015", "0.00", "1206.00")), ord_cash="293.59", pymn_cash="293.59"))
++        self.assertEqual(result["status"], "HOLD")
++        self.assertTrue(result["reasons"][0].startswith("I3:FILL_SOURCES_DISAGREE:"), result["reasons"])
++
++        # It also tells the dates apart: 10032.97 is not the sale of 10000.00 alone, so 39.97 cannot be hidden.
++        self.assert_ok(self.three_sales("40.00", "11032.97"))
++        result = self.three_sales("40.00", "10993.00")
++        self.assertEqual((result["status"], result["reasons"]), ("HOLD", ["I3:CASH_CHANGE_NOT_EXPLAINED:-39.97"]))
++
++    def test_g29_a_broken_answer_for_an_earlier_session_keeps_the_hold(self):
++        self.thursday()
++
++        class Broken(FakeBroker):
++            def __call__(self, requests, **kwargs):
++                results = super().__call__(requests, **kwargs)
++                return [self.answer if (item.get("params") or {}).get("ord_dt") == "20261020" else result
++                        for item, result in zip(requests, results)]
++        for answer in (None, [], {"operation": "account_daily_fills_read", "bridge_status": "PASS",
++                                  "request_params": [1], "pagination": {"complete": True}, "data": 5}):
++            with self.subTest(answer=answer):
++                broker = thursday_friday_broker()
++                broker.__class__, broker.answer = Broken, answer
++                result = self.run_at("2026-10-24T06:15:00", broker)
++                self.assertEqual(result["reasons"][0].rpartition(":")[0], "I3:SETTLEMENT_NOT_MATCHED_TO_FILLS")
++
++    def test_g30_the_comparison_finds_the_session_before_its_own_baseline(self):
++        # Recorded on 10/20, compared with the run of 10/23 06:15: Thursday is inside the planned reads there.
++        self.start("2026-10-20T06:20:00", {"AAA": 10, "BBB": 5}, cash=2000.0)
++        result = self.run_at(
++            "2026-10-24T06:15:00", thursday_friday_broker(
++                holdings=[holding("AAA", 22, settled=10), holding("BBB", 5)], ord_cash="792.16", pymn_cash="792.16"),
++            baseline={"as_of_timestamp": "2026-10-22T21:15:00Z", "holdings": {"AAA": 15, "BBB": 5},
++                      "available_cash_usd": 1499.65})
++        self.assertEqual((result["status"], result["compare_check"]), ("OK", {"explained": True, "reasons": []}))
++
++    def test_g31_today_left_open_as_a_second_way_to_match_holds(self):
++        # Friday's sale of 40.00 settles today (KST 10/14, not shown yet). It would also hide in the fee range of the
++        # sale of 10000.00 that settles tomorrow: 39.97 apart.
++        sold = {"ord_time": "22:31:00", "cntr_time": "23:40:00"}
++        for cash in ("11032.97", "10993.00"):
++            with self.subTest(cash=cash):
++                self.start("2026-10-09T06:20:00", {"AAA": 100, "BBB": 5})
++                result = self.run_at("2026-10-14T06:15:00", FakeBroker(
++                    holdings=[holding("AAA", 0, settled=100), holding("BBB", 4, settled=5)], ord_cash=cash,
++                    pymn_cash="1000.00",
++                    fills={"20261008": [fill("AAA", SELL, 60, "100.0000", **sold)],
++                           "20261009": [fill("BBB", SELL, 1, "40.0000", **sold)],
++                           "20261013": [fill("AAA", SELL, 100, "100.0000", **sold)]},
++                    day_trades={"20261008": [day_trade("AAA", sold=60, sell_amount="6000.00")],
++                                "20261009": [day_trade("BBB", sold=1, sell_amount="40.00")],
++                                "20261013": [day_trade("AAA", sold=100, sell_amount="10000.00")]},
++                    history=[base.trade_row("20261012", "000000001", "AAA", SELL, 60, "6000.00", "4.20", "5995.80")],
++                    detail=detail(("20261015", "9993.00", "0.00"))))
++                self.assertEqual(result["status"], "HOLD")
++                self.assertTrue(result["reasons"][0].startswith("I3:SETTLEMENT_NOT_MATCHED_TO_FILLS:")
++                                or result["reasons"][0].startswith("I3:SETTLEMENT_OUTSIDE_FEE_RANGE:"),
++                                result["reasons"])
++
++
++def deposit_block(period_from, period_to, day, declared=None):
++    source = cfe.normalize_transaction_history(
++        {"return_code": 0, "result_list": [base.history_row(day, "000000001", base.DEPOSIT_KIND, base.DEPOSIT_MEMO,
++                                                            "500.00")]},
++        period_from=period_from, period_to=period_to, raw_sha256="0" * 64)
++    return cfe.build_declaration(source, declared_usd=declared, prior_blocks=[])
++
++
++class EvidenceStartTests(unittest.TestCase):
++    START = "2026-10-01"
++
++    def begin(self, *blocks):
++        return core.evidence_period_start(list(blocks), self.START).isoformat()
++
++    def test_g13_unbroken_coverage_starts_where_it_did(self):
++        blocks = [empty_block("2026-10-01", "2026-10-05"), None, empty_block("2026-10-05", "2026-10-06"),
++                  empty_block("2026-10-07", "2026-10-07")]
++        self.assertEqual(self.begin(*blocks), "2026-10-07")
++        self.assertEqual(core.evidence_period_start([empty_block()], None).isoformat(), "2026-10-13")
++
++    def test_g14_an_undeclared_one_day_block_is_read_again(self):
++        undeclared = deposit_block("2026-10-06", "2026-10-06", "20261006")
++        self.assertEqual(undeclared["declaration_status"], "UNDECLARED")
++        before = empty_block("2026-10-01", "2026-10-05")
++        self.assertEqual(self.begin(before, undeclared), "2026-10-05")
++        # The next automatic block covers it from there and declares it, so the HWM is adjusted.
++        again = deposit_block("2026-10-05", "2026-10-07", "20261006", declared="500.00")
++        self.assertEqual(self.begin(before, undeclared, again), "2026-10-07")
++        chain = cfe.cash_flow_chain([{"as_of": day, "state_revision": None, "block": block, "post_activation": True}
++                                     for day, block in (("2026-10-05", before), ("2026-10-06", undeclared),
++                                                        ("2026-10-07", again))], start_date=self.START)
++        self.assertIsNone(chain["hold_from"])
++        self.assertEqual([item["amount_usd"] for item in chain["adjustments"]], ["500.00"])
++
++    def test_g15_a_block_after_a_gap_is_read_again_from_the_last_covered_day(self):
++        # The shape of revisions 20 to 24: covered to 10/07, then a human-path block of 10/09 to 10/10.
++        blocks = [empty_block("2026-10-01", "2026-10-07"), None, None, empty_block("2026-10-09", "2026-10-10")]
++        self.assertEqual(self.begin(*blocks), "2026-10-07")
++        self.assertEqual(self.begin(*blocks, empty_block("2026-10-07", "2026-10-13")), "2026-10-13")
++
++    def test_g16_a_block_recorded_before_the_activation_does_not_move_the_start_back(self):
++        self.assertEqual(self.begin(empty_block("2026-09-20", "2026-09-28")), "2026-09-28")
++        self.assertEqual(self.begin(deposit_block("2026-09-20", "2026-09-28", "20260925")), "2026-09-28")
++
++
++    def test_g32_an_answer_given_in_part_is_not_read_again(self):
++        before = empty_block("2026-10-01", "2026-10-05")
++        for declared in ("300.00", "0.00"):
++            answered = deposit_block("2026-10-05", "2026-10-07", "20261006", declared=declared)
++            self.assertEqual(answered["declaration_status"], "PARTIALLY_DECLARED")
++            self.assertEqual(self.begin(before, answered), "2026-10-07")
++
++
++class EvidenceRunTests(GapWorkspace):
++    def run_with(self, block, rows, activation, broker=None):
++        self.write_state(base_state(), block=block)
++        run = core.run_auto
++        with mock.patch.object(core, "run_auto", lambda **given: run(
++                **{**given, "journal_activation_date": activation})):
++            return self.auto(broker or base.sale_broker(history=rows))
++
++    def test_g33_days_that_cannot_be_settled_do_not_stop_the_run(self):
++        # A row nobody can classify lies in the days read again: the record covers what it covered before.
++        row = base.history_row("20261011", "000000009", "XX", "YY", "5.00")
++        result = self.run_with(empty_block("2026-10-12", "2026-10-13"), [row], "2026-10-10")
++        self.assertEqual((result["status"], result["reasons"]), ("OK", []))
++        self.assertEqual(result["cash_flow_evidence"]["period_from"], "2026-10-13")
++        self.assertIn("CASH_FLOW_COVERAGE_STILL_OPEN:2026-10-10", result["warnings"])
++        # One in the days of this record still holds, for the same reason as before.
++        row = base.history_row("20261013", "000000009", "XX", "YY", "5.00")
++        result = self.run_with(empty_block("2026-10-12", "2026-10-13"), [row], "2026-10-10")
++        self.assertEqual(result["status"], "HOLD")
++        self.assertTrue(any("CASH_FLOW_EVIDENCE_UNRESOLVED" in reason for reason in result["reasons"]))
++
++    def test_g34_an_old_open_period_does_not_stop_the_run(self):
++        result = self.run_with(empty_block("2026-10-12", "2026-10-13"), [], "2025-09-01")
++        self.assertEqual((result["status"], result["reasons"]), ("OK", []))
++        self.assertIn("CASH_FLOW_COVERAGE_STILL_OPEN:2025-09-01", result["warnings"])
++        self.assertEqual(result["cash_flow_evidence"]["period_from"], "2026-10-13")
++
++    def test_g39_a_longer_history_that_does_not_come_whole_is_read_once_more_as_before(self):
++        class Paged(FakeBroker):
++            def __call__(self, requests, **kwargs):
++                results = super().__call__(requests, **kwargs)
++                for item, result in zip(requests, results):
++                    if (item.get("params") or {}).get("strt_dt", "9") < "20261012":
++                        result["bridge_status"] = "PARTIAL"
++                        result["pagination"] = {**result["pagination"], "complete": False, "exhausted": False}
++                return results
++        broker = base.sale_broker()
++        broker.__class__ = Paged
++        result = self.run_with(empty_block("2026-10-12", "2026-10-13"), [], "2026-06-01", broker)
++        self.assertEqual((result["status"], result["reasons"]), ("OK", []))
++        self.assertEqual(result["cash_flow_evidence"]["period_from"], "2026-10-13")
++        self.assertIn("CASH_FLOW_COVERAGE_STILL_OPEN:2026-06-01", result["warnings"])
++        self.assertEqual([item["params"]["strt_dt"] for item in broker.requests
++                          if item["operation"] == "account_transaction_history_read"], ["20260601", "20261013"])
++
++    def test_g40_coverage_left_open_by_an_answer_in_part_is_named(self):
++        answered = deposit_block("2026-10-07", "2026-10-13", "20261008", declared="300.00")
++        result = self.run_with(answered, [], "2026-10-07")
++        self.assertEqual((result["status"], result["reasons"]), ("OK", []))
++        self.assertIn("CASH_FLOW_COVERAGE_STILL_OPEN:2026-10-07", result["warnings"])
++        # Nothing is named when nothing is open.
++        result = self.run_with(empty_block("2026-10-07", "2026-10-13"), [], "2026-10-07")
++        self.assertFalse(any("STILL_OPEN" in warning for warning in result["warnings"]), result["warnings"])
++
++
++class SameDayRerunTests(GapWorkspace):
++    def setUp(self):
++        super().setUp()
++        self.output_root = self.root / "workspace/outputs/auto-core"
++        self.folder = self.output_root / "2026-10-14"
++
++    def save(self, result):
++        (self.folder / "reconcile.json").write_text(json.dumps(result), encoding="utf-8")
++
++    def rerun(self, **changes):
++        later = base.NOW + timedelta(minutes=10)
++        return self.auto(base.sale_broker(retrieved=later - timedelta(seconds=5), **changes), mode="apply", now=later)
++
++    def test_g17_the_first_proposal_stays_readable(self):
++        first = self.auto(base.sale_broker(), mode="apply")
++        self.save(first)
++        name = self.ledger_entries()[-1]["proposal_id"]
++        second = self.rerun()
++        self.assertEqual(second["status"], "OK", second["reasons"])
++        latest = json.loads((self.folder / "reconciliation_proposal.json").read_text(encoding="utf-8"))
++        self.assertNotEqual(latest["proposal_id"], name)
++        found = review.proposal_index(self.root)[name]
++        self.assertEqual({review.proposal_content_hash(item) for item in found}, {name})
++
++    def test_g18_the_recorded_fills_stay_in_the_result(self):
++        first = self.auto(base.sale_broker(), mode="apply")
++        self.assertNotIn("fills_recorded_earlier_today", first)
++        self.save(first)
++        second = self.rerun()
++        self.assertIsNone(second["applied"])
++        self.assertEqual(second["fills"], first["fills"])
++        self.save(second)
++        self.assertEqual(self.rerun()["fills"], first["fills"])
++
++    def test_g19_fills_that_were_not_recorded_are_not_carried(self):
++        first = self.auto(base.sale_broker(ord_cash="1500.00"), mode="apply")
++        self.assertIsNone(first["applied"])
++        self.save(first)
++        second = self.rerun()
++        self.assertIsNotNone(second["applied"])
++        self.assertEqual(len(second["fills"]), 1)
++        self.assertNotIn("fills_recorded_earlier_today", second)
++
++    def test_g35_a_fill_that_both_runs_see_is_listed_once(self):
++        # Filled between the holdings read and the end of the first run: the second window starts before it.
++        def broker(retrieved):
++            value = base.sale_broker(retrieved=retrieved)
++            at = (base.NOW - timedelta(seconds=3)).astimezone(core.KST).strftime("%H:%M:%S")
++            value.fills = {"20261013": [fill("AAA", SELL, 3, "110.0000", cntr_time=at)]}
++            return value
++        first = self.auto(broker(base.NOW - timedelta(seconds=5)), mode="apply")
++        self.assertIsNotNone(first["applied"])
++        self.save(first)
++        later = base.NOW + timedelta(minutes=10)
++        second = self.auto(broker(later - timedelta(seconds=5)), mode="apply", now=later)
++        self.assertEqual(second["fills"], first["fills"])
++
++
++class GitTimeoutTests(unittest.TestCase):
++    def test_g20_a_git_timeout_is_an_unavailable_commit(self):
++        def slow(*args, **kwargs):
++            raise subprocess.TimeoutExpired("git", 60)
++        value = core.git_provenance(guarded=[], runner=slow)
++        self.assertEqual((value["status"], value["reason"], value["commit_sha"]),
++                         ("UNAVAILABLE", "TimeoutExpired", None))
++
++
++if __name__ == "__main__":
++    unittest.main()
