@@ -1,17 +1,17 @@
-# ic-v5: 옮길·그림자 본문 4판 위에 기준판 차이(v3.12.26-L+R2 76f66996… → v3.12.27-L+R2 cc25339d…)를 줄마다 낱말 단위로 옮긴다.
+# ic-v5: 옮길·그림자 본문 4판 위에 기준판 차이(v3.12.26-L+R2 76f66996… → v3.12.28-L+R2 ababae70…)를 줄마다 낱말 단위로 옮긴다.
 # 그다음 사장실에서만 필요한 고침(아래 '사장실 고침')과 판 표시·구간 해시·로더를 바꾼다.
-# 실행: python3 -I ic-v5-patch.py <l26> <l27> <ic-*-v4.txt 폴더> <출력 폴더>
+# 실행: python3 -I ic-v5-patch.py <l26> <l28> <ic-*-v4.txt 폴더> <출력 폴더> <scn27h1-triggers.py>
 import hashlib,re,sys,difflib
-f26,f27,I,O=sys.argv[1:5]
+f26,f28,I,O,fs=sys.argv[1:6]
 rd=lambda p:open(p,encoding='utf-8',newline='').read().replace('\r\n','\n')
 H=lambda s:hashlib.sha256(s.encode()).hexdigest()
 def R(s,a,b,n=1):
     c=s.count(a);assert c==n,(a[:80],c,n);return s.replace(a,b)
-L26,L27=rd(f26),rd(f27)
-assert H(L26).startswith('76f66996') and H(L27).startswith('cc25339d')
+L26,L28=rd(f26),rd(f28);SCH=H(rd(fs));assert SCH.startswith('27f2f6ed')
+assert H(L26).startswith('76f66996') and H(L28).startswith('ababae70')
 tok=lambda s:re.findall(r'\n|\w+|[^\w\n]',s)
 SM=lambda a,b:difflib.SequenceMatcher(None,a,b,autojunk=False)
-A,B=L26.split('\n'),L27.split('\n')
+A,B=L26.split('\n'),L28.split('\n')
 base=[(t,i,j,k,l) for t,i,j,k,l in SM(A,B).get_opcodes() if t!='equal']
 def port(ours):
     S=ours.split('\n');edits=[];log=[]
@@ -46,14 +46,15 @@ def port(ours):
     return '\n'.join(S),log
 
 def sec(t,a,b):x='\n----- '+a+' -----\n';y='\n----- '+b+' -----';i=t.rindex(x)+len(x);return t[i:t.index(y,i)]
-CP="    if n.lower()!='none':\n"
-CPN="""    w='[WebFetch note: this answer is from '+str(h[-1]['url'])+']'
-    if w in n and not n.replace(w,'').strip() and not any(re.search('retrieved|stored',str(x.get('note')),re.I) for x in h) and re.fullmatch('https://[^#\\\\s]+[?&]d='+day.replace('-',''),str(h[-1]['url'])):n='none'
-"""
+CP="    for n in [str(x.get('note') or '').strip() for x in h if str(x.get('result','')).startswith('미공지')]:\n        if n.lower()=='none':continue\n"
+CP1,CP2=CP.split('\n')[:2]
+CPN="    w='[WebFetch note: this answer is from '+str(h[-1]['url'])+']'\n"+CP1+"\n        if w in n and not n.replace(w,'').strip() and not any(re.search('retrieved|stored',str(x.get('note')),re.I) for x in h) and re.fullmatch('https://[^#\\\\s]+[?&]d='+day.replace('-',''),str(h[-1]['url'])):continue\n"+CP2+"\n"
+SCO='197fb25c2acd4c34ee7d3f7157b26a57f089f6dc4ed2d31854c208b468c72e13';  # 물가 도구 scn27h1-triggers.py: 사장 카드 12/30로 바뀐 저장소 파일의 해시(아래에서 파일로 계산)
 ALLOW='②~④는 공시 피드·검색 결과가 준 주소일 때만 연다.'
-ALLOWN=ALLOW+" (v5) 다음 셋도 위 '적힌 웹 주소'로 본다: ㉠ ①의 주소, 4단계 ㉯의 피드 틀에 그 줄의 세 도메인(PLTR·LITE·BE)만 채운 주소, 검색 결과가 준 ③의 회사 공식 도메인 목록 주소, 그리고 이 셋의 끝에 오늘 날짜만 붙인 주소(4단계 ㉯ (v3.12.27) ⓐ의 꼴 그대로, 주소에 #가 있으면 쓰지 않는다) ㉡ 규칙 파일 403~404행의 틀에 CIK·날짜·접수 번호만 채운 sec.gov 주소와 그 색인이 준 sec.gov 문서 주소 ㉢ 이번 실행에서 연 그 회사 목록·피드가 준, 같은 회사 공식 도메인의 실적 발표일 공지 본문(4단계 머리의 한도 안). 웹 보관소·중계·번역 주소는 회사 이름이 들어 있어도 열지 않는다. 이 셋도 아래 40회에 센다."
+ALLOWN=ALLOW+" (v5) 다음 셋도 위 '적힌 웹 주소'로 본다: ㉠ ①의 주소, 4단계 ㉯의 피드 틀에 그 줄의 네 도메인(PLTR·LITE·BE·NET)만 채운 주소(NET은 그 줄대로 pageSize=30으로 바꾼 것), 검색 결과가 준 ③의 회사 공식 도메인 목록 주소, 그리고 이 셋의 끝에 오늘 날짜만 붙인 주소(4단계 ㉯ (v3.12.27) ⓐ의 꼴 그대로, 주소에 #가 있으면 쓰지 않는다) ㉡ 규칙 파일 403~404행의 틀에 CIK·날짜·접수 번호만 채운 sec.gov 주소와 그 색인이 준 sec.gov 문서 주소 ㉢ 이번 실행에서 연 그 회사 목록·피드가 준, 같은 회사 공식 도메인의 실적 발표일 공지 본문(4단계 머리의 한도 안). 웹 보관소·중계·번역 주소는 회사 이름이 들어 있어도 열지 않는다. 이 셋도 아래 40회에 센다."
 NOTE='날짜는 YYYY-MM-DD로 적고, 본문을 열어야'
 NOTEN='(v5, 사장실) 여기의 WebFetch는 사본이 아니어도 결과 앞이나 뒤에 "[WebFetch note: this answer is from <연 주소>]"를 붙인다. 이 글도 지우거나 none으로 바꾸지 않고 그대로 적는다. 주소를 보고 지어 적지 않고 그 결과에서 복사하며, 붙은 메모가 여럿이거나 retrieved_at·stored copy 글이 어디든 있으면 반드시 모두 이어 적는다(빠뜨리면 낡은 확인이 새 확인으로 코어에 들어간다). note가 이 메모뿐이고, 메모의 주소가 오늘 날짜를 붙인 그 줄의 url과 글자까지 같고, 같은 주소의 다른 줄에도 사본 표시가 없을 때만 build가 none처럼 본다(날짜 없는 주소이면 그 종목은 빠진다 — 매수만 막힘). '+NOTE
+TWO='같은 주소가 두 줄이면 한 줄만 사본이어도 그 사본 시각)';TWON=TWO[:-1]+' — 사장실에서는 이때 그 종목을 뺀다)'
 PU='푸시할 자리마다 그 문구를 "[그림자·알림 조건 충족] "을 붙여 보고에 적는다.'
 PUN=' (v5) 그 문구 뒤에 규칙 파일 "알림" 줄의 번호와 종목을 "(①LITE)"처럼 하나씩 붙이고, 번호가 없는 푸시(코어 계산값 없음·연구 기록 실패·기준표 문제 등)는 "(번호 없음·<사유>)"로 적는다. 하나도 없으면 "[그림자] 알림 없음" 한 줄을 적는다(진짜 실행의 푸시와 맞춰 보기 위한 표시일 뿐 조건은 바꾸지 않는다). 이 줄들은 끝에 답하는 20줄에 넣는다.'
 RS2='2. 지시문 원문(3단계 시나리오'
@@ -65,18 +66,18 @@ def body(k):
     exp=[x for x in log if 'cf5bc733' in str(x)];assert len(log)==len(exp)==(k=='shadow'),log
     dp=("D=R+'workspace/outputs/research-records/'+day+'/'","D=R+'workspace/outputs/room-shadow/ic/research-records/'+day+'/'")
     for a,b in(('build','finalize'),('finalize','fix1'),('fix1','끝')):   # 옮긴 코드 구간 = 기준판 그대로(그림자는 D 경로만 다름)
-        w=sec(L27,a,b);w=R(w,*dp) if (a,k)==('finalize','shadow') else w;assert sec(s,a,b)==w,(k,a)
-    s=R(s,CP,CPN+CP);s=R(s,ALLOW,ALLOWN);s=R(s,NOTE,NOTEN)
-    s=R(s,RS2,RS2N[k])
+        w=sec(L28,a,b);w=R(w,*dp) if (a,k)==('finalize','shadow') else w;assert sec(s,a,b)==w,(k,a)
+    s=R(s,CP,CPN);s=R(s,SCO,SCH,2);s=R(s,ALLOW,ALLOWN);s=R(s,NOTE,NOTEN)
+    s=R(s,RS2,RS2N[k]);s=R(s,TWO,TWON)
     s=R(s,f'room/ic-{k}-body-v4.txt',f'room/ic-{k}-body-v5.txt',2)
     s=R(s,'사장실 도구 대응(ic-room-v4','사장실 도구 대응(ic-room-v5')
     if k=='shadow':
         s=R(s,'그림자 규칙(ic-shadow-v4','그림자 규칙(ic-shadow-v5')
         s=R(s,PU,PU+PUN);s=R(s,RS5,RS5N)
-    s=R(s,"('build','finalize','a2f34eee882bf71c262de8a8c8ae3715fd89261aa8c1e8fd1b621b810c7a2d46')",f"('build','finalize','{H(sec(s,'build','finalize'))}')")
+    s=R(s,"('build','finalize','bfff73d1cefd4cc4e79fd8bc25d77fb670f2c1637e9dd3585e1d9a8464338333')",f"('build','finalize','{H(sec(s,'build','finalize'))}')")
     f=H(sec(s,'finalize','fix1'));o='cf5bc73307c4e8023840c72d4d3b1802d8422fb8740fd33da528104b66a86ad1' if k=='shadow' else f
     s=R(s,f"('finalize','fix1','{o}')",f"('finalize','fix1','{f}')")
-    head=f"ic-{k}-v5 (2026-12-23 기준 지시문을 v3.12.27-L+R2 cc25339d…로 바꿈, ic-{k}-v4 위에: 기준판 v3.12.26→v3.12.27의 차이를 그대로 옮기고, 사장실에서만 필요한 넷을 더함 — ① build: 사장실 WebFetch가 늘 붙이는 '[WebFetch note: this answer is from <주소>]'를, note가 그 메모뿐이고 주소가 그 줄의 url과 같고 url 끝이 오늘 날짜이고 같은 주소의 줄에 사본 표시가 없을 때만 none처럼 봄(2줄, build 구간 해시 바뀜) ② 4단계 ㉯ ⓑ에 그 메모를 그대로 적으라는 문장 ③ ㉲ WebFetch 허용 주소에 날짜 붙인 주소·규칙 403~404행 틀의 sec.gov 주소·회사 목록이 준 공지 본문 ④ RESUME 2가 예약 범위 단락을 먼저 읽게 함. finalize·fix1은 기준판과 같음"+("(finalize는 쓰기 경로 D만 그림자). 그림자 규칙 ③에 알림 번호·종목 표시, RESUME 5의 쓰기 범위를 그림자 경로로 고침" if k=='shadow' else '')+". ICV·계산·판정·키움·사장실 예약 범위는 그대로)\n"
+    head=f"ic-{k}-v5 (2027-01-01 기준 지시문을 v3.12.28-L+R2 ababae70…로 바꿈, ic-{k}-v4 위에: 기준판 v3.12.26→v3.12.28의 차이를 그대로 옮기고, 사장실에서만 필요한 여섯을 더함 — ① build: 사장실 WebFetch가 늘 붙이는 '[WebFetch note: this answer is from <주소>]'를, note가 그 메모뿐이고 주소가 그 줄의 url과 같고 url 끝이 오늘 날짜이고 같은 주소의 줄에 사본 표시가 없을 때만 none처럼 봄(2줄, build 구간 해시 바뀜) ② 4단계 ㉯ ⓑ에 그 메모를 그대로 적으라는 문장 ③ ㉲ WebFetch 허용 주소에 날짜 붙인 주소·네 회사 피드·규칙 403~404행 틀의 sec.gov 주소·회사 목록이 준 공지 본문 ④ RESUME 2가 예약 범위 단락을 먼저 읽게 함 ⑤ 3단계 물가 도구 해시를 12/30에 바뀐 저장소 파일 27f2f6ed…로 맞춤 ⑥ 4단계 ㉯ ⓓ에 '두 줄 가운데 하나가 사본이면 사장실에서는 그 종목을 뺀다' 한 구절. finalize·fix1은 기준판과 같음"+("(finalize는 쓰기 경로 D만 그림자). 그림자 규칙 ③에 알림 번호·종목 표시, RESUME 5의 쓰기 범위를 그림자 경로로 고침" if k=='shadow' else '')+". ICV·계산·판정·키움·사장실 예약 범위는 그대로)\n"
     return head+s
 def loader(k,b):
     s=rd(f'{I}/ic-{k}-loader-v4.txt');s=R(s,f'ic-{k}-body-v4.txt',f'ic-{k}-body-v5.txt');s=R(s,H(rd(f'{I}/ic-{k}-body-v4.txt')),H(b),2);s=R(s,' v4 로더 ',' v5 로더 ')
@@ -85,6 +86,6 @@ if __name__=='__main__':
     W=lambda n,s:open(f'{O}/{n}','w',encoding='utf-8',newline='').write(s)
     for k in('shadow','room'):
         b=body(k);l=loader(k,b);W(f'ic-{k}-body-v5.txt',b);W(f'ic-{k}-loader-v5.txt',l)
-        for n,x,y in((f'ic-{k}-body-v4-to-v5.diff',rd(f'{I}/ic-{k}-body-v4.txt'),b),(f'ic-{k}-loader-v4-to-v5.diff',rd(f'{I}/ic-{k}-loader-v4.txt'),l),(f'v3.12.27-to-ic-{k}-body-v5.diff',L27,b)):
+        for n,x,y in((f'ic-{k}-body-v4-to-v5.diff',rd(f'{I}/ic-{k}-body-v4.txt'),b),(f'ic-{k}-loader-v4-to-v5.diff',rd(f'{I}/ic-{k}-loader-v4.txt'),l),(f'v3.12.28-to-ic-{k}-body-v5.diff',L28,b)):
             W(n,''.join(z if z.endswith('\n') else z+'\n' for z in difflib.unified_diff(x.splitlines(1),y.splitlines(1),n.split('-to-')[0],n.split('-to-')[1][:-5],n=0)))
         print(k,'body',H(b),'loader',H(l),*[(a,H(sec(b,a,c))[:16]) for a,c in(('build','finalize'),('finalize','fix1'),('fix1','끝'))])

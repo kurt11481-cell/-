@@ -56,8 +56,12 @@ seen=set()
 for x in lines:
     k=json.dumps(x,sort_keys=True,ensure_ascii=False)
     if k in seen:continue
-    seen.add(k);h=[r for _,u,r in wf if u==x.get('url')];nt=[' '.join(re.findall(r'\[WebFetch note:[^\]]*\]|\(stored copy\)[^\n]{0,40}',r)) or 'none' for r in h];cl=lambda z:re.sub(r'\s+','',str(z))
+    seen.add(k);h=[r for _,u,r in wf if u==x.get('url')];nt=[' '.join(re.findall(r'\[WebFetch note:[^\]]*\]|\(stored copy\)[^\n]{0,40}|retrieved_at[^\n\]]{0,60}|stored copy|Already fetched[^\n]{0,40}',r)) or 'none' for r in h];cl=lambda z:re.sub(r'\s+','',str(z))
     print('EO대조',x.get('symbol'),'열지 않은 주소' if not h else '메모 같음' if any(cl(x.get('note'))==cl(z) for z in nt) else '메모 다름 '+str(nt)[:300],'|',x.get('url'),x.get('result'),x.get('opened_at'))
+cu=collections.Counter(u for _,u,_ in wf if re.search('PressRelease|press|/news',str(u)));lu=collections.Counter(json.loads(k).get('url') for k in seen)
+for u in cu:
+    if cu[u]!=lu[u]:print('EO줄수 다름 — 사람 확인','WebFetch',cu[u],'/ 연 기록',lu[u],u)
+print('사본 표시 온 WebFetch',sum(bool(re.search(r'retrieved_at|stored copy',r)) for _,_,r in wf),'· 이미 열었다는 안내만 온 것',sum('Already fetched' in r for _,_,r in wf),'/ 모두',len(wf))
 if E:
     ts=sorted(v[0] for v in E.values());print('시간(UTC)',ts[0],'~',ts[-1],'분',round((__import__('datetime').datetime.fromisoformat(ts[-1].replace('Z','+00:00'))-__import__('datetime').datetime.fromisoformat(ts[0].replace('Z','+00:00'))).total_seconds()/60,1))
 eo=len({json.dumps(x,sort_keys=True,ensure_ascii=False) for x in lines});why=[]
