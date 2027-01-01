@@ -1,0 +1,521 @@
+diff --git a/docs/claude/t2rc-check-run.ps1 b/docs/claude/t2rc-check-run.ps1
+index eda8a7b..06d4439 100644
+--- a/docs/claude/t2rc-check-run.ps1
++++ b/docs/claude/t2rc-check-run.ps1
+@@ -13,7 +13,7 @@ param(
+ # (LF-normalized) and the result says ORACLE_SHA_MISMATCH (a calculator change needs a new pin and Judge confirmation, prereg C1).
+ # No retry. Exit code = calculator exit code (0 MATCH or NOT_CHECKED, 2 MISMATCH, 1 error); 3 = runner cannot start.
+ 
+-$ExpectedOracleSha256 = "c29aed51f8248814b73b91933725d661a9390a6569e555fbb9a6ce4e902387e4"
++$ExpectedOracleSha256 = "6a39374b960b0ecdaae39231fed29364858b9f88eb9bf29f05c6d9046a7779af"
+ 
+ $ErrorActionPreference = "Stop"
+ if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {
+diff --git a/docs/claude/t2rc-oracle.py b/docs/claude/t2rc-oracle.py
+index c0bb052..59bcd33 100644
+--- a/docs/claude/t2rc-oracle.py
++++ b/docs/claude/t2rc-oracle.py
+@@ -2086,19 +2086,9 @@ def slot_now(env, fence):
+             known = False
+         else:
+             used += round(w[sym], 6)
+-    stop = None
+-    for p in sorted(glob.glob(os.path.join(env["repo"], "workspace/outputs/auto-core", "20??-??-??", "decision.json")), reverse=True):
+-        if os.path.basename(os.path.dirname(p)) >= env["day"]:
+-            continue
+-        try:
+-            cell = load_json(p).get("entry")
+-        except Exception:
+-            continue
+-        if cell is None:
+-            continue
+-        stop = cell["stopped_on"] if isinstance(cell, dict) and "stopped_on" in cell else "?"
+-        stop = stop if stop is None or real_day(stop) else env["day"]      # unreadable: a stop may be lost, so it counts as one
+-        break
++    saved = [os.path.basename(os.path.dirname(p)) for p in glob.glob(os.path.join(env["repo"], "workspace/outputs/auto-core", "20??-??-??", "entry-stop.json"))]
++    stop = max([d for d in saved if d < env["day"]], default=None)         # the folder's name is the stop day
++    env["stop_saved"] = env["day"] in saved
+     if names and worst >= fence["slot_stop"]:
+         stop = env["day"]
+     return names, (round(used, 6) if known else None), stop
+@@ -2292,7 +2282,8 @@ def entry_compare(env):
+               "room": (core or {}).get("room")}
+     same = core is not None and all(view[k] == theirs[k] for k in ("state", "pick", "names", "stopped_on")) and abs(view["room"] - (theirs["room"] or 0.0)) < 1e-6
+     unknown = str(mine["problem"] or "").startswith("UNKNOWN_PART")
+-    return {"match": same and not unknown, "oracle": view, "core": theirs, "problem": mine["problem"], "why": mine["why"]}
++    lost = mine["stop"] == env["day"] and not env["stop_saved"]            # found today, but no file will carry it
++    return {"match": same and not unknown and not lost, "oracle": view, "core": theirs, "problem": mine["problem"], "why": mine["why"]}
+ 
+ 
+ def engine_suppressed(dec):
+diff --git a/manage-us-stock-strategy/references/auto-core-decision.md b/manage-us-stock-strategy/references/auto-core-decision.md
+index 929a072..f93f44d 100644
+--- a/manage-us-stock-strategy/references/auto-core-decision.md
++++ b/manage-us-stock-strategy/references/auto-core-decision.md
+@@ -156,7 +156,7 @@ journal block, dirty paths, research wait, the S7 review file and id, ticket iss
+   redeployment candidate either (a TRIM with a size stays one).
+ - First-buy slot (entry-slot, `auto_core_entry.py`, parts in `auto_core_entry_parts.py`): the policy section
+   `portfolio_exposure_policy.entry_rules` (absent or state `off` = nothing below runs; `record` = only the decision's
+-  `entry` cell is written; `on` = it opens and sizes). Its lane is the first buy of a new 1x stock whose root is not held:
++  `entry` cell and, on a stop, `entry-stop.json` are written; `on` = it opens and sizes). Its lane is the first buy of a new 1x stock whose root is not held:
+   there the module's gate and trigger stand for requirement (5) and for the new evidence, requirements (1)-(4), the
+   product, the card, cash and S7 stay, one symbol a day is picked, and the ticket is issued again until its first fill.
+   A 1x stock here is every stock or sector ETF without leverage, the four index products (SOXL, TQQQ, DRAM, QQQ) apart.
+@@ -166,8 +166,11 @@ journal block, dirty paths, research wait, the S7 review file and id, ticket iss
+   `slot_stop` below its peak stops every buy of a new 1x stock until the sheet's `resume_after` names that day; so do a
+   passed `review_by` and the index engine's start record (room 0). A damaged sheet, a broken part or missing data closes
+   the buys of new stocks and of the slot's own stocks and still records a stop reached that day (`stopped_on`).
+-  A later run of the same day that ends early keeps the cell of the earlier one. Sells, the other adds and leveraged products never read the
+-  module. To stop buying while slot stocks are held, set `review_by` to a past day: state `off` gives those stocks back
++  A stop found is saved at once as `<run day>/entry-stop.json`; the newest such folder up to the run day is the stop day,
++  whatever the file holds and whatever became of that run or of a `decision.json`. No run replaces or removes it.
++  One that cannot be saved (`STOP_NOT_SAVED`) never stops the run: it is said, tried again where the run ends, and the check
++  asks for the file. Sells,
++  the other adds and leveraged products never read the module. To stop buying while slot stocks are held, set `review_by` to a past day: state `off` gives those stocks back
+   to the present path, which may add to them. The cell holds every input, so another rule can be
+   tried on a recorded day (`auto_core_entry_try.py`).
+ - G0 all previous tickets classified and no open order; G1 data (T1 reconcile OK, state = broker snapshot,
+diff --git a/manage-us-stock-strategy/scripts/auto_core_decide.py b/manage-us-stock-strategy/scripts/auto_core_decide.py
+index 68383e2..a8bf696 100644
+--- a/manage-us-stock-strategy/scripts/auto_core_decide.py
++++ b/manage-us-stock-strategy/scripts/auto_core_decide.py
+@@ -64,6 +64,7 @@ DECISION_FILE = "decision.json"
+ LATEST_DECISION_FILE = "LATEST_DECISION.json"
+ COMPARE_FILE = "compare.json"
+ RERUN_PREFIX = "decision.rerun-"
++ENTRY_STOP_FILE = "entry-stop.json"  # entry-slot
+ S7_FOLDER = "s7"
+ SCHEMA_VERSION = "auto-core-decision-1.0"
+ CLOSES_ROOT = REPO_ROOT / "workspace/outputs/regular-session-closes"
+@@ -148,12 +149,25 @@ def known_before(previous_all: list[tuple[str, dict[str, Any] | None]], output_d
+     return {"facts_seen": sorted(seen), "alert_states": states[-1] if states else {}}
+ 
+ 
+-def _earlier_today(output_directory: Path) -> dict[str, Any] | None:
++def last_entry_stop(output_root: Path, day: str) -> str | None:
++    """entry-slot: the newest day up to this one whose folder holds ENTRY_STOP_FILE. The file itself is the stop (what is in
++    it is not read) and no run replaces or removes it, so a stop outlives every way a run ends and every decision.json."""
++    return max((path.parent.name for path in Path(output_root).glob(f"*/{ENTRY_STOP_FILE}")
++                if DAY_FOLDER.fullmatch(path.parent.name) and path.parent.name <= day), default=None)
++
++
++def save_entry_stop(entry_carry: dict[str, Any], day: str) -> None:
++    """entry-slot: the stop this run found goes on file at once, and again where the run ends. A refusal never stops the run
++    (the sells would be lost with it): the day is shut by its own cell, and the alert and the check say the file is missing."""
++    cell = entry_carry["cell"]
++    if cell is None or cell["stopped_on"] != day:
++        return
+     try:
+-        item = load_json(Path(output_directory) / DECISION_FILE)
+-    except (OSError, ValueError):
+-        return None
+-    return item if isinstance(item, dict) else None
++        if not entry_carry["stop_file"].exists():
++            write_json(entry_carry["stop_file"], {"stopped_on": day})
++    except OSError:
++        if "STOP_NOT_SAVED" not in cell["problems"]:
++            cell["problems"].append("STOP_NOT_SAVED")
+ 
+ 
+ def ledger_carry(previous_all: list[tuple[str, dict[str, Any] | None]]) -> dict[str, Any]:
+@@ -472,7 +486,7 @@ def alert_candidates(*, decision: dict[str, Any], previous: dict[str, Any] | Non
+             states[f"10:{symbol}"] = "review"
+             lines.append((f"10:{symbol}", f"\uce74\ub4dc \uc5c6\uc74c {symbol} \u2014 \uacf5\ud1b5 \uaddc\uce59\ub9cc\uc73c\ub85c \uc810\uac80 \uc911", True))
+     entry = decision.get("entry") or {}
+-    if entry and entry["problems"] and (entry["state"] == "on" or entry["status"] != "OK"):
++    if entry and entry["problems"] and (entry["state"] == "on" or entry["status"] != "OK" or "STOP_NOT_SAVED" in entry["problems"]):
+         # entry-slot: "new-stock slot check needed (why, slot n%) - new-stock buys closed / on the
+         # present path only (a holding without a root, and room for one order) / record only, no order changes"
+         states["ENTRY_SLOT"] = ",".join(entry["problems"])
+@@ -593,14 +607,7 @@ def decide(*, output_root: Path = AUTO_OUTPUT_ROOT, config_path: Path = core.CON
+                           if run_day >= oldest and item is not None and item.get("growth_engine") is not None), None),
+         "cell": None, "resolve": resolve_session}
+     carry["known"] = known_before(previous_all, output_directory)
+-    # entry-slot: an earlier run of the same day counts too, since this run may replace its file (_settle keeps its cell).
+-    today = _earlier_today(output_directory)
+-    # The later stop day of the two counts. A kept cell that cannot be read becomes a shut one, never a failed run.
+-    stops = [found for found in (auto_core_entry.stopped_before(rows, day) for rows in (previous_all, [(day, today)])) if found]
+-    before, kept = max(stops, key=lambda item: item["stopped_on"] or "", default=None), (today or {}).get("entry")
+-    if kept is not None and validate_instance({**_empty_decision(day, now), "entry": kept}, DECISION_SCHEMA):
+-        kept = auto_core_entry.cell("on", "KEPT_CELL_UNREADABLE", 0.0, None, None, ["KEPT_CELL_UNREADABLE"], {"names": [], **before})
+-    carry["entry"] = {"before": before, "kept": kept and {**kept, "stopped_on": before["stopped_on"]}, "cell": None}
++    carry["entry"] = {"before": None, "cell": None, "stop_file": output_directory / ENTRY_STOP_FILE}  # entry-slot
+     try:
+         # 1 configuration, kill switch, provenance, profile alias.
+         config, config_reasons = core.load_config(config_path)
+@@ -912,6 +919,8 @@ def _run(*, decision: dict[str, Any], config: dict[str, Any], mode: str, provena
+                                            "evaluation_session": run["review"].get("evaluation_session")}
+         return run["review"]
+ 
++    # entry-slot: read here, after the waits of this run, so that a stop saved meanwhile by another run counts.
++    carry["entry"]["before"] = {"stopped_on": last_entry_stop(output_root, day)}
+     session = evaluate_session(
+         day=day, mode=mode, issued_at=now.astimezone(KST).strftime("%Y-%m-%d %H:%M KST"), calendar=calendar,
+         evaluation_session=evaluation_session, bars=bars, holdings=holdings, cash=cash, deposit=total_cash,
+@@ -989,6 +998,7 @@ def _run(*, decision: dict[str, Any], config: dict[str, Any], mode: str, provena
+                     and entry.get("evaluation_session") == evaluation_session
+                     and (entry.get("payload") or {}).get("run_day_kst") == day]
+         if recorded:
++            save_entry_stop(carry["entry"], day)  # entry-slot: these two ways out do not pass _finish
+             decision["journal"].update(decision_sha256=decision_sha, already_recorded=recorded[-1].get("review_id"))
+             if recorded[-1].get("review_id") == decision_sha:
+                 return decision  # the same decision: nothing is written and that day's decision.json stays
+@@ -1271,7 +1281,8 @@ def evaluate_session(*, day: str, mode: str, issued_at: str, calendar: dict[str,
+     engine (engine-3x): decide's engine_policy result with carry ({previous, cell}); the day's growth_engine cell is
+     left in carry["cell"], so it survives a later failure of the run. While the cell says suppress_new_buys, every buy
+     is blocked through input_block (ENGINE_PAUSE), never a sell gate. None (the replay, the default) = as before.
+-    entry_carry (entry-slot): {before: the slot of the newest earlier entry cell, cell: this run's cell is left here}.
++    entry_carry (entry-slot): {before: the saved stop day (last_entry_stop), cell: this run's cell is left here,
++    stop_file: a stop found today is saved here at once}.
+     Without the policy section entry_rules, or in state off, nothing below differs. State record only writes the cell;
+     state on lets it open and size the first buys of new 1x stocks (ctx["entry"]), never a sell, an add or a leveraged buy.
+     """
+@@ -1547,6 +1558,7 @@ def evaluate_session(*, day: str, mode: str, issued_at: str, calendar: dict[str,
+             ctx["input_block"].append(ENGINE_PAUSE)
+     if entry_state != "off":
+         entry_carry["cell"] = entry_cell()
++        save_entry_stop(entry_carry, day)  # before anything else of this run can fail or be set aside
+         if entry_state == "on":
+             ctx["entry"] = entry_view(entry_carry["cell"])
+     if hold_range:
+@@ -1667,10 +1679,8 @@ def _settle(decision: dict[str, Any], carry: dict[str, Any]) -> None:
+                         attributed_orders=[dict(entry) for entry in carry["attributed_orders"]],
+                         open_tickets=[dict(ticket) for ticket in carry["open_tickets"]])
+         _engine_carry(decision, carry["engine"])
+-        # entry-slot: a stop found by a run that failed later, or by an earlier run of this day, is not lost.
+-        cell = carry["entry"]["cell"] if carry["entry"]["cell"] is not None else carry["entry"]["kept"]
+-        if cell is not None:
+-            decision["entry"] = cell
++        if carry["entry"]["cell"] is not None:  # entry-slot
++            decision["entry"] = carry["entry"]["cell"]
+         # exit-buy: nothing was judged, so the next run compares with what was known before this one.
+         decision["facts_seen"] = list(carry["known"]["facts_seen"])
+         decision["alert_states"] = decision["alert_states"] or dict(carry["known"]["alert_states"])
+@@ -1691,6 +1701,7 @@ def _settle(decision: dict[str, Any], carry: dict[str, Any]) -> None:
+ 
+ def _finish(decision: dict[str, Any], output_root: Path, output_directory: Path, carry: dict[str, Any],
+             compare_document: dict[str, Any] | None = None) -> dict[str, Any]:
++    save_entry_stop(carry["entry"], decision["run_day_kst"])  # entry-slot: once more where the run ends
+     _settle(decision, carry)
+     errors = validate_instance(decision, DECISION_SCHEMA)
+     if errors:
+diff --git a/manage-us-stock-strategy/scripts/auto_core_entry.py b/manage-us-stock-strategy/scripts/auto_core_entry.py
+index 2b20107..346d22a 100644
+--- a/manage-us-stock-strategy/scripts/auto_core_entry.py
++++ b/manage-us-stock-strategy/scripts/auto_core_entry.py
+@@ -223,15 +223,3 @@ def overlap_of(symbol: str, series: dict[str, dict[str, Any] | None], weights: d
+     top = math.fsum((a - mean_m) * (b - mean_r) for a, b in zip(mine, rest))
+     low = math.sqrt(math.fsum((a - mean_m) ** 2 for a in mine) * math.fsum((b - mean_r) ** 2 for b in rest))
+     return round(top / low, 6) if low > 0 else None
+-
+-
+-def stopped_before(previous_all: list[tuple[str, Any]], run_day: str) -> dict[str, Any] | None:
+-    """{stopped_on} of the newest earlier decision that has an entry cell, however old and also of a damaged day. A cell
+-    that cannot be read may have held a stop day, so it counts as one of today (only the sheet reopens it)."""
+-    for _day_name, item in reversed(previous_all):
+-        found = item.get("entry") if isinstance(item, dict) else None
+-        if found is None:
+-            continue
+-        stop = found.get("stopped_on", "") if isinstance(found, dict) else ""
+-        return {"stopped_on": stop if stop is None or _day(stop) else run_day}
+-    return None
+diff --git a/manage-us-stock-strategy/tests/test_auto_core_entry.py b/manage-us-stock-strategy/tests/test_auto_core_entry.py
+index c1c5ca4..b54d29e 100644
+--- a/manage-us-stock-strategy/tests/test_auto_core_entry.py
++++ b/manage-us-stock-strategy/tests/test_auto_core_entry.py
+@@ -27,6 +27,7 @@ import auto_core_entry_try as entry_try  # noqa: E402
+ chains, tk, helpers = one_buy.chains, one_buy.tk, one_buy.helpers
+ buys, verdict = one_buy.buys, one_buy.verdict
+ decide_module = chains.decide_module
++STOP = decide_module.ENTRY_STOP_FILE
+ BOOK = {"schema": "entry-rules-1.0", "state": "on",
+         "fence": {"slot_total": 0.05, "slot_stop": 0.2, "review_by": "2027-07-20", "resume_after": None, "slot_since": "2026-10-01"},
+         "roots": {"SOXL": "ai_infra", "DELL": "security", "MU": "software", "PWR": "power"},
+@@ -92,9 +93,20 @@ class EntryCase(one_buy.OneBuyCase):
+ 
+     def fresh(self, env):
+         (env.day_dir / "decision.json").unlink()
++        (env.day_dir / STOP).unlink(missing_ok=True)
+         shutil.rmtree(env.day_dir / "s7")
+         write_json(env.journal, EMPTY_JOURNAL)
+ 
++    @staticmethod
++    def stop_on(env, day, text="{}"):
++        (env.output / day).mkdir(exist_ok=True)
++        (env.output / day / STOP).write_text(text, encoding="utf-8")
++
++    def refused(self, env):
++        """A run that gives no whole decision (HOLD, FAIL or set aside)."""
++        with self.assertRaises(AssertionError):
++            self.decide(env)
++
+     def both(self, env, expected, want="MATCH"):
+         """decide, then the check: the buys and the verdict."""
+         decision = self.decide(env)
+@@ -286,10 +298,8 @@ class SlotTests(EntryCase):
+         first = self.decide(env)
+         self.day_after(env, first)
+         path = env.output / one_buy.PREVIOUS_RUN / "decision.json"
+-        record = load_json(path)
+-        record["entry"]["stopped_on"] = "2026-10-08"
+-        record["blocked"] = []
+-        write_json(path, record)
++        write_json(path, {**load_json(path), "blocked": []})
++        self.stop_on(env, "2026-10-08")
+         decision, _ = self.both(env, [])
+         self.assertEqual(decision["entry"]["problems"], ["SLOT_STOPPED"])
+         self.assertTrue(any(a["code"] == "ENTRY_SLOT" for a in decision["alerts"]))
+@@ -342,80 +352,147 @@ class SlotTests(EntryCase):
+         failed = load_json(env.day_dir / "decision.json")
+         self.assertNotEqual(failed["status"], "OK")
+         self.assertEqual(failed["entry"]["inputs"]["account"]["slot"]["names"], ["DELL"])
+-        self.assertEqual(entry.stopped_before([("d", failed), ("e", None), ("f", {"status": "HOLD"})], RUN_DAY),
+-                         {"stopped_on": failed["entry"]["stopped_on"]})
+ 
++    FALL = {"slot_since": "2026-01-01", "slot_stop": 0.001}
+ 
+-    def test_e37_an_earlier_run_of_the_day_is_not_lost_with_its_file(self):
+-        env = self.world_of(book(fence={"slot_since": "2026-01-01", "slot_stop": 0.001}), "DELL", "MU",
+-                            closes={"DELL": (0.97,)}, holdings=self.HELD)
++    def stopped_world(self, sheet):
++        return self.world_of(sheet, "DELL", "MU", closes={"DELL": (0.97,)}, holdings=self.HELD)
++
++    def test_e37_no_later_run_of_the_day_takes_the_stop_away(self):
++        env = self.stopped_world(book(fence=self.FALL))
+         path, config = env.day_dir / "decision.json", load_json(env.config)
+-        first = self.decide(env)
+-        self.assertEqual(first["entry"]["stopped_on"], RUN_DAY)
+-        t1 = next(p for p in env.day_dir.glob("*.json") if p.name == decide_module.T1_RESULT_FILE)
++        self.assertEqual(self.decide(env)["entry"]["stopped_on"], RUN_DAY)
++        t1 = env.day_dir / decide_module.T1_RESULT_FILE
+         good = load_json(t1)
+         for name, kill, result in (("switch", True, good), ("account check", False, {**good, "status": "FAIL"})):
+             with self.subTest(name):
+-                write_json(path, json.loads(json.dumps(first, default=str)))
+                 write_json(env.config, {**config, "kill_switch": kill})
+                 write_json(t1, result)
+                 for _ in range(2):                                          # and a third run
+-                    with self.assertRaises(AssertionError):
+-                        self.decide(env)
++                    self.refused(env)
+                     record = load_json(path)
+-                    self.assertEqual((record["status"], record["tickets"], record["entry"]["stopped_on"]), ("HOLD", [], RUN_DAY))
+-                self.assertEqual(entry.stopped_before([(RUN_DAY, record)], "2026-12-31"), {"stopped_on": RUN_DAY})
++                    self.assertEqual((record["status"], record["tickets"], "entry" in record), ("HOLD", [], False))
++                    self.assertEqual(decide_module.last_entry_stop(env.output, "2026-12-31"), RUN_DAY)
+         write_json(env.config, config)
+         write_json(t1, good)
+         self.fresh(env)
+-        write_json(path, {**record, "entry": {**record["entry"], "stopped_on": RUN_DAY}})
+-        self.put(env, book(fence={"slot_since": "2026-01-01"}))             # a whole later run without the fall: the stop stays
+-        decision = self.decide(env)
++        self.stop_on(env, RUN_DAY)
++        for sheet in (None, book(fence={"slot_since": "2026-01-01"})):      # a whole later run: off, then without the fall
++            self.put(env, sheet)
++            write_json(env.journal, EMPTY_JOURNAL)
++            decision = self.decide(env)
+         self.assertEqual((decision["entry"]["stopped_on"], decision["entry"]["room"], buys(decision)), (RUN_DAY, 0.0, []))
+-        path.unlink()
+-        write_json(env.config, {**config, "kill_switch": True})
+-        with self.assertRaises(AssertionError):
+-            self.decide(env)
+-        self.assertNotIn("entry", load_json(path))                         # nothing earlier that day: nothing added
+-
+-    def held_run(self, env):
+-        """A run that ends early (the kill switch), then the switch back: its record."""
+-        config = load_json(env.config)
+-        write_json(env.config, {**config, "kill_switch": True})
+-        with self.assertRaises(AssertionError):
+-            self.decide(env)
+-        write_json(env.config, config)
+-        return load_json(env.day_dir / "decision.json")
+ 
+-    def test_e41_the_later_stop_day_counts_whichever_record_holds_it(self):
++    def test_e41_the_newest_stop_day_up_to_the_run_day_counts(self):
+         env = self.world_of(book())
+-        first = self.decide(env)
+-        self.day_after(env, first)
+-        self.facts(env, ("DELL", "MU"))
+-        older, path = env.output / one_buy.PREVIOUS_RUN / "decision.json", env.day_dir / "decision.json"
+-        write_json(older, {**load_json(older), "entry": {**first["entry"], "stopped_on": "2026-10-08"}, "blocked": [], "facts_seen": []})
+-        for stop, expected in ((None, "2026-10-08"), ("2026-10-07", "2026-10-08"), (RUN_DAY, RUN_DAY)):
+-            with self.subTest(stop=stop):           # an earlier run of today that had not seen the older record
+-                write_json(path, {**json.loads(json.dumps(first, default=str)), "entry": {**first["entry"], "stopped_on": stop}})
+-                self.assertEqual(self.held_run(env)["entry"], {**first["entry"], "stopped_on": expected})
+-                write_json(path, {**load_json(path), "entry": {**first["entry"], "stopped_on": stop}})
+-                decision = self.decide(env)
+-                self.assertEqual((decision["entry"]["stopped_on"], decision["entry"]["problems"], buys(decision)), (expected, ["SLOT_STOPPED"], []))
++        for day, expected in (("2026-10-06", "2026-10-06"), ("2026-10-08", "2026-10-08"), ("2026-10-07", "2026-10-08"),
++                              ("2026-12-30", "2026-10-08"), ("2026-10-08-copy", "2026-10-08")):           # a later day and another folder do not
++            self.stop_on(env, day)
++            with self.subTest(day=day):
++                decision, _ = self.both(env, [])
++                self.assertEqual((decision["entry"]["stopped_on"], decision["entry"]["problems"]), (expected, ["SLOT_STOPPED"]))
+                 self.fresh(env)
+ 
+-    def test_e42_a_kept_cell_that_cannot_be_read_never_fails_a_hold(self):
+-        for sheet in (None, book()):
+-            env = self.world_of(sheet)
+-            first, path = self.decide(env), env.day_dir / "decision.json"
+-            good = first.get("entry") or {"state": "off", "names": []}
+-            for cell, stop in (("x", RUN_DAY), ([1], RUN_DAY), ({**good, "room": "soon", "stopped_on": "2026-10-08"}, "2026-10-08"),
+-                               ({**good, "extra": 1, "stopped_on": None}, None)):
+-                with self.subTest(sheet=sheet is not None, cell=cell):
+-                    write_json(path, {**json.loads(json.dumps(first, default=str)), "entry": cell})
+-                    record = self.held_run(env)
+-                    self.assertEqual((record["status"], record["reasons"], record["alerts"]), ("HOLD", ["KILL_SWITCH_ON"], []))
+-                    self.assertEqual((record["entry"]["status"], record["entry"]["room"], record["entry"]["stopped_on"]),
+-                                     ("KEPT_CELL_UNREADABLE", 0.0, stop))
++    def test_e44_a_run_without_a_new_session_keeps_the_stop(self):
++        stop = book(fence=self.FALL)
++        for sheet in (stop, {**stop, "state": "record"}, None):
++            with self.subTest(sheet=sheet and sheet["state"]):
++                env = self.stopped_world(None)
++                older = env.output / one_buy.PREVIOUS_RUN / "decision.json"
++                record = json.loads(json.dumps(self.decide(env), default=str))
++                self.assertFalse((env.day_dir / STOP).exists())                      # off: no file
++                self.fresh(env)
++                self.put(env, sheet)
++                older.parent.mkdir(exist_ok=True)
++                older.write_text("{", encoding="utf-8")                              # a holiday morning, the older file is damaged
++                self.refused(env)
++                write_json(older, {**record, "run_day_kst": one_buy.PREVIOUS_RUN})   # repaired, then run again
++                again = self.decide(env)
++                self.assertEqual((again["no_new_session"], again["tickets"], "entry" in again), (True, [], False))
++                self.assertEqual(decide_module.last_entry_stop(env.output, "2026-12-31"), sheet and RUN_DAY)
++
++    def test_e45_a_stop_outlives_every_end_of_the_run_that_found_it(self):
++        def killed(*args, **kwargs):
++            raise SystemExit
++        for name, state, target, effect in (("plan", "on", (decide_module.tickets_module, "plan"), RuntimeError("x")),
++                                            ("after the journal", "on", (decide_module, "_finish"), killed),
++                                            ("after the journal", "record", (decide_module, "_finish"), killed)):
++            with self.subTest(name, state=state):
++                env = self.stopped_world(book(state, fence=self.FALL))
++                with mock.patch.object(*target, side_effect=effect), self.assertRaises((AssertionError, SystemExit)):
++                    self.decide(env)
++                self.assertEqual(decide_module.last_entry_stop(env.output, RUN_DAY), RUN_DAY)
++        env = self.stopped_world(book(fence={"slot_since": "2026-01-01"}))
++        calm = self.decide(env)
++        kept = (env.day_dir / "decision.json").read_bytes()
++        self.assertIsNone(calm["entry"]["stopped_on"])
++        self.put(env, book(fence=self.FALL))                                 # run again with another result: set aside, yet the stop counts
++        self.refused(env)
++        self.assertEqual(len(list(env.day_dir.glob(decide_module.RERUN_PREFIX + "*"))), 1)
++        self.assertEqual((env.day_dir / "decision.json").read_bytes(), kept)
++        self.assertEqual(decide_module.last_entry_stop(env.output, RUN_DAY), RUN_DAY)
++
++    def test_e46_a_stop_that_cannot_be_saved_keeps_the_sells_and_is_said_and_tried_again(self):
++        real = decide_module.write_json
++
++        def locked(refusals):
++            left = [PermissionError("x")] * refusals
++
++            def write(path, value):
++                if Path(path).name == STOP and left:
++                    raise left.pop()
++                real(path, value)
++            return mock.patch.object(decide_module, "write_json", side_effect=write)
++        for state in ("on", "record"):
++            env = self.stopped_world(book(state, fence=self.FALL))
++            whole = self.decide(env)
++            for refusals, saved, want in ((1, RUN_DAY, "MATCH"), (9, None, "MISMATCH")):    # the end of the run tries once more
++                with self.subTest(state=state, refusals=refusals):
++                    self.fresh(env)
++                    with locked(refusals):
++                        decision = self.decide(env)
++                    self.assertEqual([(t["side"], t["ticker"], t["qty"]) for t in decision["tickets"]],
++                                     [(t["side"], t["ticker"], t["qty"]) for t in whole["tickets"]])
++                    self.assertIn("sell", [t["side"] for t in decision["tickets"]])
++                    self.assertEqual((decision["entry"]["stopped_on"], decision["entry"]["problems"][-1]), (RUN_DAY, "STOP_NOT_SAVED"))
++                    self.assertTrue(any("STOP_NOT_SAVED" in alert["line"] for alert in decision["alerts"] if alert["code"] == "ENTRY_SLOT"))
++                    self.assertEqual(decide_module.last_entry_stop(env.output, RUN_DAY), saved)
++                    self.assertEqual(self.check(env)["verdict"], want)
++            self.refused(env)                                                # the day runs again: set aside, and the stop is on file
++            self.assertEqual(decide_module.last_entry_stop(env.output, RUN_DAY), RUN_DAY)
++        env = self.stopped_world(book(fence={"slot_since": "2026-01-01"}))   # found by a run that is set aside, refused once
++        self.decide(env)
++        self.put(env, book(fence=self.FALL))
++        with locked(1):
++            self.refused(env)
++        self.assertEqual(decide_module.last_entry_stop(env.output, RUN_DAY), RUN_DAY)
++
++    def test_e47_a_stop_saved_by_another_run_meanwhile_counts(self):
++        env = self.world_of(book())
++        real = decide_module.inputs.card_check
++
++        def meanwhile(*args, **kwargs):
++            self.stop_on(env, RUN_DAY)
++            return real(*args, **kwargs)
++        with mock.patch.object(decide_module.inputs, "card_check", side_effect=meanwhile):
++            decision = self.decide(env)
++        self.assertEqual((buys(decision), decision["entry"]["stopped_on"]), ([], RUN_DAY))
++
++    def test_e48_the_damaged_days_stop_is_saved_too_and_the_check_counts_the_day_itself(self):
++        env = self.stopped_world(book(fence={"slot_since": "2026-01-01"}))
++        self.decide(env)
++        self.put(env, {**book(fence=self.FALL), "extra": 1})                 # a damaged sheet, and the run is set aside
++        self.refused(env)
++        self.assertEqual(decide_module.last_entry_stop(env.output, RUN_DAY), RUN_DAY)
++        self.fresh(env)
++        self.put(env, book(fence={"slot_since": "2026-01-01"}))
++        self.stop_on(env, RUN_DAY)                                           # a stop of today that the day's closes do not show
++        self.assertEqual(self.decide(env)["entry"]["stopped_on"], RUN_DAY)
++        self.assertFalse(self.check(env)["entry"]["match"])
++        env = self.stopped_world(book("record", fence=self.FALL))            # record only: the missing file is asked for too
++        self.decide(env)
++        (env.day_dir / STOP).unlink()
++        self.assertFalse(self.check(env)["entry"]["match"])
+ 
+ 
+ class SlotOnBadDaysTests(EntryCase):
+@@ -449,28 +526,28 @@ class SlotOnBadDaysTests(EntryCase):
+         self.day_after(env, self.decide(env))
+         self.facts(env, ("DELL", "MU"))
+         path = env.output / one_buy.PREVIOUS_RUN / "decision.json"
+-        record = load_json(path)
+-        record["entry"]["stopped_on"] = "2026-10-08"
+-        record.update(blocked=[], facts_seen=[])
+-        write_json(path, record)
++        write_json(path, {**load_json(path), "blocked": [], "facts_seen": []})
++        self.stop_on(env, "2026-10-08")
+         decision, _ = self.both(env, [])
+         self.assertEqual((decision["entry"]["problems"], decision["entry"]["room"]), (["SLOT_STOPPED"], 0.0))
+ 
+-    def test_e29_an_earlier_cell_that_cannot_be_read_never_stops_the_day(self):
++    def test_e29_what_an_earlier_record_or_the_stop_file_holds_never_matters(self):
+         for state, sheet in ((None, None), ("record", book("record")), ("on", book())):
+             env = self.world_of(sheet)
+             first = self.decide(env)
+             sells = [t["ticker"] for t in first["tickets"] if t["side"] == "sell"]
+-            for cell in ("x", ["x"], {"names": []}, {"stopped_on": "soon"}, {"stopped_on": 5}):
+-                with self.subTest(state=state, cell=cell):
++            for cell, text in (("x", None), ({"stopped_on": "soon"}, None), (["x"], ""), ({"names": []}, "{"), ({"stopped_on": 5}, "[1]")):
++                with self.subTest(state=state, cell=cell, text=text):
+                     self.day_after(env, first)
+                     self.facts(env, ("DELL", "MU"))
+                     path = env.output / one_buy.PREVIOUS_RUN / "decision.json"
+                     write_json(path, {**load_json(path), "entry": cell, "blocked": [], "facts_seen": []})
+-                    decision, _ = self.both(env, [] if state == "on" else ["DELL"])
++                    if text is not None:
++                        self.stop_on(env, one_buy.PREVIOUS_RUN, text)
++                    decision, _ = self.both(env, [] if state == "on" and text is not None else ["DELL"])
+                     self.assertEqual([t["ticker"] for t in decision["tickets"] if t["side"] == "sell"], sells)
+                     if state:
+-                        self.assertEqual(decision["entry"]["stopped_on"], RUN_DAY)
++                        self.assertEqual(decision["entry"]["stopped_on"], None if text is None else one_buy.PREVIOUS_RUN)
+ 
+     def test_e30_two_slot_stocks_weigh_the_same_on_both_sides(self):
+         for cents in range(6):
+@@ -512,9 +589,8 @@ class SlotOnBadDaysTests(EntryCase):
+         first = shut("x", {"A": self.OWN}, None)                                 # a fifth below its peak, no stop to read: 0.2
+         self.assertEqual(first["stopped_on"], "2027-01-04")
+         self.assertIsNone(shut("x", {"A": {**self.OWN, "close": 81.0}}, None)["stopped_on"])
+-        second = shut("x", {}, entry.stopped_before([("d", {"entry": first})], "2027-01-05"))      # sold while still damaged
+-        self.assertEqual(entry.stopped_before([("d", {"entry": first}), ("e", {"entry": second}), ("f", {})], "2027-01-06"),
+-                         {"stopped_on": "2027-01-04"})
++        second = shut("x", {}, {"stopped_on": "2027-01-02"})                     # sold while still damaged: the stop is carried
++        self.assertEqual(second["stopped_on"], "2027-01-02")
+ 
+     def test_e35_a_sector_etf_without_leverage_is_a_slot_stock_on_both_sides(self):
+         table = {"SOXL": 3, "TQQQ": 3, "MVLL": 2, "DRAM": 1, "QQQ": 1, "PANW": 1}
