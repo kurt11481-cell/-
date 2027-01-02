@@ -6,7 +6,7 @@
   "60": "FM2"
  },
  "last_judgement_quarter": "2026Q4",
- "last_run_asof": "2026-12-24",
+ "last_run_asof": "2026-12-31",
  "interval_check": null,
  "findings": [
   {
@@ -114,10 +114,16 @@
      "file": "challengers/c01_vixr.issued/2026-12-24_006.npz",
      "sha256": "447bc89c7ece67c5f80701502e7118a8f1f535f091250121ed8ca6f20e2e9732",
      "rows": 27
+    },
+    {
+     "asof": "2026-12-31",
+     "file": "challengers/c01_vixr.issued/2026-12-31_007.npz",
+     "sha256": "483dcbe1199c074dd5ce6244c95981e3f9854d08bd9aa7e4e83124b03fa88144",
+     "rows": 45
     }
    ]
   }
  ],
- "log_seq": 16,
+ "log_seq": 18,
  "outbox": {}
 }

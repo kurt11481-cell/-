@@ -1,0 +1,64 @@
+{
+ "started": "2027-01-02 14:05:51 KST",
+ "started_utc": "2027-01-02T05:05:51Z",
+ "weekday_kst": "Sat",
+ "asof": "2026-12-31",
+ "attention": [],
+ "steps": [
+  {
+   "step": "verify",
+   "exit": 0,
+   "seconds": 0
+  },
+  {
+   "step": "fetch",
+   "exit": 0,
+   "seconds": 67
+  },
+  {
+   "step": "fm2_weekly_v3",
+   "exit": 0,
+   "seconds": 144
+  },
+  {
+   "step": "fm3_run",
+   "exit": 0,
+   "seconds": 139
+  },
+  {
+   "step": "verify",
+   "exit": 0,
+   "seconds": 0
+  }
+ ],
+ "fetched_at": "2027-01-02 14:05:54 KST",
+ "kept_inputs": "scripts/inputs/weekly/2026-12-31",
+ "new_forecasts": 9,
+ "new_scores": 3,
+ "ledger_lines": 105,
+ "ledger_sha256": "bb06c6e1ac9a1b3697e50b0bff71f38202af50d9b24cad95e0d49e6d3cc51201",
+ "ledger_bytes": 516939,
+ "fm2_result": "scripts/runs/fm2_weekly_2026-12-31.json",
+ "shadow_result": "layer3/runs/shadow_2026-12-31.json",
+ "fm3": {
+  "report": [
+   "c01_vixr: 45 issued forecasts differ when recomputed (a data revision?); the scores use them as issued"
+  ],
+  "held": [],
+  "awaiting_judge": [],
+  "skipped": {},
+  "events": [],
+  "next_menu": null
+ },
+ "history_changes": {},
+ "non_us_null_days": {},
+ "issued": [
+  "layer3/challengers/c01_vixr.issued/2026-12-31_007.npz"
+ ],
+ "status": "done",
+ "finished": "2027-01-02 14:11:46 KST",
+ "seconds": 355,
+ "log": "scripts/runs/weekly_2026-12-31.log.txt",
+ "hashes": "scripts/runs/weekly_2026-12-31.sha256",
+ "summary": "scripts/runs/weekly_2026-12-31.summary.json"
+}

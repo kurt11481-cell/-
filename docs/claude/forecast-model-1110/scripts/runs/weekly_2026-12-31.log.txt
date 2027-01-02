@@ -1,0 +1,80 @@
+fm_weekly_run.py run, started 2027-01-02 14:05:51 KST
+
+$ /mnt/project-files/forecast-model-1110/scripts/fm3_weekly.py verify /mnt/project-files/forecast-model-1110/layer3
+books OK: REGISTRY.json is what LOG.jsonl tells (16 events)
+[exit 0, 0 s]
+
+$ /mnt/project-files/forecast-model-1110/scripts/fetch_weekly_v2.py /tmp/fmw/W --prev /mnt/project-files/forecast-model-1110/scripts/inputs/weekly/2026-12-24 /mnt/project-files/forecast-model-1110/scripts/inputs/weekly/2026-12-18 /mnt/project-files/forecast-model-1110/scripts/inputs/weekly/2026-12-11 /mnt/project-files/forecast-model-1110/scripts/inputs/weekly/2026-12-04 /mnt/project-files/forecast-model-1110/scripts/inputs/weekly/2026-11-27 /mnt/project-files/forecast-model-1110/scripts/inputs/weekly/2026-11-20 /mnt/project-files/forecast-model-1110/scripts/inputs/weekly/2026-11-13 /mnt/project-files/forecast-model-1110/scripts/inputs/weekly/2026-11-11 --extra _GSPC _VIX
+OK pool/XLE.json 7049 1998-12-22 2026-12-31  
+OK pool/XLF.json 7049 1998-12-22 2026-12-31  
+OK pool/XLV.json 7049 1998-12-22 2026-12-31  
+OK pool/XLI.json 7049 1998-12-22 2026-12-31  
+OK pool/XLP.json 7049 1998-12-22 2026-12-31  
+OK pool/XLU.json 7049 1998-12-22 2026-12-31  
+OK pool/XLY.json 7049 1998-12-22 2026-12-31  
+OK pool/XLB.json 7049 1998-12-22 2026-12-31  
+OK pool/IWM.json 6689 2000-05-26 2026-12-31  
+OK pool/_N225.json 15238 1965-01-05 2026-12-30  
+OK pool/_GDAXI.json 9863 1987-12-30 2026-12-30  
+OK pool/_FTSE.json 10862 1984-01-03 2026-12-31  
+OK pool/_HSI.json 9873 1986-12-31 2026-12-31  
+OK pool/_KS11.json 7397 1996-12-11 2026-12-30  
+OK pool/MU.json 10729 1984-06-01 2026-12-31  
+OK pool/AMD.json 11794 1980-03-17 2026-12-31  
+OK pool/PWR.json 7266 1998-02-12 2026-12-31  
+OK pool/NVDA.json 7029 1999-01-22 2026-12-31  
+OK pool/MSFT.json 10280 1986-03-13 2026-12-31  
+OK pool/AMZN.json 7454 1997-05-15 2026-12-31  
+OK idx/_TNX.json 16238 1962-01-02 2026-12-31  
+OK idx/_IRX.json 16728 1960-01-04 2026-12-31  
+OK idx/_SOX.json 8221 1994-05-04 2026-12-31  
+OK idx/_NDX.json 10393 1985-10-01 2026-12-31  
+OK idx/_GSPC.json 19372 1950-01-03 2026-12-31  
+OK extra/_GSPC.json 19372 1950-01-03 2026-12-31  
+OK extra/_VIX.json 9321 1990-01-02 2026-12-31 | no close on 2026-12-25,2027-01-01 
+written /tmp/fmw/W/MANIFEST.json | usable True | safe_asof 2026-12-31 | refused [] | failed [] | US close not filled [] | no close outside the US {} | past days differ []
+[exit 0, 67 s]
+
+$ /mnt/project-files/forecast-model-1110/scripts/fm2_weekly_v3.py /mnt/project-files/forecast-model-1110/scripts/inputs/weekly/2026-12-31 /tmp/fmw/cache_fm2 /mnt/project-files/forecast-model-1110/forecast-ledger.jsonl /mnt/project-files/forecast-model-1110/scripts/runs --jobs 4
+{'stem': 'XLE', 'class': 'sector', 'first': '1998-12-22', 'last': '2026-12-31', 'rows': 7049, 'n_forecasts': 3474, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'XLF', 'class': 'sector', 'first': '1998-12-22', 'last': '2026-12-31', 'rows': 7049, 'n_forecasts': 3474, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'XLV', 'class': 'sector', 'first': '1998-12-22', 'last': '2026-12-31', 'rows': 7049, 'n_forecasts': 3474, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'XLI', 'class': 'sector', 'first': '1998-12-22', 'last': '2026-12-31', 'rows': 7049, 'n_forecasts': 3474, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'XLP', 'class': 'sector', 'first': '1998-12-22', 'last': '2026-12-31', 'rows': 7049, 'n_forecasts': 3474, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'XLU', 'class': 'sector', 'first': '1998-12-22', 'last': '2026-12-31', 'rows': 7049, 'n_forecasts': 3474, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'XLY', 'class': 'sector', 'first': '1998-12-22', 'last': '2026-12-31', 'rows': 7049, 'n_forecasts': 3474, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'XLB', 'class': 'sector', 'first': '1998-12-22', 'last': '2026-12-31', 'rows': 7049, 'n_forecasts': 3474, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'IWM', 'class': 'smallcap', 'first': '2000-05-26', 'last': '2026-12-31', 'rows': 6689, 'n_forecasts': 3258, 'days_abs_ret_gt_30pct': 0}
+{'stem': '_N225', 'class': 'intl', 'first': '1965-01-05', 'last': '2026-12-30', 'rows': 15238, 'n_forecasts': 3969, 'days_abs_ret_gt_30pct': 0}
+{'stem': '_GDAXI', 'class': 'intl', 'first': '1987-12-30', 'last': '2026-12-30', 'rows': 9863, 'n_forecasts': 4113, 'days_abs_ret_gt_30pct': 0}
+{'stem': '_FTSE', 'class': 'intl', 'first': '1984-01-03', 'last': '2026-12-31', 'rows': 10862, 'n_forecasts': 4092, 'days_abs_ret_gt_30pct': 0}
+{'stem': '_HSI', 'class': 'intl', 'first': '1986-12-31', 'last': '2026-12-31', 'rows': 9873, 'n_forecasts': 3993, 'days_abs_ret_gt_30pct': 1}
+{'stem': '_KS11', 'class': 'intl', 'first': '1996-12-11', 'last': '2026-12-30', 'rows': 7397, 'n_forecasts': 3684, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'MU', 'class': 'stock', 'first': '1984-06-01', 'last': '2026-12-31', 'rows': 10729, 'n_forecasts': 4074, 'days_abs_ret_gt_30pct': 0}
+{'stem': 'AMD', 'class': 'stock', 'first': '1980-03-17', 'last': '2026-12-31', 'rows': 11794, 'n_forecasts': 4074, 'days_abs_ret_gt_30pct': 6}
+{'stem': 'PWR', 'class': 'stock', 'first': '1998-02-12', 'last': '2026-12-31', 'rows': 7266, 'n_forecasts': 3606, 'days_abs_ret_gt_30pct': 4}
+{'stem': 'NVDA', 'class': 'stock', 'first': '1999-01-22', 'last': '2026-12-31', 'rows': 7029, 'n_forecasts': 3462, 'days_abs_ret_gt_30pct': 5}
+{'stem': 'MSFT', 'class': 'stock', 'first': '1986-03-13', 'last': '2026-12-31', 'rows': 10280, 'n_forecasts': 4074, 'days_abs_ret_gt_30pct': 1}
+{'stem': 'AMZN', 'class': 'stock', 'first': '1997-05-15', 'last': '2026-12-31', 'rows': 7454, 'n_forecasts': 3717, 'days_abs_ret_gt_30pct': 0}
+asof 2026-12-31 | new forecast lines 9 | new score lines 3
+ pool forward h=20 {'n_matured': 59, 'n_issued': 139, 'status': 'candidate', 'judgement': 'insufficient_sample', 'weeks_needed': 104, 'weeks': 4, 'indep_periods': 1.0, 'best_baseline': 'B1', 'P1n_FM2': -0.06066885176736192, 'P1n_F0': -0.04162411103219199, 'P1n_FM2_vs_B3': 0.021587418286409532, 'P1n_F0_vs_B3': 0.0391552142292384, 'gain_vs_F0': -0.01828369805715968, 'cov80_FM2': 0.8983050847457628, 'cov80_F0': 0.8983050847457628, 'cov80_B3': 0.8135593220338984, 'coverage_warning': False}
+ pool forward h=60 {'n_matured': 0, 'n_issued': 139, 'status': 'candidate', 'judgement': 'insufficient_sample', 'weeks_needed': 208}
+ pool forward h=250 {'n_matured': 0, 'n_issued': 139, 'status': 'baseline_only', 'judgement': 'not_judged'}
+written /mnt/project-files/forecast-model-1110/scripts/runs/fm2_weekly_2026-12-31.json
+RESULT {"status": "written", "asof": "2026-12-31", "new_forecasts": 9, "new_scores": 3, "ledger_lines": 105, "ledger_sha256": "bb06c6e1ac9a1b3697e50b0bff71f38202af50d9b24cad95e0d49e6d3cc51201", "ledger_bytes": 516939, "out": "/mnt/project-files/forecast-model-1110/scripts/runs/fm2_weekly_2026-12-31.json", "warnings": []}
+[exit 0, 144 s]
+
+$ /mnt/project-files/forecast-model-1110/scripts/fm3_weekly.py run /mnt/project-files/forecast-model-1110/layer3 /mnt/project-files/forecast-model-1110/scripts/inputs/weekly/2026-12-31/pool /mnt/project-files/forecast-model-1110/scripts/inputs/weekly/2026-12-31/idx /mnt/project-files/forecast-model-1110/scripts/inputs/weekly/2026-12-31/extra 2026-12-31 /tmp/fmw/cache_fm2 /tmp/fmw/ch_cache /mnt/project-files/forecast-model-1110/layer3/runs/shadow_2026-12-31.json --jobs 4
+asof 2026-12-31 | scored ['c01_vixr'] | skipped {} | judged now []
+ c01_vixr h=20 forward weeks 3 scored 44 (by challenger 44) gain -2.05% (구간 없음) | share not shown
+ c01_vixr h=60 forward weeks 0 scored 0 (by challenger 0) gain 채점 없음 | share not shown
+ c01_vixr h=250 forward weeks 0 scored 0 (by challenger 0) gain 채점 없음 | share not shown
+events [] | report ['c01_vixr: 45 issued forecasts differ when recomputed (a data revision?); the scores use them as issued'] | awaiting judge [] | next menu entry None (no eligible menu entry (menu used up, or its findings are closed or at the challenge limit))
+written /mnt/project-files/forecast-model-1110/layer3/runs/shadow_2026-12-31.json
+[exit 0, 139 s]
+
+$ /mnt/project-files/forecast-model-1110/scripts/fm3_weekly.py verify /mnt/project-files/forecast-model-1110/layer3
+books OK: REGISTRY.json is what LOG.jsonl tells (18 events)
+[exit 0, 0 s]
+
+status done, finished 2027-01-02 14:11:46 KST

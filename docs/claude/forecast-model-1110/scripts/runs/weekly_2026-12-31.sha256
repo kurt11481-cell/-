@@ -1,0 +1,39 @@
+# files of the weekly run asof 2026-12-31, written 2027-01-02 14:11:46 KST by fm_weekly_run.py
+# check from the project folder: sha256sum -c scripts/runs/weekly_2026-12-31.sha256
+f761f7d4438e17a3bf69f68209502cd36e341bd7c417425d7d1c71a95c22b000  scripts/inputs/weekly/2026-12-31/MANIFEST.json
+9b90dc474fad4f301c5d415ae25c4590f8d96839fdd180b800d905f450046f9a  scripts/inputs/weekly/2026-12-31/MANIFEST_EXTRA.json
+041914bc22da336c2223cb0ff7e7a0ae138e091d110d24969ac0f7af56859327  scripts/inputs/weekly/2026-12-31/extra/_GSPC.json
+b7fa792e30b1c478654eedc66996685d0ed2069ff8dad66c487e896eae7a168b  scripts/inputs/weekly/2026-12-31/extra/_VIX.json
+041914bc22da336c2223cb0ff7e7a0ae138e091d110d24969ac0f7af56859327  scripts/inputs/weekly/2026-12-31/idx/_GSPC.json
+aad936239db70ca570e0e98344764671fcb24c96e60ff7b3ded0426a508df508  scripts/inputs/weekly/2026-12-31/idx/_IRX.json
+e461136d398a751c7257e3a74a86150607f4962687014620b43f974a57b2f0a9  scripts/inputs/weekly/2026-12-31/idx/_NDX.json
+fc5f6dce4fda7d1434337ed93dc7518a75c786e40c81b3b342145ddc82eadcae  scripts/inputs/weekly/2026-12-31/idx/_SOX.json
+f36b7ff2bda200b081c1325d35a568584812d7cd11686fdcee3cfb860c260d68  scripts/inputs/weekly/2026-12-31/idx/_TNX.json
+01dc70668482fa2b7bc656cf6da430ca9fa050f21911475be8de7fe795b2904e  scripts/inputs/weekly/2026-12-31/pool/AMD.json
+5165097fda2ba854199a5a10c90ae2d57db3038bb3bd2ab723ccec558dfa586d  scripts/inputs/weekly/2026-12-31/pool/AMZN.json
+be1bc8bf6aa7d1353a8efc8d75a02d732515b8cbf69a94f53f2b21b013a9d4f5  scripts/inputs/weekly/2026-12-31/pool/IWM.json
+2d7964f9e8d5d4b429c604c2ead6ed61289f94494e1e27f7d9bf7b1f171f822e  scripts/inputs/weekly/2026-12-31/pool/MSFT.json
+cc4d3977542b23395be4f525baae50168ee829855722a804c925d75ab2a70728  scripts/inputs/weekly/2026-12-31/pool/MU.json
+f86d027d358af40930e8ade69294611e2a405a8d68696e3cf923886026cb14a6  scripts/inputs/weekly/2026-12-31/pool/NVDA.json
+72bbb258ed6a8994d5981b3ba27e2f53237b8a87b0ceac52a5272963beb99ccc  scripts/inputs/weekly/2026-12-31/pool/PWR.json
+477b33d895ed702c763c169cd34e527681e3f17800cecc7ee8a8886eb691d0af  scripts/inputs/weekly/2026-12-31/pool/XLB.json
+88616d340dfb2a241812e3358f53261c6a36efd849c4558cacb658f1ada3ef45  scripts/inputs/weekly/2026-12-31/pool/XLE.json
+04e00ae29b8afbb640bb52b40467b3238a84c5fc03c8f53bacbe370f0286a581  scripts/inputs/weekly/2026-12-31/pool/XLF.json
+47c559e69f8f48882c1279524782f880b81b7d8ec87ba1bf7a182ea321cecce7  scripts/inputs/weekly/2026-12-31/pool/XLI.json
+21d9366aaee36ca11cc241a184fe1f90b92f0223a982bbd8b654abccad7c3e33  scripts/inputs/weekly/2026-12-31/pool/XLP.json
+80e18ce601277b7f3941851485fe0dc957e4ee8be8a2742a8b12139a51cbfaf8  scripts/inputs/weekly/2026-12-31/pool/XLU.json
+a9ea3010b9d22300f3a5c1b2c2c002e24ef09f2c8733514a2f4bd774a455d4c8  scripts/inputs/weekly/2026-12-31/pool/XLV.json
+f70d9c567392dce1422dc658f52acb9bcfb7c1a53527fc41b40a6f6e992cc618  scripts/inputs/weekly/2026-12-31/pool/XLY.json
+02d9e6193082467b264939525f8998fc917b6ed6fe4cb4afdfad4fd854f3816d  scripts/inputs/weekly/2026-12-31/pool/_FTSE.json
+602c2f1f3e9604a36e859e2a950646cf38bf354cadb0fd32ea73fcd3897824c1  scripts/inputs/weekly/2026-12-31/pool/_GDAXI.json
+433f03574f742968ab510ebd3cf8b76fadb1680bafcde43524528a6bc3e01697  scripts/inputs/weekly/2026-12-31/pool/_HSI.json
+306d69867bd657e7cc0104e4b56fd4b2183dd6c3be7c9441ecb268496cda7efc  scripts/inputs/weekly/2026-12-31/pool/_KS11.json
+fd3c543e4722529e1dcc33ce2f4dbc26259eba1e99c5174d8256027f72dbd039  scripts/inputs/weekly/2026-12-31/pool/_N225.json
+1fe53c99c2c7622a49f3c33e693c892a1294b8ecf43627a62bc4779ea946cf73  layer3/runs/shadow_2026-12-31.json
+483dcbe1199c074dd5ce6244c95981e3f9854d08bd9aa7e4e83124b03fa88144  layer3/challengers/c01_vixr.issued/2026-12-31_007.npz
+2bb1d95c12a06424da9d87867ce7d6d88110a4267ad24769904eed88a827fbc6  scripts/runs/fm2_weekly_2026-12-31.json
+5d961a44471ba6781911ba2521711efd9cd211280686f406c5373fb5dcef8001  scripts/runs/weekly_2026-12-31.log.txt
+# grows: bb06c6e1ac9a1b3697e50b0bff71f38202af50d9b24cad95e0d49e6d3cc51201  forecast-ledger.jsonl (516939 bytes at the end of this run)
+# grows: 10ba3c060961cd4d5eccd14cfbe8983cbdb66a9b858e855a99a918405f503fc1  layer3/LOG.jsonl (7623 bytes at the end of this run)
+# grows: c3c27389838a4905ed38b23a2517055be267988f0b9f686cad3c246700500933  layer3/REGISTRY.json (3636 bytes at the end of this run)
+# grows: 99b9e493bd1afdc54c435ea0bc3a3452fd976e357324beb0ac64d00397ddc270  layer3/REJECTED.md (589 bytes at the end of this run)
