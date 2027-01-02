@@ -189,6 +189,9 @@ def daily_lines(day):
 
 def find(q, since, n):
     d = ask(q, since, dt.datetime.now(KST).date().isoformat(), per=max(1, min(n, PER)))
+    if not d["reportlist"]:                                      # 0건이면 이 주소는 nav 칸 없이 답한다
+        print(f"'{q}' {since} 뒤 찾은 리포트 없음")
+        return 0
     print(f"'{q}' {since} 뒤 모두 {d['nav']['totalCount']}건, 최근 {len(d['reportlist'])}건 (가설 자료 · 저장 안 함 · 원문을 다른 곳에 다시 싣지 않음)")
     for x in d["reportlist"]:
         r = row(x)

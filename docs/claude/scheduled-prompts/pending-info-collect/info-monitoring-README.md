@@ -113,6 +113,7 @@
 예약 작업 '외부 정보 수집' 끄기 또는 지우기 — 예약 변경이라 같은 승인 절차(사장 직접 입력 또는 카드 버튼 1회)가 필요하고, 이 스레드가 `update_trigger`(끄기)·`delete_trigger`로 한다. 파일은 두어도 읽는 곳이 시나리오 점검 v2.2뿐이고, v2.2를 되돌리면 아무 데도 안 닿는다.
 
 ## 10. 변경 기록
+- 2027-01-02 09:3x KST: reports.py 71cc1696… — `find`가 결과 0건일 때 오류로 끝나던 것을 '찾은 리포트 없음'으로 고침(시험 1건 더함, 정기 수집 동작은 그대로). 앞 판 = rollback-v11/reports.e6699f83.py
 - (v0.11 적용 2027-01-01 17:31 KST, 사장 카드 승인 17:30:53 — reports.py 새 파일·collect.py 연결 두 곳·tests/test_reports.py 13건, 제안서 proposal-v11-2027-01-01.md, 되돌리기 rollback-v11/) 국내 증권사 미국주식 리포트 목록 수집. 근거 사장 직접 입력 2027-01-01 17:08 KST. v0.12 위에 얹었고 도구의 VERSION 줄은 v0.12 그대로다(숫자 수집은 바뀐 것이 없음). 예약 지시문·일정·세션·모델·폴더·권한 그대로.
 
 - (v0.12 적용 2027-01-01 17:25 KST, 사장 카드 승인 17:25:17 cmsg_0137MRzn9nuDvvQmVxm6WeX9WYjk2sYSsRakCQvfZSJBsv — 지시문 1b01a458…·collect.py 103b9cbc…·tests 80b84e98… 103건, 되돌리기 rollback-v12/. 지시문은 카드보다 먼저 17:22:28 KST에 바뀌어 있었음 = 순서 잘못, 카드가 나중에 승인) X 소식 계정 여섯 더하기(@DeItaone·@wallstengine 매번, @NickTimiraos·@TheTranscript_·@eWhispers·@charliebilello 06:20만), `X_TICKER`(우리 종목 소식 1줄)·`X_TICKER_BAD`, 06:38·19:38 시간 선, X 경고 화면이면 `x-block`으로 멈추고 사장이 풀 때까지 안 엶, `usage`의 쓸모를 글마다 한 번만 세고 버림·'없음'은 빼기. 제안서 proposal-v12-2027-01-01.md. 일정·세션·모델·폴더·권한 그대로. 기존 다섯 계정의 읽는 깊이 그대로.
